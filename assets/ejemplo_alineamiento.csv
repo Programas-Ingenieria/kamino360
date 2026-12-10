@@ -1,0 +1,12 @@
+# Alineamiento de ejemplo (X,Y,Z) - separado por comas
+# X=easting, Y=northing, Z=elevacion
+0,0,5
+20,10,6
+40,25,8
+60,40,7
+80,60,9
+100,80,10
+120,95,9
+140,110,8
+160,120,7
+180,130,6

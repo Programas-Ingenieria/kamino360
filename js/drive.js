@@ -1,0 +1,192 @@
+import * as THREE from 'three';
+
+export class DriveController {
+  constructor(camera, points) {
+    this.camera = camera;
+    this.points = points || [];
+    this.t = 0; // 0..1
+    this.segments = [];
+    this.totalDistance = 0;
+    this.speed = 36; // km/h
+    this.playing = false;
+    this.eyeHeight = 1.6;
+    this.eyeLookAhead = 40;
+    this.eyeYaw = 0;
+    this.eyeOffsetX = 0;
+    this.follow = true;
+    this.showLine = false;
+
+    // línea visual del alineamiento
+    this.line = null;
+    this.setPoints(this.points);
+  }
+
+  setPoints(points) {
+    this.points = points;
+    this.t = 0;
+    this.segments = [];
+    this.totalDistance = 0;
+    const hasStationing = this.points.length > 1
+      && this.points.every(point => Number.isFinite(point.station));
+    const firstStation = Number.isFinite(this.points[0]?.station)
+      ? this.points[0].station
+      : 0;
+    let fallbackStation = firstStation;
+    for (let i = 0; i < this.points.length - 1; i++) {
+      const start = this.points[i];
+      const end = this.points[i + 1];
+      const length = start.distanceTo(end);
+      if (length <= 1e-6) continue;
+      const horizontalLength = Math.hypot(end.x - start.x, end.z - start.z);
+      this.segments.push({
+        start,
+        end,
+        length,
+        startDistance: this.totalDistance,
+        endDistance: this.totalDistance + length,
+        startStation: hasStationing ? start.station : fallbackStation,
+        endStation: hasStationing ? end.station : fallbackStation + (horizontalLength || length)
+      });
+      this.totalDistance += length;
+      if (!hasStationing) fallbackStation += horizontalLength || length;
+    }
+    this.rebuildLine();
+  }
+
+  rebuildLine() {
+    if (this.line) {
+      this.line.parent && this.line.parent.remove(this.line);
+      this.line.geometry.dispose();
+      this.line.material.dispose();
+      this.line = null;
+    }
+    if (!this.points || this.points.length < 2) return;
+    const geo = new THREE.BufferGeometry().setFromPoints(this.points);
+    const mat = new THREE.LineBasicMaterial({ color: 0x00a9c7, transparent: true, opacity: 0.85 });
+    this.line = new THREE.Line(geo, mat);
+    this.line.visible = this.showLine;
+  }
+
+  setShowLine(v) {
+    this.showLine = v;
+    if (this.line) this.line.visible = v;
+  }
+
+  // longitud total
+  totalLength() {
+    return this.totalDistance;
+  }
+
+  stationAt(t) {
+    if (!this.segments.length) return null;
+    const distance = THREE.MathUtils.clamp(t, 0, 1) * this.totalDistance;
+    let low = 0;
+    let high = this.segments.length - 1;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (this.segments[middle].endDistance < distance) low = middle + 1;
+      else high = middle;
+    }
+    const segment = this.segments[low];
+    const local = THREE.MathUtils.clamp(
+      (distance - segment.startDistance) / segment.length,
+      0,
+      1
+    );
+    return THREE.MathUtils.lerp(segment.startStation, segment.endStation, local);
+  }
+
+  positionAt(t) {
+    if (this.totalDistance <= 0) return this.camera.position.clone();
+    return this.positionAtDistance(THREE.MathUtils.clamp(t, 0, 1) * this.totalDistance);
+  }
+
+  positionAtDistance(distance) {
+    if (!this.segments.length) return this.camera.position.clone();
+    const target = THREE.MathUtils.clamp(distance, 0, this.totalDistance);
+    let low = 0;
+    let high = this.segments.length - 1;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (this.segments[middle].endDistance < target) low = middle + 1;
+      else high = middle;
+    }
+    const segment = this.segments[low];
+    const local = THREE.MathUtils.clamp(
+      (target - segment.startDistance) / segment.length,
+      0,
+      1
+    );
+    return new THREE.Vector3().lerpVectors(segment.start, segment.end, local);
+  }
+
+  tangentAt(t) {
+    if (this.totalDistance <= 0) return new THREE.Vector3(0, 0, -1);
+    const distance = THREE.MathUtils.clamp(t, 0, 1) * this.totalDistance;
+    return this.tangentAtDistance(distance);
+  }
+
+  tangentAtDistance(distance) {
+    const probe = Math.min(1, this.totalDistance);
+    const from = this.positionAtDistance(Math.max(0, distance - probe));
+    const to = this.positionAtDistance(Math.min(this.totalDistance, distance + probe));
+    const dir = to.sub(from);
+    if (dir.length() < 1e-6) return new THREE.Vector3(0, 0, -1);
+    return dir.normalize();
+  }
+
+  updateCamera(t) {
+    if (this.totalDistance <= 0) return;
+    const distance = THREE.MathUtils.clamp(t, 0, 1) * this.totalDistance;
+    const position = this.positionAtDistance(distance);
+    const forward = this.tangentAtDistance(distance);
+    const right = new THREE.Vector3(forward.z, 0, -forward.x).normalize();
+    this.camera.position.copy(position);
+    this.camera.position.y += this.eyeHeight;
+    this.camera.position.addScaledVector(right, this.eyeOffsetX);
+
+    if (this.follow) {
+      const endForward = this.tangentAtDistance(this.totalDistance);
+      let lookAhead = Math.max(0.1, this.eyeLookAhead);
+      let target;
+      for (let attempt = 0; attempt < 12; attempt++) {
+        const targetDistance = Math.min(this.totalDistance, distance + lookAhead);
+        const distanceOnPath = targetDistance - distance;
+        target = this.positionAtDistance(targetDistance);
+        target.add(endForward.clone().multiplyScalar(lookAhead - distanceOnPath));
+        target.y += this.eyeHeight;
+        target.addScaledVector(right, this.eyeOffsetX);
+        const direction = target.clone().sub(this.camera.position).normalize();
+        if (direction.dot(forward) >= 0.7 || lookAhead <= 0.1) break;
+        lookAhead = Math.max(0.1, lookAhead * 0.5);
+      }
+      const gaze = target.clone().sub(this.camera.position).normalize();
+      const yaw = THREE.MathUtils.degToRad(this.eyeYaw);
+      const horizontalGaze = gaze.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+      this.camera.lookAt(this.camera.position.clone().add(horizontalGaze));
+    }
+  }
+
+  update(delta) {
+    if (!this.playing || this.totalDistance <= 0) return;
+    const speedMetersPerSecond = Math.max(0, this.speed) / 3.6;
+    this.t = Math.min(1, this.t + (speedMetersPerSecond * delta) / this.totalDistance);
+    this.updateCamera(this.t);
+    if (this.t >= 1) this.playing = false;
+  }
+
+  play() {
+    if (this.totalDistance > 0) {
+      this.updateCamera(this.t);
+      this.playing = true;
+    }
+  }
+
+  pause() { this.playing = false; }
+
+  stop() {
+    this.playing = false;
+    this.t = 0;
+    this.updateCamera(this.t);
+  }
+}

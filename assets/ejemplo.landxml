@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2" date="2026-11-30" time="12:00:00" version="1.2">
+  <Units>
+    <Metric areaUnit="squareMeter" linearUnit="meter" volumeUnit="cubicMeter" temperatureUnit="celsius" pressureUnit="milliBars" />
+  </Units>
+  <Surfaces>
+    <Surface name="Terrain">
+      <Definition surfType="TIN">
+        <Pnts>
+          <P id="1">-50 -50 2</P>
+          <P id="2">0 -50 3</P>
+          <P id="3">50 -50 2.5</P>
+          <P id="4">-50 0 4</P>
+          <P id="5">0 0 5</P>
+          <P id="6">50 0 4.5</P>
+          <P id="7">-50 50 3</P>
+          <P id="8">0 50 4</P>
+          <P id="9">50 50 3.5</P>
+        </Pnts>
+        <Faces>
+          <F>1 2 4</F>
+          <F>2 5 4</F>
+          <F>2 3 5</F>
+          <F>3 6 5</F>
+          <F>4 5 7</F>
+          <F>5 8 7</F>
+          <F>5 6 8</F>
+          <F>6 9 8</F>
+        </Faces>
+      </Definition>
+    </Surface>
+  </Surfaces>
+  <Alignments>
+    <Alignment name="MainRoad" length="200">
+      <CoordGeom>
+        <Line>
+          <Start> -40 -40 0 </Start>
+          <End> 0 -20 0 </End>
+        </Line>
+        <Curve rot="ccw">
+          <Center> 20 -20 </Center>
+          <Start> 0 -20 0 </Start>
+          <End> 20 0 0 </End>
+          <Radius> 20 </Radius>
+        </Curve>
+        <Line>
+          <Start> 20 0 0 </Start>
+          <End> 40 40 0 </End>
+        </Line>
+      </CoordGeom>
+      <Profile name="Existing Ground">
+        <ProfAlign>
+          <PVI station="0" elev="2" />
+          <PVI station="50" elev="3.5" />
+          <PVI station="100" elev="5" />
+          <PVI station="150" elev="4" />
+          <PVI station="200" elev="3" />
+        </ProfAlign>
+      </Profile>
+    </Alignment>
+  </Alignments>
+</LandXML>

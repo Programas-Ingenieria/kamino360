@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" role="img" aria-labelledby="title description">
+  <title id="title">Señal P-17A en el acceso a un puente angosto</title>
+  <desc id="description">Maqueta de contexto con la señal preventiva P-17A de reducción de calzada a ambos lados, conforme al pictograma del Manual MTC 2024. No es una señal exclusiva de puente.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#75b6d8"/>
+      <stop offset=".62" stop-color="#d8e9df"/>
+      <stop offset="1" stop-color="#f0dfb8"/>
+    </linearGradient>
+    <linearGradient id="road" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#29343a"/>
+      <stop offset=".5" stop-color="#465158"/>
+      <stop offset="1" stop-color="#222d32"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#61b5c3"/>
+      <stop offset="1" stop-color="#257588"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#59666c"/>
+      <stop offset=".22" stop-color="#eef3f4"/>
+      <stop offset=".48" stop-color="#9ca9ad"/>
+      <stop offset=".72" stop-color="#f7f9f8"/>
+      <stop offset="1" stop-color="#66747a"/>
+    </linearGradient>
+    <linearGradient id="plate" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffe76b"/>
+      <stop offset=".42" stop-color="#ffd43d"/>
+      <stop offset="1" stop-color="#eaa917"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f6f5"/>
+      <stop offset=".45" stop-color="#89979c"/>
+      <stop offset="1" stop-color="#d4dcde"/>
+    </linearGradient>
+    <filter id="shadow" x="-35%" y="-35%" width="180%" height="190%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dx="12" dy="18" result="blur-offset"/>
+      <feComponentTransfer>
+        <feFuncA type="linear" slope=".42"/>
+      </feComponentTransfer>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="small-shadow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="4"/>
+      <feOffset dx="4" dy="6" result="blur-offset"/>
+      <feComponentTransfer>
+        <feFuncA type="linear" slope=".32"/>
+      </feComponentTransfer>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1000" height="1000" fill="url(#sky)"/>
+  <path d="m0 475 119-63 116 38 143-75 129 74 119-51 136 61 118-54 120 47v223H0z" fill="#72866e"/>
+  <path d="m0 510 130-48 114 28 142-51 135 51 130-39 141 43 118-42 90 35v211H0z" fill="#91a071"/>
+  <path d="M0 640q155-58 310-9t310 0q190-64 380 5v250H0z" fill="url(#water)"/>
+  <path d="M0 708q180-40 352 0t324 0q166-38 324 0M0 780q180-35 352 0t324 0q166-34 324 0" fill="none" stroke="#a4d6d7" stroke-width="5" opacity=".42"/>
+
+  <g fill="#4e6852" opacity=".72">
+    <path d="m54 526 21-48 21 48zm-5 0h52v13H49zM112 520l17-38 17 38zm-4 0h42v11h-42z"/>
+    <path d="m861 524 22-52 22 52zm-6 0h56v14h-56zM928 529l17-41 17 41zm-5 0h44v12h-44z"/>
+  </g>
+
+  <path d="m0 566 352-72 34 31L0 628zm1000 0-352-72-34 31 386 103z" fill="#526066"/>
+  <path d="m0 566 352-72 34 31L0 628zm1000 0-352-72-34 31 386 103z" fill="url(#road)"/>
+  <path d="m0 571 354-71M1000 571 646 500" fill="none" stroke="#f2f0dc" stroke-width="7" opacity=".9"/>
+  <path d="m0 582 352-71M1000 582 648 511" fill="none" stroke="#d7e0dc" stroke-width="2" opacity=".5"/>
+  <path d="m481 510 38 0 5 35h-48z" fill="#f2d75a" opacity=".92"/>
+
+  <g filter="url(#small-shadow)">
+    <path d="M151 523 852 523v35H151z" fill="#2b353a"/>
+    <path d="M151 518 852 518v12H151z" fill="#d2d9d4"/>
+    <path d="M151 514 852 514v7H151z" fill="#f5f5e8"/>
+    <path d="M172 493v25m31-31v31m31-37v37m31-43v43m31-49v49m31-55v55m31-61v61m31-67v67m31-73v73m31-79v79m31-85v85m31-85v85m31-79v79m31-73v73m31-67v67m31-61v61m31-55v55m31-49v49m31-43v43m31-37v37m31-31v31m31-25v25" fill="none" stroke="#dce3df" stroke-width="4"/>
+    <path d="M161 491 839 491M151 518 852 518" fill="none" stroke="#39464b" stroke-width="5"/>
+    <path d="M207 558v111m590-111v111" stroke="#364247" stroke-width="24"/>
+    <path d="M226 555v103m552-103v103" stroke="#6b797c" stroke-width="9"/>
+    <path d="M206 666q296-330 592 0" fill="none" stroke="#354247" stroke-width="27"/>
+    <path d="M229 659q273-282 546 0" fill="none" stroke="#889498" stroke-width="9"/>
+    <path d="M207 666h590" stroke="#303b40" stroke-width="21"/>
+    <path d="M160 668h684" stroke="#263338" stroke-width="10"/>
+  </g>
+  <ellipse cx="738" cy="844" rx="88" ry="19" fill="#1e2928" opacity=".28" filter="url(#small-shadow)"/>
+  <path d="M724 475h29v354h-29z" fill="#526067" opacity=".75"/>
+  <path d="M730 475h24v354h-24z" fill="url(#metal)" stroke="#647177" stroke-width="2"/>
+  <path d="M736 486h4v333h-4z" fill="#fff" opacity=".68"/>
+  <path d="M721 821h34v22h-34z" fill="#65737a" stroke="#455258" stroke-width="2"/>
+  <path d="M713 839h50v16h-50z" fill="url(#metal)" stroke="#58666c" stroke-width="2"/>
+  <path d="M699 855h78l12 14h-102z" fill="#626f73" stroke="#465257" stroke-width="2"/>
+
+  <g filter="url(#shadow)">
+    <path d="m739 190 190 190-190 190-190-190z" transform="translate(10 13)" fill="#303a3e"/>
+    <path d="m739 177 190 190-190 190-190-190z" fill="#222c31" stroke="#121a1e" stroke-width="8" stroke-linejoin="round"/>
+    <path d="m739 191 176 176-176 176-176-176z" fill="url(#edge)" stroke="#11191d" stroke-width="4" stroke-linejoin="round"/>
+    <path d="m739 202 165 165-165 165-165-165z" fill="url(#plate)" stroke="#11191d" stroke-width="6" stroke-linejoin="round"/>
+    <path d="m739 219 148 148-148 148-148-148z" fill="none" stroke="#151c1f" stroke-width="2.5" opacity=".76"/>
+    <path d="m739 204 164 163-36-35-120-120-120 120-36 35z" fill="#fff" opacity=".12"/>
+
+    <g fill="none" stroke="#11191d" stroke-width="15" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M661 280 697 454"/>
+      <path d="M817 280 781 454"/>
+      <path d="M739 289v42M739 366v42"/>
+    </g>
+
+    <g fill="#c6d0d3" stroke="#66747a" stroke-width="2">
+      <circle cx="739" cy="217" r="5"/>
+      <circle cx="889" cy="367" r="5"/>
+      <circle cx="739" cy="517" r="5"/>
+      <circle cx="589" cy="367" r="5"/>
+    </g>
+  </g>
+
+  <rect x="0" y="905" width="1000" height="95" fill="#172832" opacity=".95"/>
+  <text x="500" y="945" fill="#f6cc43" font-family="Arial, sans-serif" font-size="19" font-weight="700" letter-spacing="1.1" text-anchor="middle">P-17A · REDUCCIÓN DE CALZADA A AMBOS LADOS</text>
+  <text x="500" y="976" fill="#d1dde1" font-family="Arial, sans-serif" font-size="14" text-anchor="middle">Para un acceso que se estrecha; no es una señal exclusiva de puente.</text>
+</svg>

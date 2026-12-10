@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" role="img" aria-labelledby="title description">
+  <title id="title">Variante ilustrativa de la señal P-41 de túnel</title>
+  <desc id="description">Maqueta de contexto basada en la señal P-41, con línea central discontinua añadida dentro del pictograma a solicitud del usuario. Esta variante difiere de la figura del Manual MTC 2024.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#75b6d8"/>
+      <stop offset=".62" stop-color="#d8e9df"/>
+      <stop offset="1" stop-color="#f0dfb8"/>
+    </linearGradient>
+    <linearGradient id="mountain" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#697b67"/>
+      <stop offset="1" stop-color="#43594d"/>
+    </linearGradient>
+    <linearGradient id="road" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#263238"/>
+      <stop offset=".5" stop-color="#465158"/>
+      <stop offset="1" stop-color="#202b31"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#59666c"/>
+      <stop offset=".22" stop-color="#eef3f4"/>
+      <stop offset=".48" stop-color="#9ca9ad"/>
+      <stop offset=".72" stop-color="#f7f9f8"/>
+      <stop offset="1" stop-color="#66747a"/>
+    </linearGradient>
+    <linearGradient id="plate" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffe76b"/>
+      <stop offset=".42" stop-color="#ffd43d"/>
+      <stop offset="1" stop-color="#eaa917"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f6f5"/>
+      <stop offset=".45" stop-color="#89979c"/>
+      <stop offset="1" stop-color="#d4dcde"/>
+    </linearGradient>
+    <filter id="shadow" x="-35%" y="-35%" width="180%" height="190%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12"/>
+      <feOffset dx="12" dy="18" result="blur-offset"/>
+      <feComponentTransfer>
+        <feFuncA type="linear" slope=".42"/>
+      </feComponentTransfer>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="small-shadow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="4"/>
+      <feOffset dx="4" dy="6" result="blur-offset"/>
+      <feComponentTransfer>
+        <feFuncA type="linear" slope=".32"/>
+      </feComponentTransfer>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1000" height="1000" fill="url(#sky)"/>
+  <path d="m0 425 122-72 105 36 156-94 121 77 131-68 113 69 132-75 120 71v251H0z" fill="#84947b"/>
+  <path d="m0 475 144-67 130 44 131-73 115 56 139-71 127 66 127-63 87 49v205H0z" fill="url(#mountain)"/>
+  <path d="m0 525 112-40 111 27 126-48 109 40 122-48 136 42 129-44 155 45v180H0z" fill="#869673"/>
+  <g fill="#40584a" opacity=".8">
+    <path d="m45 522 24-54 24 54zm-7 0h62v16H38zM116 516l18-42 18 42zm-5 0h46v13h-46z"/>
+    <path d="m875 514 23-53 23 53zm-7 0h60v15h-60zM944 522l18-41 18 41zm-5 0h46v13h-46z"/>
+  </g>
+
+  <path d="M0 548 404 485h192l404 63v357H0z" fill="url(#road)"/>
+  <path d="M0 555 404 492h192l404 63" fill="none" stroke="#f3f0dc" stroke-width="8" opacity=".9"/>
+  <path d="M0 566 404 502h192l404 64" fill="none" stroke="#d7e0dc" stroke-width="2" opacity=".55"/>
+  <g filter="url(#small-shadow)">
+    <path d="M406 500v-83a94 94 0 0 1 188 0v83z" fill="#aeb6ae" stroke="#596762" stroke-width="9"/>
+    <path d="M426 501v-79a74 74 0 0 1 148 0v79z" fill="#273338" stroke="#e0e1d3" stroke-width="7"/>
+    <path d="M448 500v-77a52 52 0 0 1 104 0v77z" fill="#111b20"/>
+    <path d="M472 500v-52a28 28 0 0 1 56 0v52z" fill="#273940"/>
+    <path d="M490 448a10 10 0 0 1 20 0v5h-20z" fill="#f4d875" opacity=".9"/>
+    <path d="M448 500h104" stroke="#111b20" stroke-width="8"/>
+  </g>
+  <path d="M0 905 404 500h192l404 405z" fill="url(#road)" opacity=".96"/>
+  <path d="M0 905 404 500M1000 905 596 500" fill="none" stroke="#d7e0dc" stroke-width="5" opacity=".54"/>
+  <path d="M497 511h6l2 20h-10zM494 550h12l3 27h-18zM489 598h22l4 37h-30zM480 662h40l6 53h-52zM465 740h70l8 80h-86zM439 842h122l10 63h-142z" fill="#f2d75a" opacity=".92"/>
+  <path d="M0 905 404 500M1000 905 596 500" fill="none" stroke="#f3f0dc" stroke-width="7" opacity=".68"/>
+
+  <ellipse cx="739" cy="844" rx="88" ry="19" fill="#1e2928" opacity=".28" filter="url(#small-shadow)"/>
+  <path d="M724 475h29v354h-29z" fill="#526067" opacity=".75"/>
+  <path d="M730 475h24v354h-24z" fill="url(#metal)" stroke="#647177" stroke-width="2"/>
+  <path d="M736 486h4v333h-4z" fill="#fff" opacity=".68"/>
+  <path d="M721 821h34v22h-34z" fill="#65737a" stroke="#455258" stroke-width="2"/>
+  <path d="M713 839h50v16h-50z" fill="url(#metal)" stroke="#58666c" stroke-width="2"/>
+  <path d="M699 855h78l12 14h-102z" fill="#626f73" stroke="#465257" stroke-width="2"/>
+
+  <g filter="url(#shadow)">
+    <path d="m739 190 190 190-190 190-190-190z" transform="translate(10 13)" fill="#303a3e"/>
+    <path d="m739 177 190 190-190 190-190-190z" fill="#222c31" stroke="#121a1e" stroke-width="8" stroke-linejoin="round"/>
+    <path d="m739 191 176 176-176 176-176-176z" fill="url(#edge)" stroke="#11191d" stroke-width="4" stroke-linejoin="round"/>
+    <path d="m739 202 165 165-165 165-165-165z" fill="url(#plate)" stroke="#11191d" stroke-width="6" stroke-linejoin="round"/>
+    <path d="m739 219 148 148-148 148-148-148z" fill="none" stroke="#151c1f" stroke-width="2.5" opacity=".76"/>
+    <path d="m739 204 164 163-36-35-120-120-120 120-36 35z" fill="#fff" opacity=".12"/>
+
+    <path d="M700 391v-48a39 39 0 0 1 78 0v48z" fill="#11191d"/>
+    <path d="M700 391 684 407M778 391l16 16" fill="none" stroke="#11191d" stroke-width="5" stroke-linecap="round"/>
+    <path d="M737 397h4v7h-4zM735 411h8v10h-8zM732 429h14v14h-14zM728 451h22v18h-22z" fill="#11191d"/>
+
+    <g fill="#c6d0d3" stroke="#66747a" stroke-width="2">
+      <circle cx="739" cy="217" r="5"/>
+      <circle cx="889" cy="367" r="5"/>
+      <circle cx="739" cy="517" r="5"/>
+      <circle cx="589" cy="367" r="5"/>
+    </g>
+  </g>
+
+  <rect x="0" y="905" width="1000" height="95" fill="#172832" opacity=".95"/>
+  <text x="500" y="945" fill="#f6cc43" font-family="Arial, sans-serif" font-size="21" font-weight="700" letter-spacing="1.2" text-anchor="middle">P-41 · TÚNEL</text>
+  <text x="500" y="976" fill="#d1dde1" font-family="Arial, sans-serif" font-size="14" text-anchor="middle">Variante ilustrativa: eje discontinuo añadido al pictograma del P-41</text>
+</svg>

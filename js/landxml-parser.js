@@ -1,0 +1,683 @@
+// Parser LandXML basado en regex (sin DOMParser, sin dependencias)
+const UNIFORM_CROSS_SECTION_SAMPLE_COUNT = 800;
+const MAX_CURVE_CROSS_SECTION_SAMPLES = 800;
+
+function profileLowerBound(points, target) {
+  let low = 0;
+  let high = points.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (points[middle].station < target) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function profilePointElevation(point) {
+  return Number.isFinite(point.elev) ? point.elev : point.elevation;
+}
+
+export function profileVerticalCurveGeometry(profile, curve) {
+  const points = profile?.points || [];
+  const length = Number(curve?.length);
+  const elevation = curve && profilePointElevation(curve);
+  if (points.length < 3 || !Number.isFinite(curve?.station) ||
+    !Number.isFinite(elevation) || !Number.isFinite(length) || length <= 0) {
+    return null;
+  }
+
+  const pviIndex = profileLowerBound(points, curve.station);
+  if (pviIndex <= 0 || pviIndex >= points.length - 1) return null;
+  const pvi = points[pviIndex];
+  const before = points[pviIndex - 1];
+  const after = points[pviIndex + 1];
+  const beforeElevation = profilePointElevation(before);
+  const afterElevation = profilePointElevation(after);
+  const incomingSpan = curve.station - before.station;
+  const outgoingSpan = after.station - curve.station;
+  const pcvStation = curve.station - length / 2;
+  const ptvStation = curve.station + length / 2;
+  if (Math.abs(pvi.station - curve.station) > 1e-6 ||
+    Math.abs(profilePointElevation(pvi) - elevation) > 1e-6 ||
+    incomingSpan <= 0 || outgoingSpan <= 0 ||
+    pcvStation < before.station || ptvStation > after.station ||
+    !Number.isFinite(beforeElevation) || !Number.isFinite(afterElevation)) {
+    return null;
+  }
+
+  const incomingGrade = (elevation - beforeElevation) / incomingSpan;
+  const outgoingGrade = (afterElevation - elevation) / outgoingSpan;
+  if (!Number.isFinite(incomingGrade) || !Number.isFinite(outgoingGrade)) return null;
+  const gradeDifference = Math.abs((outgoingGrade - incomingGrade) * 100);
+  return {
+    station: curve.station,
+    elevation,
+    length,
+    pcvStation,
+    pcvElevation: elevation - incomingGrade * length / 2,
+    ptvStation,
+    ptvElevation: elevation + outgoingGrade * length / 2,
+    incomingGrade,
+    outgoingGrade,
+    gradeDifference,
+    k: gradeDifference > 0 ? length / gradeDifference : null,
+    concave: outgoingGrade > incomingGrade
+  };
+}
+
+export function sampleProfileAtStation(profile, station) {
+  const points = profile?.points || [];
+  if (!points.length || !Number.isFinite(station)) return null;
+  const linearElevationAt = target => {
+    const upperIndex = profileLowerBound(points, target);
+    if (upperIndex <= 0) return profilePointElevation(points[0]);
+    if (upperIndex >= points.length) return profilePointElevation(points[points.length - 1]);
+    const before = points[upperIndex - 1];
+    const after = points[upperIndex];
+    const span = after.station - before.station;
+    const beforeElevation = profilePointElevation(before);
+    const afterElevation = profilePointElevation(after);
+    if (![beforeElevation, afterElevation].every(Number.isFinite)) return null;
+    if (span <= 0) return beforeElevation;
+    return beforeElevation +
+      (afterElevation - beforeElevation) * (target - before.station) / span;
+  };
+
+  for (const curve of profile.curves || []) {
+    const geometry = profileVerticalCurveGeometry(profile, curve);
+    if (!geometry || station < geometry.pcvStation || station > geometry.ptvStation) continue;
+    const distance = station - geometry.pcvStation;
+    return geometry.pcvElevation + geometry.incomingGrade * distance +
+      (geometry.outgoingGrade - geometry.incomingGrade) * distance ** 2 / (2 * geometry.length);
+  }
+
+  return linearElevationAt(station);
+}
+
+function nearestStationIndex(stations, targetStation) {
+  let low = 0;
+  let high = stations.length - 1;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (stations[middle] < targetStation) low = middle + 1;
+    else high = middle;
+  }
+  if (low > 0 &&
+    Math.abs(stations[low - 1] - targetStation) <= Math.abs(stations[low] - targetStation)) {
+    return low - 1;
+  }
+  return low;
+}
+
+function curvedCrossSectionIndices(alignmentPoints, sectionStations) {
+  if (alignmentPoints.length < 3 || !sectionStations.length ||
+    sectionStations.some((station, index) =>
+      !Number.isFinite(station) || (index > 0 && station < sectionStations[index - 1])
+    )) {
+    return [];
+  }
+  const indices = new Set();
+  const minimumTurnAngle = 0.01 * Math.PI / 180;
+  for (let index = 1; index < alignmentPoints.length - 1; index++) {
+    const previous = alignmentPoints[index - 1];
+    const current = alignmentPoints[index];
+    const next = alignmentPoints[index + 1];
+    const incomingX = current.x - previous.x;
+    const incomingY = current.y - previous.y;
+    const outgoingX = next.x - current.x;
+    const outgoingY = next.y - current.y;
+    const turnAngle = Math.abs(Math.atan2(
+      incomingX * outgoingY - incomingY * outgoingX,
+      incomingX * outgoingX + incomingY * outgoingY
+    ));
+    if (turnAngle < minimumTurnAngle || !Number.isFinite(current.station)) continue;
+    indices.add(nearestStationIndex(sectionStations, current.station));
+  }
+  const candidates = Array.from(indices).sort((a, b) => a - b);
+  if (candidates.length <= MAX_CURVE_CROSS_SECTION_SAMPLES) return candidates;
+  return Array.from({ length: MAX_CURVE_CROSS_SECTION_SAMPLES }, (_, index) =>
+    candidates[Math.round(index * (candidates.length - 1) /
+      (MAX_CURVE_CROSS_SECTION_SAMPLES - 1))]
+  );
+}
+
+function deriveWallSurface(surfaces) {
+  const fill = surfaces.find(surface => /relleno[\s_-]*muro/i.test(surface.name));
+  const crown = surfaces.find(surface => /^corona$/i.test(surface.name));
+  const hasExplicitWall = surfaces.some(surface =>
+    /(?:^|[\s_-])(?:muro|wall)(?:$|[\s_-])/i.test(surface.name) &&
+    !/relleno[\s_-]*muro/i.test(surface.name)
+  );
+  if (!fill || !crown || hasExplicitWall || fill.points.length < 4 || crown.points.length < 2) return null;
+
+  const ring = fill.points.slice();
+  const first = ring[0];
+  const last = ring[ring.length - 1];
+  if (Math.hypot(first.offset - last.offset, first.elevation - last.elevation) < 0.01) ring.pop();
+
+  const top = crown.points.slice().sort((a, b) => a.offset - b.offset);
+  const leftTop = top[0];
+  const rightTop = top[top.length - 1];
+  const nearestIndex = point => ring.reduce((best, candidate, index) => {
+    const distance = Math.hypot(candidate.offset - point.offset, candidate.elevation - point.elevation);
+    return distance < best.distance ? { index, distance } : best;
+  }, { index: -1, distance: Infinity });
+  const leftMatch = nearestIndex(leftTop);
+  const rightMatch = nearestIndex(rightTop);
+  if (leftMatch.distance > 0.01 || rightMatch.distance > 0.01) return null;
+
+  const count = ring.length;
+  const forwardDistance = (rightMatch.index - leftMatch.index + count) % count;
+  const backwardDistance = (leftMatch.index - rightMatch.index + count) % count;
+  const direction = forwardDistance > 1 && backwardDistance === 1
+    ? 1
+    : backwardDistance > 1 && forwardDistance === 1
+      ? -1
+      : 0;
+  if (!direction) return null;
+
+  const findBottom = (startIndex, step, stopIndex, topElevation) => {
+    let index = startIndex;
+    let previousElevation = topElevation;
+    for (let distance = 1; distance < count; distance++) {
+      index = (index + step + count) % count;
+      if (index === stopIndex) return -1;
+      const point = ring[index];
+      const next = ring[(index + step + count) % count];
+      if (
+        point.elevation < previousElevation - 0.01 &&
+        point.elevation < topElevation - 0.01 &&
+        point.elevation <= next.elevation + 0.025
+      ) return index;
+      previousElevation = point.elevation;
+    }
+    return -1;
+  };
+
+  const leftBottomIndex = findBottom(leftMatch.index, direction, rightMatch.index, leftTop.elevation);
+  const rightBottomIndex = findBottom(rightMatch.index, -direction, leftMatch.index, rightTop.elevation);
+  if (leftBottomIndex < 0 || rightBottomIndex < 0) return null;
+  const leftBottom = ring[leftBottomIndex];
+  const rightBottom = ring[rightBottomIndex];
+  if (
+    Math.abs(leftBottom.elevation - rightBottom.elevation) > 0.1 ||
+    Math.abs(leftBottom.offset - rightBottom.offset) < 0.05 ||
+    Math.min(leftTop.elevation, rightTop.elevation) - Math.max(leftBottom.elevation, rightBottom.elevation) < 0.1
+  ) return null;
+
+  const points = [leftTop];
+  let index = leftMatch.index;
+  while (index !== leftBottomIndex) {
+    index = (index + direction + count) % count;
+    points.push(ring[index]);
+  }
+  points.push(rightBottom);
+  index = rightBottomIndex;
+  while (index !== rightMatch.index) {
+    index = (index + direction + count) % count;
+    points.push(ring[index]);
+  }
+  points.push(leftTop);
+  return { name: 'Muro (inferido)', points, relative: true, closedArea: true };
+}
+
+function deriveBenchSlopeSurfaces(surfaces) {
+  const benches = surfaces.filter(surface => /banqueta|berm/i.test(surface.name));
+  const explicitSlopes = surfaces.filter(surface =>
+    /talud[\s_-]*(?:corte|relleno)|^t[\s_-]*(?:corte|relleno)$/i.test(surface.name)
+  );
+  const topLines = surfaces.filter(surface =>
+    /^top$/i.test(surface.name) && surface.points.length === 2
+  );
+
+  return topLines.flatMap(top => {
+    const pointCodes = point => (point.codes || []).map(code => code.toLowerCase());
+    const hinge = top.points.find(point => pointCodes(point).includes('hinge'));
+    const daylight = top.points.find(point => pointCodes(point).includes('daylight'));
+    const linksDaylight = Boolean(hinge && daylight);
+    const touchesBench = top.points.some(point => benches.some(bench =>
+      bench.points.some(benchPoint =>
+        Math.hypot(point.offset - benchPoint.offset, point.elevation - benchPoint.elevation) <= 0.02
+      )
+    ));
+    if (!touchesBench && !linksDaylight) return [];
+
+    const [a, b] = top.points;
+    const inner = hinge || (Math.abs(a.offset) <= Math.abs(b.offset) ? a : b);
+    const outer = inner === a ? b : a;
+    if (Math.abs(outer.offset) - Math.abs(inner.offset) < 0.25) return [];
+
+    const elevationChange = outer.elevation - inner.elevation;
+    if (Math.abs(elevationChange) < 0.05) return [];
+    const name = elevationChange > 0
+      ? 'Talud-Corte Banqueta'
+      : 'Talud-Relleno Banqueta';
+    const duplicatesSlope = explicitSlopes.some(slope => slope.points.length === 2 &&
+      ((Math.hypot(slope.points[0].offset - a.offset, slope.points[0].elevation - a.elevation) <= 0.02 &&
+        Math.hypot(slope.points[1].offset - b.offset, slope.points[1].elevation - b.elevation) <= 0.02) ||
+       (Math.hypot(slope.points[0].offset - b.offset, slope.points[0].elevation - b.elevation) <= 0.02 &&
+        Math.hypot(slope.points[1].offset - a.offset, slope.points[1].elevation - a.elevation) <= 0.02))
+    );
+    if (duplicatesSlope) return [];
+
+    return [{ name, points: [a, b], relative: top.relative }];
+  });
+}
+
+function crossSectionComponentKeys(sectionBody) {
+  const keys = new Set();
+  const surfaceRegex = /<(CrossSectSurf|DesignCrossSectSurf)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+  let surface;
+  while ((surface = surfaceRegex.exec(sectionBody)) !== null) {
+    const name = (surface[2].match(/\bname="([^"]*)"/i) || [])[1]?.trim();
+    if (name) keys.add(`surface:${name.toLocaleLowerCase()}`);
+    const pointCodeRegex = /<CrossSectPnt\b([^>]*)>/gi;
+    let point;
+    while ((point = pointCodeRegex.exec(surface[3])) !== null) {
+      const codeText = (point[1].match(/\bcode\s*=\s*["']([^"']*)["']/i) || [])[1] || '';
+      codeText.split(/[;,|]/)
+        .map(code => code.trim().toLocaleLowerCase())
+        .filter(Boolean)
+        .forEach(code => keys.add(`point:${code}`));
+    }
+  }
+  return keys;
+}
+
+export function parseLandXML(text) {
+  const result = { surfaces: [], alignments: [], profiles: [], roadways: [] };
+  const sectionNameCache = new Map();
+  const trackNameCache = new Map();
+  const pointCodeCache = new Map();
+
+  const roadwayRegex = /<Roadway\b([^>]*)\/?>/gi;
+  let roadwayMatch;
+  while ((roadwayMatch = roadwayRegex.exec(text)) !== null) {
+    const name = (roadwayMatch[1].match(/\bname="([^"]*)"/i) || [])[1];
+    if (name) result.roadways.push({ name });
+  }
+
+  // --- Superficies ---
+  const surfRegex = /<Surface\b[^>]*name="([^"]*)"[^>]*>([\s\S]*?)<\/Surface>/gi;
+  let sm;
+  while ((sm = surfRegex.exec(text)) !== null) {
+    const name = sm[1] || 'Surface';
+    const body = sm[2];
+    const points = [];
+    const idMap = {};
+    const pntsMatch = body.match(/<Pnts>([\s\S]*?)<\/Pnts>/i);
+    if (pntsMatch) {
+      const pRegex = /<P\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/P>/gi;
+      let pm;
+      while ((pm = pRegex.exec(pntsMatch[1])) !== null) {
+        const id = pm[1];
+        const coords = pm[2].trim().split(/\s+/).map(Number);
+        if (coords.length >= 3) {
+          points.push({ id, x: coords[0], y: coords[1], z: coords[2] });
+          idMap[id] = points.length - 1;
+        }
+      }
+    }
+    const faces = [];
+    let hasHiddenFaces = false;
+    const facesMatch = body.match(/<Faces>([\s\S]*?)<\/Faces>/i);
+    if (facesMatch) {
+      const fRegex = /<F([^>]*)>([\s\S]*?)<\/F>/gi;
+      let fm;
+      while ((fm = fRegex.exec(facesMatch[1])) !== null) {
+        if (/\bi\s*=\s*["']1["']/i.test(fm[1])) {
+          hasHiddenFaces = true;
+          continue;
+        }
+        const ids = fm[2].trim().split(/\s+/);
+        if (ids.length >= 3) {
+          const i0 = idMap[ids[0]], i1 = idMap[ids[1]], i2 = idMap[ids[2]];
+          if (i0 !== undefined && i1 !== undefined && i2 !== undefined) {
+            faces.push([i0, i1, i2]);
+          }
+        }
+      }
+    }
+    if (points.length > 0) result.surfaces.push({ name, points, faces, hasHiddenFaces });
+  }
+
+  // --- Alineamientos ---
+  const alignRegex = /<Alignment\b[^>]*name="([^"]*)"[^>]*>([\s\S]*?)<\/Alignment>/gi;
+  let am;
+  while ((am = alignRegex.exec(text)) !== null) {
+    const name = am[1] || 'Alignment';
+    const body = am[2];
+    const pts = [];
+    const horizontalGeometry = [];
+    const cgMatch = body.match(/<CoordGeom>([\s\S]*?)<\/CoordGeom>/i);
+    if (cgMatch) {
+      const cg = cgMatch[1];
+        const segmentRegex = /<(Line|Curve|Spiral)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+        let segment;
+        let distance = 0;
+        const stationStart = parseFloat((am[0].match(/\bstaStart="([^"]+)"/i) || [])[1]) || 0;
+        const addPoint = (x, y, z, station) => {
+          const previous = pts[pts.length - 1];
+          if (previous && Math.hypot(x - previous.x, y - previous.y) < 1e-6) {
+            previous.station = station;
+            return;
+          }
+          pts.push({ x, y, z, station });
+        };
+        while ((segment = segmentRegex.exec(cg)) !== null) {
+          const type = segment[1].toLowerCase();
+          const attrs = segment[2];
+          const body = segment[3];
+          const startMatch = body.match(/<Start\b[^>]*>([\s\S]*?)<\/Start>/i);
+          const endMatch = body.match(/<End\b[^>]*>([\s\S]*?)<\/End>/i);
+          if (!startMatch || !endMatch) continue;
+          const start = startMatch[1].trim().split(/\s+/).map(Number);
+          const end = endMatch[1].trim().split(/\s+/).map(Number);
+          if (start.length < 2 || end.length < 2) continue;
+
+          const segmentLength = parseFloat((attrs.match(/\blength="([^"]+)"/i) || [])[1]);
+          const chordLength = Math.hypot(end[0] - start[0], end[1] - start[1]);
+          const length = Number.isFinite(segmentLength) && segmentLength > 0 ? segmentLength : chordLength;
+          const centerMatch = body.match(/<Center\b[^>]*>([\s\S]*?)<\/Center>/i);
+          const center = centerMatch ? centerMatch[1].trim().split(/\s+/).map(Number) : null;
+          let samples = Math.max(1, Math.ceil(length / 5));
+          let startAngle = 0;
+          let angleDelta = 0;
+          let radius = 0;
+          let clockwise = null;
+          if (type === 'curve' && center && center.length >= 2) {
+            radius = Math.hypot(start[0] - center[0], start[1] - center[1]);
+            startAngle = Math.atan2(start[1] - center[1], start[0] - center[0]);
+            const endAngle = Math.atan2(end[1] - center[1], end[0] - center[0]);
+            angleDelta = endAngle - startAngle;
+            const rotation = (attrs.match(/\brot="([^"]+)"/i) || [])[1] || 'cw';
+            const northingFirst = Math.abs(start[0]) > 1e6 && Math.abs(start[1]) < 1e6;
+            clockwise = (rotation.toLowerCase() === 'cw') !== northingFirst;
+            const deltaDegrees = parseFloat((attrs.match(/\bdelta="([^"]+)"/i) || [])[1]);
+            if (Number.isFinite(deltaDegrees)) {
+              angleDelta = (clockwise ? -1 : 1) * Math.abs(deltaDegrees) * Math.PI / 180;
+            } else if (clockwise && angleDelta > 0) {
+              angleDelta -= 2 * Math.PI;
+            } else if (!clockwise && angleDelta < 0) {
+              angleDelta += 2 * Math.PI;
+            }
+            samples = Math.max(samples, Math.ceil(Math.abs(angleDelta) / (Math.PI / 60)));
+          }
+          horizontalGeometry.push({
+            type,
+            startStation: stationStart + distance,
+            endStation: stationStart + distance + length,
+            length,
+            radius: radius > 0 ? radius : null,
+            clockwise
+          });
+          samples = Math.max(1, Math.min(2000, samples));
+
+          for (let i = 0; i <= samples; i++) {
+            const t = i / samples;
+            let x, y;
+            if (type === 'curve' && radius > 0) {
+              const angle = startAngle + angleDelta * t;
+              x = center[0] + radius * Math.cos(angle);
+              y = center[1] + radius * Math.sin(angle);
+            } else {
+              x = start[0] + (end[0] - start[0]) * t;
+              y = start[1] + (end[1] - start[1]) * t;
+            }
+            addPoint(x, y, (start[2] || 0) + ((end[2] || 0) - (start[2] || 0)) * t, stationStart + distance + length * t);
+          }
+          distance += length;
+        }
+    }
+    const clean = [];
+    pts.forEach(p => {
+      if (clean.length === 0 || Math.hypot(p.x-clean[clean.length-1].x, p.y-clean[clean.length-1].y) > 1e-6) clean.push(p);
+    });
+    const stationStart = parseFloat((am[0].match(/\bstaStart="([^"]+)"/i) || [])[1]) || 0;
+    const length = parseFloat((am[0].match(/\blength="([^"]+)"/i) || [])[1]) || 0;
+    const crossSections = [];
+    let sourceCrossSectionCount = 0;
+    const sourceCrossSectionStations = [];
+    const selectedCrossSectionIndices = new Set();
+    const crossSectRegex = /<CrossSect\b([^>]*)>([\s\S]*?)<\/CrossSect>/gi;
+    let csm;
+    let previousComponentKeys = new Set();
+    while ((csm = crossSectRegex.exec(body)) !== null) {
+      const currentComponentKeys = crossSectionComponentKeys(csm[2]);
+      currentComponentKeys.forEach(key => {
+        if (!previousComponentKeys.has(key) && sourceCrossSectionCount > 0) {
+          selectedCrossSectionIndices.add(sourceCrossSectionCount - 1);
+        }
+      });
+      previousComponentKeys.forEach(key => {
+        if (!currentComponentKeys.has(key)) {
+          selectedCrossSectionIndices.add(sourceCrossSectionCount - 1);
+        }
+      });
+      if (currentComponentKeys.size !== previousComponentKeys.size ||
+        [...currentComponentKeys].some(key => !previousComponentKeys.has(key))) {
+        selectedCrossSectionIndices.add(sourceCrossSectionCount);
+      }
+      previousComponentKeys = currentComponentKeys;
+      sourceCrossSectionStations.push(
+        parseFloat((csm[1].match(/\bsta="([^"]+)"/i) || [])[1])
+      );
+      sourceCrossSectionCount++;
+    }
+    if (sourceCrossSectionCount > 0) selectedCrossSectionIndices.add(sourceCrossSectionCount - 1);
+    const sampledCrossSectionCount = Math.min(
+      sourceCrossSectionCount,
+      UNIFORM_CROSS_SECTION_SAMPLE_COUNT
+    );
+    curvedCrossSectionIndices(pts, sourceCrossSectionStations)
+      .forEach(sourceIndex => selectedCrossSectionIndices.add(sourceIndex));
+    for (let sampleIndex = 0; sampleIndex < sampledCrossSectionCount; sampleIndex++) {
+      const sourceIndex = sampledCrossSectionCount === 1
+        ? 0
+        : Math.round(sampleIndex * (sourceCrossSectionCount - 1) / (sampledCrossSectionCount - 1));
+      selectedCrossSectionIndices.add(sourceIndex);
+    }
+    let sourceSectionIndex = 0;
+    while ((csm = crossSectRegex.exec(body)) !== null) {
+      if (!selectedCrossSectionIndices.has(sourceSectionIndex++)) continue;
+      const station = parseFloat((csm[1].match(/\bsta="([^"]+)"/i) || [])[1]);
+      if (!Number.isFinite(station)) continue;
+      const surfaces = [];
+      const sectionSurfaceRegex = /<(CrossSectSurf|DesignCrossSectSurf)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+      let ssm;
+      while ((ssm = sectionSurfaceRegex.exec(csm[2])) !== null) {
+        const type = ssm[1];
+        const attrs = ssm[2];
+        const sectionBody = ssm[3];
+        const nameMatch = attrs.match(/\bname="([^"]*)"/i);
+        const rawSectionName = nameMatch ? nameMatch[1] : '';
+        let sectionName = sectionNameCache.get(rawSectionName);
+        if (sectionName === undefined) {
+          sectionName = rawSectionName;
+          sectionNameCache.set(rawSectionName, sectionName);
+        }
+        const isGutterOrWater = /cuneta|gutter|ditch|agua|water|flow|flujo|r[ií]o|river|arroyo|quebrada|stream/i.test(sectionName);
+        const isKnownSection = /terreno natural|natural ground|existing ground|corredor general|^top$|^datum$|material list|asfalto|base|subbase|subrasante|subgrade|material[_\s-]*propio|material(?:[_\s-]*de)?[_\s-]*pr[eé]stamo|borrow|cuneta|banqueta|berm|hombro|shoulder|muro|wall|relleno|ground fill|fill|desbroce|clearing|corte|excavaci[oó]n|ground removed|cut|solado|concreto|concrete|corona|tal[oó]n|agua|aguas|water|flow|flujo|r[ií]o|river|arroyo|quebrada|stream/i.test(sectionName);
+        const hasCodedPoints = /<CrossSectPnt\b[^>]*\bcode\s*=/i.test(sectionBody);
+        const hasClosedArea = /\bclosedArea\s*=\s*["']true["']/i.test(attrs);
+        const hasPointList = /<PntList2D\b[^>]*>/i.test(sectionBody);
+        if (type !== 'DesignCrossSectSurf' && !isGutterOrWater &&
+          !isKnownSection && !hasCodedPoints && !hasClosedArea && !hasPointList) continue;
+        const pntMatch = sectionBody.match(/<PntList2D\b[^>]*>([\s\S]*?)<\/PntList2D>/i);
+        const codedPointMatches = [...sectionBody.matchAll(/<CrossSectPnt\b([^>]*)>([\s\S]*?)<\/CrossSectPnt>/gi)];
+        const points = [];
+        if (codedPointMatches.length) {
+          codedPointMatches.forEach(pointMatch => {
+            const values = pointMatch[2].trim().split(/\s+/).map(Number);
+            if (values.length < 2 || !Number.isFinite(values[0]) || !Number.isFinite(values[1])) return;
+            const codeMatch = pointMatch[1].match(/\bcode\s*=\s*["']([^"']*)["']/i);
+            const codeText = codeMatch?.[1] || '';
+            let codes = pointCodeCache.get(codeText);
+            if (codes === undefined) {
+              codes = codeText
+                ? codeText.split(/[;,|]/).map(code => code.trim()).filter(Boolean)
+                : [];
+              pointCodeCache.set(codeText, codes);
+            }
+            points.push(codes.length
+              ? { offset: values[0], elevation: values[1], codes }
+              : { offset: values[0], elevation: values[1] });
+          });
+        } else if (pntMatch) {
+          const values = pntMatch[1].trim().split(/\s+/).map(Number).filter(Number.isFinite);
+          for (let i = 0; i + 1 < values.length; i += 2) {
+            points.push({ offset: values[i], elevation: values[i + 1] });
+          }
+        }
+        if (points.length >= 2 && (
+          sectionName.trim() ||
+          points.some(point => point.codes?.length)
+        )) {
+          let trackName = trackNameCache.get(sectionName);
+          if (trackName === undefined) {
+            trackName = sectionName
+              .replace(/^.*?\s+-\s+[^-]+\s+-\s+material list\s+-\s+\(\d+\)\s+-\s*/i, '')
+              .replace(/[\s_-]*\(.*?\)\s*$/i, '')
+              .replace(/\s+/g, ' ')
+              .trim();
+            trackNameCache.set(sectionName, trackName);
+          }
+          surfaces.push({
+            name: sectionName,
+            trackName,
+            points,
+            relative: type === 'DesignCrossSectSurf',
+            closedArea: /\bclosedArea\s*=\s*["']true["']/i.test(attrs)
+          });
+        }
+      }
+      surfaces.push(...deriveBenchSlopeSurfaces(surfaces));
+      const inferredWall = deriveWallSurface(surfaces);
+      if (inferredWall) surfaces.push(inferredWall);
+      if (surfaces.length) crossSections.push({ station, surfaces });
+    }
+
+    const alignmentProfiles = [];
+    const profAlignRegex = /<ProfAlign\b([^>]*)>([\s\S]*?)<\/ProfAlign>/gi;
+    let pam;
+    while ((pam = profAlignRegex.exec(body)) !== null) {
+      const profileName = (pam[1].match(/\bname="([^"]*)"/i) || [])[1] || 'Profile';
+      const profilePoints = [];
+      const profileCurves = [];
+      const pviRegex = /<(PVI|ParaCurve)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+      let pvi;
+      while ((pvi = pviRegex.exec(pam[2])) !== null) {
+        const attrs = pvi[2];
+        const station = parseFloat((attrs.match(/\b(?:station|sta)="([^"]+)"/i) || [])[1]);
+        const elevation = parseFloat((attrs.match(/\b(?:elev|elevation)="([^"]+)"/i) || [])[1]);
+        const pair = pvi[3].trim().split(/\s+/).map(Number);
+        const sta = Number.isFinite(station) ? station : pair[0];
+        const elev = Number.isFinite(elevation) ? elevation : pair[1];
+        if (Number.isFinite(sta) && Number.isFinite(elev)) {
+          profilePoints.push({ station: sta, elev });
+          const curveLength = parseFloat((attrs.match(/\blength="([^"]+)"/i) || [])[1]);
+          if (pvi[1].toLowerCase() === 'paracurve' &&
+            Number.isFinite(curveLength) && curveLength > 0) {
+            profileCurves.push({ station: sta, elev, length: curveLength });
+          }
+        }
+      }
+      const pviAttributeRegex = /<PVI\b([^>]*)\/?>/gi;
+      while ((pvi = pviAttributeRegex.exec(pam[2])) !== null) {
+        const station = parseFloat((pvi[1].match(/\b(?:station|sta)="([^"]+)"/i) || [])[1]);
+        const elevation = parseFloat((pvi[1].match(/\b(?:elev|elevation)="([^"]+)"/i) || [])[1]);
+        if (Number.isFinite(station) && Number.isFinite(elevation)
+          && !profilePoints.some(point => Math.abs(point.station - station) < 1e-6)) {
+          profilePoints.push({ station, elev: elevation });
+        }
+      }
+      if (profilePoints.length) {
+        profilePoints.sort((a, b) => a.station - b.station);
+        alignmentProfiles.push({
+          name: profileName,
+          points: profilePoints,
+          curves: profileCurves.sort((a, b) => a.station - b.station)
+        });
+      }
+    }
+      const designSpeeds = [];
+      const speedFeatureRegex = /<Feature\b[^>]*name="SpeedStation"[^>]*>([\s\S]*?)<\/Feature>/gi;
+      let speedFeature;
+      while ((speedFeature = speedFeatureRegex.exec(body)) !== null) {
+        const stationMatch = speedFeature[1].match(/<Property\b[^>]*label="station"[^>]*value="([^"]+)"/i);
+        const speedMatch = speedFeature[1].match(/<Property\b[^>]*label="speed"[^>]*value="([^"]+)"/i);
+        const station = Number.parseFloat(stationMatch?.[1]);
+        const speed = Number.parseFloat(speedMatch?.[1]);
+        if (Number.isFinite(station) && Number.isFinite(speed) && speed > 0) {
+          designSpeeds.push({ station, speed });
+        }
+      }
+      designSpeeds.sort((a, b) => a.station - b.station);
+    if (clean.length >= 2) {
+      result.alignments.push({
+          name,
+          points: clean,
+          horizontalGeometry,
+          stationStart,
+          length,
+          crossSections,
+          crossSectionsSourceCount: sourceCrossSectionCount,
+          profiles: alignmentProfiles,
+          designSpeeds
+      });
+      alignmentProfiles.forEach(profile => result.profiles.push({
+        name: `${name} - ${profile.name}`,
+        points: profile.points,
+        curves: profile.curves
+      }));
+    }
+
+    // Perfiles
+    const profRegex = /<Profile\b[^>]*name="([^"]*)"[^>]*>([\s\S]*?)<\/Profile>/gi;
+    let pm;
+    while ((pm = profRegex.exec(body)) !== null) {
+      const pname = pm[1] || 'Profile';
+      const pbody = pm[2];
+      const pvis = [];
+      const pviRegex = /<PVI\b[^>]*station="([^"]*)"[^>]*elev="([^"]*)"[^>]*\/?>/gi;
+      const pviRegex2 = /<PVI\b[^>]*sta="([^"]*)"[^>]*elevation="([^"]*)"[^>]*\/?>/gi;
+      let pvm;
+      while ((pvm = pviRegex.exec(pbody)) !== null) pvis.push({ station: parseFloat(pvm[1]), elev: parseFloat(pvm[2]) });
+      while ((pvm = pviRegex2.exec(pbody)) !== null) pvis.push({ station: parseFloat(pvm[1]), elev: parseFloat(pvm[2]) });
+      const pTagRegex = /<P[^>]*>([\s\S]*?)<\/P>/gi;
+      let ptm;
+      while ((ptm = pTagRegex.exec(pbody)) !== null) {
+        const coords = ptm[1].trim().split(/\s+/).map(Number);
+        if (coords.length >= 2) pvis.push({ station: coords[0], elev: coords[1] });
+      }
+      if (pvis.length > 0) result.profiles.push({ name: pname, points: pvis });
+    }
+  }
+
+  // Perfiles sueltos
+  const profsRegex = /<Profiles>([\s\S]*?)<\/Profiles>/gi;
+  let prm;
+  while ((prm = profsRegex.exec(text)) !== null) {
+    const profRegex = /<Profile\b[^>]*name="([^"]*)"[^>]*>([\s\S]*?)<\/Profile>/gi;
+    let pm;
+    while ((pm = profRegex.exec(prm[1])) !== null) {
+      const pname = pm[1] || 'Profile';
+      const pbody = pm[2];
+      const pvis = [];
+      const pviRegex = /<PVI\b[^>]*station="([^"]*)"[^>]*elev="([^"]*)"[^>]*\/?>/gi;
+      const pviRegex2 = /<PVI\b[^>]*sta="([^"]*)"[^>]*elevation="([^"]*)"[^>]*\/?>/gi;
+      let pvm;
+      while ((pvm = pviRegex.exec(pbody)) !== null) pvis.push({ station: parseFloat(pvm[1]), elev: parseFloat(pvm[2]) });
+      while ((pvm = pviRegex2.exec(pbody)) !== null) pvis.push({ station: parseFloat(pvm[1]), elev: parseFloat(pvm[2]) });
+      const pTagRegex = /<P[^>]*>([\s\S]*?)<\/P>/gi;
+      let ptm;
+      while ((ptm = pTagRegex.exec(pbody)) !== null) {
+        const coords = ptm[1].trim().split(/\s+/).map(Number);
+        if (coords.length >= 2) pvis.push({ station: coords[0], elev: coords[1] });
+      }
+      if (pvis.length > 0) result.profiles.push({ name: pname, points: pvis });
+    }
+  }
+
+  return result;
+}
