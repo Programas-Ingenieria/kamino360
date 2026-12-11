@@ -4680,27 +4680,453 @@ const preventiveSignImageOverrides = new Map([
   ['P-4A', 'P-4A.jpeg'],
   ['P-4B', 'P-4B.jpeg']
 ]);
-roadsideAssetCatalog.forEach(item => {
-  if (item.family !== 'warning') return;
-  const code = item.label.match(/^(P-\d+[A-Z]?(?:-\d+[A-Z]?)?)/)?.[1];
-  if (!item.faceImage && code) {
-    const imageCode = preventiveSignImageCodes.has(code)
-      ? code
-      : code.replace(/[A-Z]$/, '');
-    const fileName = preventiveSignImageOverrides.get(code)
-      || (preventiveSignImageCodes.has(imageCode) ? `${imageCode}.png` : null);
-    if (fileName) {
-      item.faceImage = new URL(
-        `../Señalizaciones/Señales Preventivas/${fileName}`,
-        import.meta.url
-      ).href;
+legacyRegulatoryImages.forEach(asset => {
+  Object.assign(asset, legacyRegulatoryEditableFields.get(asset.value));
+});
+const mtc2024PreventiveImages = [
+  ['sign-sharp-curve-right', 'P-1A', 'Curva pronunciada a la derecha', 'P-1A.png'],
+  ['sign-sharp-curve-left', 'P-1B', 'Curva pronunciada a la izquierda', 'P-1B.png'],
+  ['sign-curve-right', 'P-2A', 'Curva a la derecha', 'P-2A.png'],
+  ['sign-curve-left', 'P-2B', 'Curva a la izquierda', 'P-2B.png'],
+  ['sign-sharp-curves-right', 'P-3A', 'Curva y contra-curva pronunciada a la derecha', 'P-3A.png'],
+  ['sign-sharp-curves-left', 'P-3B', 'Curva y contra-curva pronunciada a la izquierda', 'P-3B.png'],
+  ['sign-curves', 'P-4A', 'Curva y contra-curva a la derecha', 'P-4A.jpeg'],
+  ['sign-curves-left', 'P-4B', 'Curva y contra-curva a la izquierda', 'P-4B.jpeg'],
+  ['sign-winding-right', 'P-5-1', 'Camino sinuoso a la derecha', 'P-5-1.png'],
+  ['sign-u-curve-right', 'P-5-2A', 'Curva en U a la derecha', 'P-5-2A.png'],
+  ['sign-u-curve-left', 'P-5-2B', 'Curva en U a la izquierda', 'P-5-2B.png'],
+  ['sign-intersection', 'P-6', 'Cruce de vías a nivel', 'P-6.png'],
+  ['sign-junction-t', 'P-7', 'Intersección en T', 'P-7.png'],
+  ['sign-junction-y', 'P-8', 'Bifurcación en Y', 'P-8.png'],
+  ['sign-side-road-right', 'P-9A', 'Empalme en ángulo recto con vía lateral a la derecha', 'P-9A.png'],
+  ['sign-side-road-left', 'P-9B', 'Empalme en ángulo recto con vía lateral a la izquierda', 'P-9B.png'],
+  ['sign-acute-junction-right', 'P-10A', 'Empalme en ángulo agudo a la derecha', 'P-10A.png'],
+  ['sign-acute-junction-left', 'P-10B', 'Empalme en ángulo agudo a la izquierda', 'P-10B.png'],
+  ['sign-roundabout', 'P-15', 'Intersección rotatoria', 'P-15.png'],
+  ['sign-merge-right', 'P-16A', 'Incorporación de tránsito a la derecha', 'P-16A.png'],
+  ['sign-merge-left', 'P-16B', 'Incorporación de tránsito a la izquierda', 'P-16B.png'],
+  ['sign-road-narrows', 'P-17A', 'Reducción de calzada a ambos lados', 'P-17.png'],
+  ['sign-road-narrows-right', 'P-17B', 'Reducción de calzada lado derecho (archivo P-19; código anterior no oficial)', 'P-19.png', 'warning'],
+  ['sign-road-narrows-left', 'P-17C', 'Reducción de calzada lado izquierdo (archivo P-20; código anterior no oficial)', 'P-20.png', 'warning'],
+  ['sign-lane-ends', 'P-18A', 'Reducción del carril externo al lado derecho', 'P-18.png'],
+  ['sign-road-widens', 'P-21', 'Ensanchamiento de la calzada en ambos lados', 'P-21.png'],
+  ['sign-extra-lane', 'P-22C', 'Carril adicional', 'P-22.png'],
+  ['sign-two-way-traffic', 'P-25', 'Dos sentidos de tránsito', 'P-25.png'],
+  ['sign-median-start-two-way', 'P-28', 'Inicio de vía de doble sentido con separador central', 'P-28.png'],
+  ['sign-median-start-one-way', 'P-28A', 'Inicio de vía de un sentido con separador central (archivo P-30; código anterior no oficial)', 'P-30.png'],
+  ['sign-median-end-two-way', 'P-29', 'Final de vía de doble sentido con separador central', 'P-29.png'],
+  ['sign-pavement-ends', 'P-31', 'Final de vía pavimentada', 'P-31.png'],
+  ['sign-speed-hump', 'P-33A', 'Proximidad de reductor de velocidad tipo resalto (archivo P-33; código anterior no oficial)', 'P-33.png'],
+  ['sign-ford', 'P-34', 'Proximidad de badén', 'P-34.png'],
+  ['sign-steep-grade', 'P-35', 'Fuerte pendiente en descenso', 'P-35.png'],
+  ['sign-slippery', 'P-36', 'Superficie deslizante', 'P-36.png'],
+  ['sign-rockfall', 'P-37', 'Zona de derrumbes', 'P-37.png'],
+  ['sign-min-height-warning', 'P-38', 'Altura máxima permitida', 'P-38.png'],
+  ['sign-min-width-warning', 'P-39', 'Ancho máximo permitido (valor editable)', 'P-39-fondo.png'],
+  ['sign-tunnel', 'P-41', 'Túnel', 'P-41.png'],
+  ['sign-railroad', 'P-42', 'Cruce ferroviario a nivel sin barreras', 'P-42.png'],
+  ['sign-railroad-barrier', 'P-43', 'Cruce ferroviario a nivel con barreras', 'P-43.png'],
+  ['sign-railroad-cross', 'P-44', 'Cruce ferroviario a nivel: Cruz de San Andrés', 'P-44.png'],
+  ['sign-aircraft', 'P-45', 'Vuelo de aviones a baja altura', 'P45.png'],
+  ['sign-cyclists', 'P-46', 'Ciclistas en la vía', 'P-46.png'],
+  ['sign-pedestrian-zone', 'P-48', 'Zona de presencia de peatones', 'P-48.png'],
+  ['sign-school', 'P-49', 'Zona escolar', 'P-49-banderola.png'],
+  ['sign-children-playing', 'P-50', 'Niños jugando', 'P-50.png'],
+  ['sign-agricultural-machinery', 'P-51', 'Maquinaria agrícola en la vía', 'P-51.png'],
+  ['sign-fire-station-exit', 'P-52', 'Salida de vehículos de bomberos', 'P-52.png'],
+  ['sign-animals', 'P-53', 'Animales en la vía', 'P-53.png'],
+  ['sign-traffic-signal-ahead', 'P-55', 'Proximidad de semáforo', 'P-55.png'],
+  ['sign-urban-area', 'P-56', 'Zona urbana', 'P-56.png'],
+  ['sign-stop-ahead', 'P-58', 'Proximidad de PARE', 'P-58.png'],
+  ['sign-yield-ahead', 'P-59', 'Proximidad de CEDA EL PASO', 'P-59.png'],
+  ['sign-overtaking-zone', 'P-60', 'Prohibido adelantar', 'P-60.png'],
+  ['sign-chevron-right', 'P-61', 'Delineador de curva horizontal (chevrón)', 'P-61.png']
+].map(([value, code, label, fileName, shape]) =>
+  roadsideImageAsset(
+    value,
+    code,
+    label,
+    'Señales Preventivas',
+    fileName,
+    'warning',
+    shape
+  )
+);
+const legacyPreventiveImages = [
+  {
+    value: 'sign-undulating-road-legacy',
+    code: 'P-32',
+    label: 'NO OFICIAL — Calzada ondulada',
+    fileName: 'P-32.png'
+  },
+  {
+    value: 'legacy-p-11',
+    code: 'P-11',
+    label: 'NO OFICIAL — Cruce de vías a nivel (código local anterior)',
+    fileName: 'P-11.png'
+  },
+  {
+    value: 'legacy-p-12',
+    code: 'P-12',
+    label: 'NO OFICIAL — Intersección en cruz (código local anterior)',
+    fileName: 'P-12.png'
+  },
+  {
+    value: 'legacy-p-13a',
+    code: 'P-13A',
+    label: 'NO OFICIAL — Intersección lateral a la derecha',
+    fileName: 'P-13A.png'
+  },
+  {
+    value: 'legacy-p-13b',
+    code: 'P-13B',
+    label: 'NO OFICIAL — Intersección lateral a la izquierda',
+    fileName: 'P-13B.png'
+  },
+  {
+    value: 'legacy-p-14a',
+    code: 'P-14A',
+    label: 'NO OFICIAL — Incorporación lateral a la derecha',
+    fileName: 'P-14A.png'
+  },
+  {
+    value: 'legacy-p-14b',
+    code: 'P-14B',
+    label: 'NO OFICIAL — Incorporación lateral a la izquierda',
+    fileName: 'P-14B.png'
+  },
+  {
+    value: 'legacy-p-23',
+    code: 'P-23',
+    label: 'NO OFICIAL — Calzada angosta a ambos lados',
+    fileName: 'P-23.png'
+  },
+  {
+    value: 'legacy-p-24',
+    code: 'P-24',
+    label: 'NO OFICIAL — Calzada angosta al lado derecho',
+    fileName: 'P-24.png'
+  },
+  {
+    value: 'legacy-p-26',
+    code: 'P-26',
+    label: 'NO OFICIAL — Flecha de dirección a la izquierda',
+    fileName: 'P-26.png',
+    shape: 'direction'
+  },
+  {
+    value: 'legacy-p-27',
+    code: 'P-27',
+    label: 'NO OFICIAL — Flecha de direcciones opuestas',
+    fileName: 'P-27.png',
+    shape: 'direction'
+  },
+  {
+    value: 'legacy-p-19',
+    code: 'P-19',
+    label: 'NO OFICIAL — Reducción de calzada a la derecha (código local anterior)',
+    fileName: 'P-19.png'
+  },
+  {
+    value: 'legacy-p-20',
+    code: 'P-20',
+    label: 'NO OFICIAL — Reducción de calzada a la izquierda (código local anterior)',
+    fileName: 'P-20.png'
+  },
+  {
+    value: 'legacy-p-30',
+    code: 'P-30',
+    label: 'NO OFICIAL — Inicio de vía de un sentido con separador central',
+    fileName: 'P-30.png'
+  },
+  {
+    value: 'legacy-p-33',
+    code: 'P-33',
+    label: 'NO OFICIAL — Proximidad de reductor tipo resalto (código local anterior)',
+    fileName: 'P-33.png'
+  },
+  {
+    value: 'legacy-p-40',
+    code: 'P-40',
+    label: 'NO OFICIAL — Puente angosto',
+    fileName: 'P-40.png'
+  },
+  {
+    value: 'legacy-p-47',
+    code: 'P-47',
+    label: 'NO OFICIAL — Zona de trabajo (código local anterior)',
+    fileName: 'P-47.png'
+  },
+  {
+    value: 'sign-stop-control-distance-legacy',
+    code: 'P-54',
+    label: 'NO OFICIAL — Alto a una distancia por control',
+    fileName: 'P-54.png',
+    valueLabel: 'Distancia hasta el control (m)',
+    defaultValue: '100',
+    faceImageOverlay: 'stop-distance'
+  },
+  {
+    value: 'sign-unspecified-danger-legacy',
+    code: 'P-57',
+    label: 'NO OFICIAL — Peligro no especificado',
+    fileName: 'P-57.png'
+  }
+].map(({ value, code, label, fileName, shape, ...options }) => ({
+  ...roadsideImageAsset(
+    value,
+    code,
+    label,
+    'Señales Preventivas',
+    fileName,
+    'warning',
+    shape || 'warning'
+  ),
+  ...options
+}));
+const mtc2024InformativeImages = [
+  ['sign-route-panamerican', 'I-1A', 'Escudo indicador de carretera del Sistema Vial Interamericano', 'I-1.png', 'route-shield', false],
+  ['sign-route-national-example', 'I-1B', 'Identificación de ruta de la Red Vial Nacional', 'I-2.png', 'route-shield', false, 'route-code-national', '1S'],
+  ['sign-route-regional-example', 'I-1C', 'Identificación de ruta de la Red Vial Departamental o Regional', 'I-3.png', 'route-shield', false, 'route-code-regional', '102'],
+  ['sign-speed-control-highway', 'I-3', 'Control de velocidad en autopista (valor editable)', 'I-4.png', 'regulatory-square', false, 'information-speed', ''],
+  ['sign-speed-control-segment', 'I-4', 'Control de velocidad en tramo de autopista (valor editable)', 'I-4.png', 'regulatory-square', false, 'information-speed', ''],
+  ['sign-parking', 'I-5', 'Sitio de parqueo (estacionamiento)', 'I-19.png'],
+  ['sign-bus-stop', 'I-6', 'Paradero de buses', 'I-20.png'],
+  ['sign-taxi-parking', 'I-7', 'Estacionamiento de taxis', 'I-21.png'],
+  ['sign-shared-mobility', 'I-8', 'Infraestructura compartida para ciclistas y vehículos de movilidad personal', 'I-22.png'],
+  ['sign-church', 'I-10', 'Iglesia', 'I-25.png'],
+  ['sign-airport', 'I-11', 'Aeropuerto', 'I-26.png'],
+  ['sign-lodging', 'I-12', 'Hospedaje', 'I-27.png'],
+  ['sign-first-aid', 'I-13', 'Primeros auxilios', 'I-28.png'],
+  ['sign-hospital', 'I-14', 'Hospital', 'I-29.png'],
+  ['sign-sanitary-service', 'I-15', 'Servicios sanitarios', 'I-30.png'],
+  ['sign-restaurant', 'I-16', 'Restaurante', 'I-31.png'],
+  ['sign-emergency-phone', 'I-17', 'Teléfono', 'I-32.png'],
+  ['sign-workshop', 'I-18', 'Servicio mecánico', 'I-33.png'],
+  ['sign-fuel', 'I-19', 'Grifo', 'I-34.png'],
+  ['sign-accessible-service', 'I-21', 'Personas con movilidad reducida', 'I-39.png'],
+  ['sign-cycle-segregated', 'I-37', 'Infraestructura ciclista segregada del área peatonal', 'I-37.png'],
+  ['sign-cycle-shared-pedestrian', 'I-38', 'Infraestructura peatonal compartida con ciclistas', 'I-38.png'],
+  ['sign-camping', 'T-01', 'Zona de camping', 'I-35.png'],
+  ['sign-museum', 'T-02', 'Museo', 'I-23.png']
+].map(([value, code, label, fileName, shape, cutout, overlay, defaultValue]) => {
+  const asset = roadsideImageAsset(
+    value,
+    code,
+    label,
+    'Señales Informativas',
+    fileName,
+    'information',
+    shape,
+    cutout
+  );
+  if (overlay) {
+    asset.faceImageOverlay = overlay;
+    asset.valueLabel = overlay.startsWith('route-code')
+      ? 'Código de ruta'
+      : 'Velocidad de control (km/h)';
+    asset.defaultValue = defaultValue;
+    if (overlay.startsWith('route-code')) {
+      asset.routeNameLabel = 'Nombre del departamento / región';
+      asset.defaultRouteName = 'TACNA';
     }
   }
-  if (item.faceImage) {
-    item.faceImageCrop = true;
-    item.faceImageCutout = true;
-  }
+  return asset;
 });
+const legacyInformativeImages = noOfficialImageAssets([
+  ['legacy-i-1', 'I-1', 'Escudo de ruta del archivo local (código no vigente)', 'I-1.png', 'route-shield'],
+  ['legacy-i-10-arrow', 'I-10', 'Flecha de orientación a la izquierda', 'I-10.png'],
+  ['legacy-i-11-arrow', 'I-11', 'Flecha de orientación hacia la derecha y arriba', 'I-11.png'],
+  ['legacy-i-12-arrow', 'I-12', 'Flecha de orientación hacia la izquierda y arriba', 'I-12.png'],
+  ['legacy-i-13-arrow', 'I-13', 'Flecha de orientación de frente', 'I-13.png'],
+  ['legacy-i-14-arrow', 'I-14', 'Flecha de orientación a la derecha', 'I-14.png'],
+  ['legacy-i-15-arrow', 'I-15', 'Flecha de orientación diagonal', 'I-15.png'],
+  ['legacy-i-16-arrow', 'I-16', 'Flechas de orientación en ambos sentidos', 'I-16.png'],
+  ['legacy-i-17-crossing', 'I-17', 'Cruce (gráfico local no coincidente con el código vigente)', 'I-17.png'],
+  ['legacy-i-17a-detour', 'I-17A', 'Desvío (código local no vigente)', 'I-17A.png', 'work-panel'],
+  ['legacy-i-18-1', 'I-18-1', 'Nombre y longitud de puente', 'I-18-1.png'],
+  ['legacy-i-18-2', 'I-18-2', 'Nombre de localidad', 'I-18-2.png'],
+  ['legacy-i-18-3', 'I-18-3', 'Límite departamental', 'I-18-3.png'],
+  ['legacy-i-18', 'I-18', 'Nombre de paso y altitud', 'I-18.png'],
+  ['legacy-i-19', 'I-19', 'Estacionamiento (código local anterior; MTC 2024: I-5)', 'I-19.png'],
+  ['legacy-i-20', 'I-20', 'Paradero de buses (código local anterior; MTC 2024: I-6)', 'I-20.png'],
+  ['legacy-i-21', 'I-21', 'Estacionamiento de taxis (código local anterior; MTC 2024: I-7)', 'I-21.png'],
+  ['legacy-i-22', 'I-22', 'Bicicletas con flecha direccional (código local anterior; MTC 2024: I-8)', 'I-22.png'],
+  ['legacy-i-23', 'I-23', 'Museo (código local anterior; MTC 2024: T-02)', 'I-23.png'],
+  ['legacy-i-24', 'I-24', 'Gráfico local de transporte y distancia (no coincide con transporte ferroviario)', 'I-24.png', 'service'],
+  ['legacy-i-25', 'I-25', 'Iglesia (código local anterior; MTC 2024: I-10)', 'I-25.png'],
+  ['legacy-i-26', 'I-26', 'Aeropuerto (código local anterior; MTC 2024: I-11)', 'I-26.png'],
+  ['legacy-i-27', 'I-27', 'Hospedaje (código local anterior; MTC 2024: I-12)', 'I-27.png'],
+  ['legacy-i-28', 'I-28', 'Primeros auxilios (código local anterior; MTC 2024: I-13)', 'I-28.png'],
+  ['legacy-i-29', 'I-29', 'Hospital (código local anterior; MTC 2024: I-14)', 'I-29.png'],
+  ['legacy-i-30', 'I-30', 'Servicios sanitarios (código local anterior; MTC 2024: I-15)', 'I-30.png'],
+  ['legacy-i-31', 'I-31', 'Restaurante (código local anterior; MTC 2024: I-16)', 'I-31.png'],
+  ['legacy-i-32', 'I-32', 'Teléfono (código local anterior; MTC 2024: I-17)', 'I-32.png'],
+  ['legacy-i-33', 'I-33', 'Servicio mecánico (código local anterior; MTC 2024: I-18)', 'I-33.png'],
+  ['legacy-i-34', 'I-34', 'Grifo (código local anterior; MTC 2024: I-19)', 'I-34.png'],
+  ['legacy-i-35', 'I-35', 'Zona de camping (código local anterior; MTC 2024: T-01)', 'I-35.png'],
+  ['legacy-i-36', 'I-36', 'Estacionamiento de casa rodante (gráfico local no coincidente con cicloparqueadero)', 'I-36.png', 'service'],
+  ['legacy-i-39', 'I-39', 'Personas con movilidad reducida (código local anterior; MTC 2024: I-21)', 'I-39.png', 'service'],
+  ['legacy-i-5-arrow', 'I-5', 'Tablero direccional con destinos (no corresponde a parqueo)', 'I-5.png', 'image-direction-destinations'],
+  ['legacy-i-5a-arrow', 'I-5A', 'Tablero de destino con referencia de salida', 'I-5A.png', 'image-exit-destination'],
+  ['legacy-i-6-arrow', 'I-6', 'Tablero direccional con destinos (no corresponde a paradero)', 'I-6.png', 'image-distance-destinations'],
+  ['legacy-i-7-arrow', 'I-7', 'Tablero direccional con distancias (no corresponde a taxi)', 'I-7.png', 'image-distance-rows'],
+  ['legacy-i-9-arrow', 'I-9', 'Flecha de orientación a la derecha (no corresponde a zona militar)', 'I-9.png']
+], 'Señales Informativas', 'information', 'direction');
+const legacyInformativeEditableFields = new Map([
+  ['legacy-i-5-arrow', {
+    valueLabel: 'Destino de frente',
+    defaultValue: 'ICA',
+    valueLabel2: 'Destino a la derecha',
+    defaultValue2: 'PUCUSANA',
+    faceImageOverlay: 'destination-rows',
+    faceImageCutout: true,
+    faceImageAspectRatio: 2.2456,
+    faceImageHasTransparentPanels: true
+  }],
+  ['legacy-i-5a-arrow', {
+    valueLabel: 'Número de salida',
+    defaultValue: '58',
+    valueLabel2: 'Destino',
+    defaultValue2: 'PUCUSANA',
+    faceImageOverlay: 'exit-destination',
+    faceImageCutout: true,
+    faceImageAspectRatio: 1.5285,
+    faceImageHasTransparentPanels: true
+  }],
+  ['legacy-i-17a-detour', {
+    valueLabel: 'Texto del desvío',
+    defaultValue: 'DESVÍO',
+    faceImageOverlay: 'detour-text',
+    faceImageCutout: true,
+    faceImageAspectRatio: 1.347
+  }],
+  ['legacy-i-18-1', {
+    valueLabel: 'Nombre del puente',
+    defaultValue: 'PUENTE 24 DE JULIO',
+    valueLabel2: 'Longitud del puente',
+    defaultValue2: '120 m',
+    faceImageOverlay: 'bridge-text',
+    faceImageCutout: true,
+    faceImageAspectRatio: 2.986
+  }],
+  ['legacy-i-18-2', {
+    valueLabel: 'Nombre de localidad',
+    defaultValue: 'CHICLAYO',
+    faceImageOverlay: 'location-text',
+    faceImageCutout: true,
+    faceImageAspectRatio: 3.017
+  }],
+  ['legacy-i-18-3', {
+    valueLabel: 'Departamento donde termina el límite',
+    defaultValue: 'AYACUCHO',
+    valueLabel2: 'Departamento donde inicia el límite',
+    defaultValue2: 'JUNÍN',
+    faceImageOverlay: 'department-limit',
+    faceImageCutout: true,
+    faceImageAspectRatio: 2.476
+  }],
+  ['legacy-i-18', {
+    valueLabel: 'Nombre del paso',
+    defaultValue: 'ABRA PORCULLA',
+    valueLabel2: 'Altitud',
+    defaultValue2: '4,500 msnm',
+    faceImageOverlay: 'pass-altitude',
+    faceImageCutout: true,
+    faceImageAspectRatio: 3.126
+  }],
+  ['legacy-i-6-arrow', {
+    valueLabel: 'Destino de frente',
+    defaultValue: 'ICA',
+    valueLabel2: 'Distancia de frente',
+    defaultValue2: '284 km',
+    valueLabel3: 'Destino a la derecha',
+    defaultValue3: 'PUCUSANA',
+    valueLabel4: 'Distancia a la derecha',
+    defaultValue4: '8 km',
+    faceImageOverlay: 'distance-destinations',
+    faceImageCutout: true,
+    faceImageAspectRatio: 3.0931,
+    faceImageHasTransparentPanels: true
+  }],
+  ['legacy-i-7-arrow', {
+    valueLabel: 'Primer destino',
+    defaultValue: 'LURIN',
+    valueLabel2: 'Distancia al primer destino',
+    defaultValue2: '22 km',
+    valueLabel3: 'Segundo destino',
+    defaultValue3: 'ICA',
+    valueLabel4: 'Distancia al segundo destino',
+    defaultValue4: '317 km',
+    faceImageOverlay: 'distance-rows',
+    faceImageCutout: true,
+    faceImageAspectRatio: 2.337,
+    faceImageHasTransparentPanels: true
+  }]
+]);
+legacyInformativeImages.forEach(asset => {
+  Object.assign(asset, legacyInformativeEditableFields.get(asset.value));
+});
+const retainedRoadsideAssets = roadsideAssetCatalog.filter(item =>
+  item.family !== 'warning' &&
+  item.family !== 'information' &&
+  (item.family !== 'work' || item.value !== 'sign-lane-closed')
+);
+const editableRouteAssets = [
+  {
+    ...legacyRoadsideAssetsByValue.get('sign-route-marker'),
+    label: 'Identificación de ruta — elemento anterior',
+    visibleInCatalog: false
+  },
+  {
+    ...legacyRoadsideAssetsByValue.get('sign-km-marker'),
+    label: 'I-2A — Postes de kilometraje'
+  }
+];
+const currentInformativeAssetValues = new Set([
+  ...mtc2024InformativeImages.map(item => item.value),
+  ...editableRouteAssets.map(item => item.value)
+]);
+const additionalOfficialInformativeAssets = roadsideAssetCatalog.filter(item =>
+  item.family === 'information' &&
+  /^[IT]-\d/.test(item.label) &&
+  item.value !== 'sign-route-marker' &&
+  !currentInformativeAssetValues.has(item.value)
+);
+const roadWorkImage = roadsideImageAsset(
+  'sign-road-work',
+  'PC-01',
+  'Zona de trabajo (archivo P-47; código anterior no oficial)',
+  'Señales Preventivas',
+  'P-47.png',
+  'work'
+);
+const officialRoadsideImagePaths = new Set([
+  ...mtc2024RegulatoryImages,
+  ...mtc2024PreventiveImages,
+  ...mtc2024InformativeImages,
+  ...additionalOfficialInformativeAssets,
+  roadWorkImage
+].map(item => item.faceImage).filter(Boolean));
+const withoutOfficialImageDuplicates = assets =>
+  assets.filter(item => !officialRoadsideImagePaths.has(item.faceImage));
+roadsideAssetCatalog.splice(
+  0,
+  roadsideAssetCatalog.length,
+  ...retainedRoadsideAssets.filter(item =>
+    item.value !== 'sign-road-work' &&
+    !mtc2024RegulatoryAssetValues.has(item.value)
+  ),
+  roadWorkImage,
+  ...editableRouteAssets,
+  ...additionalOfficialInformativeAssets,
+  ...mtc2024RegulatoryImages,
+  ...withoutOfficialImageDuplicates(legacyRegulatoryImages),
+  ...mtc2024PreventiveImages,
+  ...withoutOfficialImageDuplicates(legacyPreventiveImages),
+  ...mtc2024InformativeImages,
+  ...withoutOfficialImageDuplicates(legacyInformativeImages)
+);
 const roadsideProjectTypesByAsset = new Map([
   ['sign-no-parking', ['urban']],
   ['sign-speed-hump', ['urban']],
@@ -6941,6 +7367,268 @@ function createSignFaceTexture(definition, config) {
         drawIcon('width-limit', ink, 80);
         centeredText((config.value || definition.defaultValue || '').trim(), 0, 1, 50, 16);
         context.restore();
+      } else if (definition.faceImageOverlay === 'height-limit') {
+        context.save();
+        context.translate(canvas.width / 2, canvas.height / 2);
+        context.scale(baseRef / 100, baseRef / 100);
+        drawRoundedRect(-27, -10, 54, 20, 2, yellow, ink, 0.6);
+        centeredText(`${(config.value || definition.defaultValue || '').trim()} m`, 0, 0, 50, 15, ink);
+        context.restore();
+      } else if (definition.faceImageOverlay === 'stop-distance') {
+        context.save();
+        context.translate(canvas.width / 2, canvas.height / 2);
+        context.scale(baseRef / 100, baseRef / 100);
+        drawRoundedRect(-30, -20, 60, 40, 2, yellow, ink, 0.8);
+        centeredText('ALTO A', 0, -9, 54, 11, ink);
+        centeredText(`${(config.value || definition.defaultValue || '').trim()} m`, 0, 9, 54, 14, ink);
+        context.restore();
+      } else if (definition.faceImageOverlay === 'destination-rows') {
+        context.save();
+        context.translate(canvas.width / 2, canvas.height / 2);
+        context.scale(baseRef / 100, baseRef / 100);
+        drawRoundedRect(-4, -30, 48, 24, 1, '#006633', null, 0);
+        centeredText(config.value || definition.defaultValue || '', 20, -18, 45, 28, white);
+        drawRoundedRect(-93, 8, 140, 27, 1, '#006633', null, 0);
+        centeredText(config.value2 || definition.defaultValue2 || '', -23, 21, 136, 28, white);
+        context.restore();
+      } else if (definition.faceImageOverlay === 'exit-destination') {
+        context.save();
+        context.translate(canvas.width / 2, canvas.height / 2);
+        context.scale(baseRef / 100, baseRef / 100);
+        drawRoundedRect(-13, -46, 82, 20, 1, '#f4ae00', null, 0);
+        centeredText(
+          `SALIDA ${config.value || definition.defaultValue || ''}`,
+          28,
+          -36,
+          79,
+          21,
+          ink
+        );
+        drawRoundedRect(-62, -8, 124, 22, 1, '#006633', null, 0);
+        centeredText(config.value2 || definition.defaultValue2 || '', 0, 2.5, 121, 25, white);
+        context.restore();
+      } else if (definition.faceImageOverlay === 'distance-destinations') {
+        const green = '#006633';
+        context.save();
+        context.translate(canvas.width / 2, canvas.height / 2);
+        context.scale(baseRef / 100, baseRef / 100);
+        [
+          [config.value || definition.defaultValue, -43.5, -19, 42, 27],
+          [config.value2 || definition.defaultValue2, 60, -19, 98, 27],
+          [config.value3 || definition.defaultValue3, -63.5, 20, 140, 27],
+          [config.value4 || definition.defaultValue4, 54, 20, 64, 27]
+        ].forEach(([text, x, y, width, fontSize]) => {
+          drawRoundedRect(x - width / 2, y - 15, width, 30, 1, green, null, 0);
+          centeredText(text || '', x, y, width - 4, fontSize, white);
+        });
+        context.restore();
+      } else if (definition.faceImageOverlay === 'distance-rows') {
+        const green = '#006633';
+        context.save();
+        context.translate(canvas.width / 2, canvas.height / 2);
+        context.scale(baseRef / 100, baseRef / 100);
+        [
+          [config.value || definition.defaultValue, -56.5, -18.5, 84, 30],
+          [config.value2 || definition.defaultValue2, 50, -18.5, 94, 30],
+          [config.value3 || definition.defaultValue3, -74, 18.5, 49, 30],
+          [config.value4 || definition.defaultValue4, 45, 18.5, 105, 30]
+        ].forEach(([text, x, y, width, fontSize]) => {
+          drawRoundedRect(x - width / 2, y - 14, width, 28, 1, green, null, 0);
+          centeredText(text || '', x, y, width - 4, fontSize, white);
+        });
+        context.restore();
+      } else if ([
+        'detour-text',
+        'bridge-text',
+        'location-text',
+        'department-limit',
+        'pass-altitude'
+      ].includes(definition.faceImageOverlay)) {
+        const drawEditableLine = (text, x, y, width, fontSize, height = 24, color = ink) => {
+          drawRoundedRect(x - width / 2, y - height / 2, width, height, 1, '#ffffff', null, 0);
+          centeredText(text || '', x, y, width - 2, fontSize, color);
+        };
+        context.save();
+        context.translate(canvas.width / 2, canvas.height / 2);
+        context.scale(baseRef / 100, baseRef / 100);
+        if (definition.faceImageOverlay === 'detour-text') {
+          drawEditableLine(config.value || definition.defaultValue, 0, 0, 122, 38, 46);
+        } else if (definition.faceImageOverlay === 'bridge-text') {
+          drawEditableLine(config.value || definition.defaultValue, 0, -16, 274, 20, 32);
+          drawEditableLine(config.value2 || definition.defaultValue2, 0, 16, 230, 20, 32);
+        } else if (definition.faceImageOverlay === 'location-text') {
+          drawEditableLine(config.value || definition.defaultValue, 0, 0, 232, 34, 42);
+        } else if (definition.faceImageOverlay === 'department-limit') {
+          const drawDepartment = (text, y) => {
+            drawRoundedRect(12, y - 12, 90, 24, 1, '#ffffff', null, 0);
+            context.save();
+            context.translate(13, y);
+            context.scale(textScale, textScale);
+            context.fillStyle = ink;
+            context.font = '700 16px Arial, sans-serif';
+            context.textAlign = 'left';
+            context.textBaseline = 'middle';
+            context.fillText(text || '', 0, 0, 86);
+            context.restore();
+          };
+          drawDepartment(config.value || definition.defaultValue, 0);
+          drawDepartment(config.value2 || definition.defaultValue2, 25);
+        } else {
+          drawEditableLine(config.value || definition.defaultValue, 0, -16, 278, 21, 30);
+          drawEditableLine(config.value2 || definition.defaultValue2, 0, 20, 278, 20, 30);
+        }
+        context.restore();
+      } else if (definition.faceImageOverlay === 'speed-range') {
+        const [maximum, minimum] = (config.value || definition.defaultValue || '')
+          .split(/\s*[/;|]\s*/);
+        context.save();
+        context.translate(canvas.width / 2, canvas.height / 2);
+        context.scale(baseRef / 100, baseRef / 100);
+        drawRoundedRect(-27, -16, 54, 24, 1, white, null, 0);
+        centeredText(maximum || '', 0, -4, 52, 23, ink);
+        drawRoundedRect(-27, 18, 54, 24, 1, white, null, 0);
+        centeredText(minimum || '', 0, 30, 52, 23, ink);
+        context.restore();
+      } else if ([
+        'speed-limit-truck',
+        'speed-limit-night',
+        'speed-limit-reduce'
+      ].includes(definition.faceImageOverlay)) {
+        const value = (config.value || definition.defaultValue || '').trim();
+        const isReduceSpeed = definition.faceImageOverlay === 'speed-limit-reduce';
+        const y = isReduceSpeed ? 10 : -18;
+        if (value) {
+          context.save();
+          context.translate(canvas.width / 2, canvas.height / 2);
+          context.scale(baseRef / 100, baseRef / 100);
+          drawRoundedRect(
+            isReduceSpeed ? -40 : -29,
+            isReduceSpeed ? -6 : y - 17,
+            isReduceSpeed ? 80 : 58,
+            isReduceSpeed ? 32 : 34,
+            1,
+            white,
+            null,
+            0
+          );
+          centeredText(value, 0, y, isReduceSpeed ? 76 : 56, isReduceSpeed ? 42 : 29, ink);
+          context.restore();
+        }
+      } else if (definition.faceImageOverlay === 'route-code-national') {
+        context.save();
+        context.translate(canvas.width / 2, canvas.height / 2);
+        context.scale(baseRef / 100, baseRef / 100);
+        drawRoundedRect(-36, -20, 72, 14, 1, '#e31324', null, 0);
+        centeredText(
+          (config.routeName || definition.defaultRouteName || '').trim().toUpperCase(),
+          0,
+          -13,
+          68,
+          11,
+          white
+        );
+        drawRoundedRect(-24, 10, 48, 20, 1, white, null, 0);
+        centeredText(
+          (config.value || definition.defaultValue || '').trim().toUpperCase(),
+          0,
+          20,
+          44,
+          18,
+          ink
+        );
+        context.restore();
+      } else if (definition.faceImageOverlay === 'route-code-regional') {
+        context.save();
+        context.translate(canvas.width / 2, canvas.height / 2);
+        context.scale(baseRef / 100, baseRef / 100);
+        drawRoundedRect(-30, -27, 60, 18, 1, white, null, 0);
+        centeredText(
+          (config.routeName || definition.defaultRouteName || '').trim().toUpperCase(),
+          0,
+          -18,
+          56,
+          11,
+          ink
+        );
+        drawRoundedRect(-24, -4, 48, 18, 1, white, null, 0);
+        centeredText(
+          (config.value || definition.defaultValue || '').trim().toUpperCase(),
+          0,
+          5,
+          44,
+          18,
+          ink
+        );
+        context.restore();
+      } else if (definition.faceImageOverlay === 'speed-limit') {
+        const value = (config.value || definition.defaultValue || '').trim();
+        if (value) {
+          context.save();
+          context.translate(canvas.width / 2, canvas.height / 2);
+          context.scale(baseRef / 100, baseRef / 100);
+          drawRoundedRect(-27, -29, 54, 24, 1, white, null, 0);
+          centeredText(value, 0, -17, 50, 27, ink);
+          context.restore();
+        }
+      } else if (definition.faceImageOverlay === 'weight-per-axle') {
+        const value = (config.value || definition.defaultValue || '').trim();
+        if (value) {
+          context.save();
+          context.translate(canvas.width / 2, canvas.height / 2);
+          context.scale(baseRef / 100, baseRef / 100);
+          drawRoundedRect(-28, -11, 56, 16, 1, white, null, 0);
+          centeredText(`${value} ton`, 0, -3, 53, 14, ink);
+          context.restore();
+        }
+      } else if (definition.faceImageOverlay === 'weight-total') {
+        const value = (config.value || definition.defaultValue || '').trim().replace(/\s*(?:t|ton(?:eladas?)?)$/i, '');
+        if (value) {
+          context.save();
+          context.translate(canvas.width / 2, canvas.height / 2);
+          context.scale(baseRef / 100, baseRef / 100);
+          drawRoundedRect(-23, -30, 46, 22, 1, white, null, 0);
+          centeredText(value, 0, -19, 42, 27, ink);
+          context.restore();
+        }
+      } else if (definition.faceImageOverlay === 'length-limit') {
+        const value = (config.value || definition.defaultValue || '').trim().replace(/\s*m$/i, '');
+        if (value) {
+          context.save();
+          context.translate(canvas.width / 2, canvas.height / 2);
+          context.scale(baseRef / 100, baseRef / 100);
+          drawRoundedRect(-14, -11, 28, 18, 1, white, null, 0);
+          centeredText(`${value} m`, 0, -2, 26, 13, ink);
+          context.restore();
+        }
+      } else if (definition.faceImageOverlay === 'height-limit-regulatory') {
+        const value = (config.value || definition.defaultValue || '').trim().replace(/\s*m$/i, '');
+        if (value) {
+          context.save();
+          context.translate(canvas.width / 2, canvas.height / 2);
+          context.scale(baseRef / 100, baseRef / 100);
+          drawRoundedRect(-23, -24, 46, 20, 1, white, null, 0);
+          centeredText(`${value} m`, 0, -14, 43, 16, ink);
+          context.restore();
+        }
+      } else if (definition.faceImageOverlay === 'width-limit-regulatory') {
+        const value = (config.value || definition.defaultValue || '').trim().replace(/\s*m$/i, '');
+        if (value) {
+          context.save();
+          context.translate(canvas.width / 2, canvas.height / 2);
+          context.scale(baseRef / 100, baseRef / 100);
+          drawRoundedRect(-18, -25, 36, 18, 1, white, null, 0);
+          centeredText(value, 0, -16, 33, 13, ink);
+          context.restore();
+        }
+      } else if (definition.faceImageOverlay === 'information-speed') {
+        const value = (config.value || definition.defaultValue || '').trim();
+        if (value) {
+          context.save();
+          context.translate(canvas.width / 2, canvas.height / 2);
+          context.scale(baseRef / 100, baseRef / 100);
+          centeredText(value, 0, 0, 60, 29, '#101725');
+          context.restore();
+        }
       }
       texture.needsUpdate = true;
     }, { once: true });
