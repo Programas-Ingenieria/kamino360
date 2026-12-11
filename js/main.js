@@ -4600,7 +4600,16 @@ const roadsideAssetCatalog = [
   { value: 'sign-yield-ahead', label: 'P-59 — Proximidad de CEDA EL PASO', family: 'warning', shape: 'warning', icon: 'yield-ahead' },
   { value: 'sign-direction', label: 'Dirección / destino', family: 'information', shape: 'direction', icon: 'right', valueLabel: 'Destino / leyenda', defaultValue: 'DESTINO' },
   { value: 'sign-route-marker', label: 'I-1 — Identificación de ruta', family: 'information', shape: 'route-shield', icon: 'route' },
-  { value: 'sign-km-marker', label: 'I-2A — Poste de kilometraje', family: 'information', shape: 'km-marker', symbol: 'Km', valueLabel: 'Progresiva / leyenda', defaultValue: '0+000' },
+  {
+    value: 'sign-km-marker',
+    label: 'I-2A — Poste de kilometraje',
+    family: 'information',
+    shape: 'km-marker',
+    symbol: 'Km',
+    valueLabel: 'Progresiva / leyenda',
+    defaultValue: '0+000',
+    faceImage: new URL('../Señalizaciones/Señales Informativas/I-8.png', import.meta.url).href
+  },
   { value: 'sign-hospital', label: 'I-14 — Hospital', family: 'information', shape: 'service', icon: 'hospital' },
   { value: 'sign-first-aid', label: 'I-13 — Primeros auxilios', family: 'information', shape: 'medical-service', icon: 'first-aid' },
   { value: 'sign-sanitary-service', label: 'I-15 — Servicios sanitarios', family: 'information', shape: 'service', icon: 'sanitary' },
@@ -5041,8 +5050,6 @@ const mtc2024InformativeImages = [
   ['sign-workshop', 'I-18', 'Servicio mecánico', 'I-33.png'],
   ['sign-fuel', 'I-19', 'Grifo', 'I-34.png'],
   ['sign-accessible-service', 'I-21', 'Personas con movilidad reducida', 'I-39.png'],
-  ['sign-cycle-segregated', 'I-37', 'Infraestructura ciclista segregada del área peatonal', 'I-37.png'],
-  ['sign-cycle-shared-pedestrian', 'I-38', 'Infraestructura peatonal compartida con ciclistas', 'I-38.png'],
   ['sign-camping', 'T-01', 'Zona de camping', 'I-35.png'],
   ['sign-museum', 'T-02', 'Museo', 'I-23.png']
 ].map(([value, code, label, fileName, shape, cutout, overlay, defaultValue]) => {
@@ -5103,6 +5110,8 @@ const legacyInformativeImages = noOfficialImageAssets([
   ['legacy-i-35', 'I-35', 'Zona de camping (código local anterior; MTC 2024: T-01)', 'I-35.png'],
   ['legacy-i-36', 'I-36', 'Estacionamiento de casa rodante (gráfico local no coincidente con cicloparqueadero)', 'I-36.png', 'service'],
   ['legacy-i-39', 'I-39', 'Personas con movilidad reducida (código local anterior; MTC 2024: I-21)', 'I-39.png', 'service'],
+  ['legacy-i-37-directional-grid', 'I-37', 'Tablero de orientación con esquema vial y destinos (gráfico local no coincidente con señal ciclista MTC 2024)', 'I-37.png'],
+  ['legacy-i-38-directional-grid', 'I-38', 'Tablero de orientación con esquema vial y destinos (variante local no coincidente con señal ciclista MTC 2024)', 'I-38.png'],
   ['legacy-i-5-arrow', 'I-5', 'Tablero direccional con destinos (no corresponde a parqueo)', 'I-5.png', 'image-direction-destinations'],
   ['legacy-i-5a-arrow', 'I-5A', 'Tablero de destino con referencia de salida', 'I-5A.png', 'image-exit-destination'],
   ['legacy-i-6-arrow', 'I-6', 'Tablero direccional con destinos (no corresponde a paradero)', 'I-6.png', 'image-distance-destinations'],
@@ -5170,6 +5179,22 @@ const legacyInformativeEditableFields = new Map([
     faceImageOverlay: 'pass-altitude',
     faceImageCutout: true,
     faceImageAspectRatio: 3.126
+  }],
+  ['legacy-i-37-directional-grid', {
+    valueLabel: 'Destino superior',
+    defaultValue: 'ICA',
+    valueLabel2: 'Destino central',
+    defaultValue2: 'LIMA',
+    faceImageOverlay: 'legacy-directional-board-2',
+    faceImageAspectRatio: 1910 / 1310
+  }],
+  ['legacy-i-38-directional-grid', {
+    valueLabel: 'Destino superior',
+    defaultValue: 'LIMA',
+    valueLabel2: 'Destino inferior',
+    defaultValue2: 'CUSCO',
+    faceImageOverlay: 'legacy-directional-board-2',
+    faceImageAspectRatio: 1910 / 1310
   }],
   ['legacy-i-6-arrow', {
     valueLabel: 'Destino de frente',
@@ -5514,36 +5539,77 @@ function syncKilometerMarkerValue() {
   if (Number.isFinite(station)) valueInput.value = formatKilometerMarker(station);
 }
 
-function createRoadSignText(group, text, color, width, height, y, z, fontHeightRatio = 0.7) {
+function createKilometerMarkerTexture(imageUrl, routeCode, value) {
   const canvas = document.createElement('canvas');
-  canvas.height = 512;
-  canvas.width = Math.round(canvas.height * width / height);
+  canvas.width = 256;
+  canvas.height = 1111;
   const context = canvas.getContext('2d');
-  if (!context) throw new Error('No se pudo crear el texto de la señal.');
-  context.clearRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = color;
-  context.font = `700 ${Math.round(canvas.height * fontHeightRatio)}px Arial, "Segoe UI Symbol", sans-serif`;
-  context.textAlign = 'center';
-  context.textBaseline = 'middle';
-  context.fillText(text, canvas.width / 2, canvas.height / 2, canvas.width * 0.92);
+  if (!context) throw new Error('No se pudo crear la cara del hito kilométrico.');
+
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
-  const material = new THREE.MeshBasicMaterial({
-    map: texture,
-    transparent: true,
-    depthWrite: false,
-    alphaTest: 0.02,
-    side: THREE.DoubleSide
-  });
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), material);
-  mesh.position.set(0, y, z);
-  mesh.renderOrder = 2;
-  mesh.castShadow = false;
-  group.add(mesh);
-  return mesh;
+
+  const drawMarker = image => {
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    if (image) {
+      context.drawImage(image, 72, 30, 144, 626, 0, 0, canvas.width, canvas.height);
+    } else {
+      context.fillStyle = '#083f7d';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    context.fillStyle = '#083f7d';
+    context.fillRect(14, 14, 228, 40);
+    context.fillStyle = '#ffffff';
+    context.font = `700 ${Math.min(30, 210 / Math.max(routeCode.length, 1))}px Arial, sans-serif`;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.fillText(routeCode.trim().toUpperCase() || 'KM', 128, 34, 214);
+
+    const characters = [...String(value || '0+000').replace(/\s/g, '')];
+    const panelTop = 216;
+    const panelHeight = 704;
+    const panelLeft = 14;
+    const panelWidth = 228;
+    context.beginPath();
+    context.roundRect(panelLeft, panelTop, panelWidth, panelHeight, 11);
+    context.fillStyle = '#ffffff';
+    context.fill();
+    context.strokeStyle = '#202326';
+    context.lineWidth = 6;
+    context.stroke();
+
+    const rowHeight = panelHeight / characters.length;
+    context.font = `700 ${Math.min(104, rowHeight * 0.76)}px Arial, sans-serif`;
+    context.fillStyle = '#202326';
+    characters.forEach((character, index) => {
+      const rowTop = panelTop + rowHeight * index;
+      context.fillText(character, 128, rowTop + rowHeight / 2, panelWidth - 20);
+      if (index < characters.length - 1) {
+        context.beginPath();
+        context.moveTo(panelLeft + 5, rowTop + rowHeight);
+        context.lineTo(panelLeft + panelWidth - 5, rowTop + rowHeight);
+        context.stroke();
+      }
+    });
+  };
+
+  drawMarker(null);
+  const image = new Image();
+  image.addEventListener('load', () => {
+    drawMarker(image);
+    texture.needsUpdate = true;
+  }, { once: true });
+  image.addEventListener('error', () => {
+    const message = `No se pudo cargar la imagen del hito kilométrico: ${imageUrl}`;
+    console.error(message);
+    setStatus(message);
+  }, { once: true });
+  image.src = imageUrl;
+  return texture;
 }
 
 function roundedRectShape(width, height, radius = 0.04) {
@@ -6747,16 +6813,19 @@ function drawRoadSignIcon(context, icon, color, size = 58) {
       }
       break;
     case 'train':
-      context.strokeRect(-29, -34, 58, 60);
-      context.strokeRect(-20, -24, 40, 20);
-      line([[-29, 7], [29, 7]]);
-      line([[-18, 26], [-27, 38]]);
-      line([[18, 26], [27, 38]]);
+      context.strokeRect(-27, -34, 54, 54);
+      context.strokeRect(-18, -25, 36, 16);
+      line([[-27, -2], [27, -2]]);
+      line([[-34, 16], [34, 16]]);
+      line([[-24, 16], [-16, 29], [16, 29], [24, 16]]);
+      line([[-15, -34], [-15, -43], [-4, -43], [-4, -34]]);
       [-16, 16].forEach(x => {
         context.beginPath();
         context.arc(x, 15, 5, 0, Math.PI * 2);
         context.stroke();
       });
+      line([[-35, 34], [35, 34]]);
+      [-28, -10, 10, 28].forEach(x => line([[x, 30], [x, 38]]));
       break;
     case 'mass-transit':
       context.save();
@@ -7570,14 +7639,14 @@ function createSignFaceTexture(definition, config) {
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
-        drawRoundedRect(-27, -10, 54, 20, 2, yellow, ink, 0.6);
+        drawRoundedRect(-27, -10, 54, 20, 2, yellow, null, 0);
         centeredText(`${(config.value || definition.defaultValue || '').trim()} m`, 0, 0, 50, 15, ink);
         context.restore();
       } else if (definition.faceImageOverlay === 'stop-distance') {
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
-        drawRoundedRect(-30, -20, 60, 40, 2, yellow, ink, 0.8);
+        drawPolygon([[0, -43], [43, 0], [0, 43], [-43, 0]], yellow, null, 0);
         centeredText('ALTO A', 0, -9, 54, 11, ink);
         centeredText(`${(config.value || definition.defaultValue || '').trim()} m`, 0, 9, 54, 14, ink);
         context.restore();
@@ -7586,13 +7655,12 @@ function createSignFaceTexture(definition, config) {
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
-        drawRoundedRect(-98, -32, 196, 28, 1, green, null, 0);
+        drawRoundedRect(-98, -38, 196, 76, 1, green, null, 0);
         context.save();
         context.translate(-66, -18);
         drawIcon('up', white, 36);
         context.restore();
         fittedText(config.value || definition.defaultValue || '', -43, -18, 130, 28, white, 'left');
-        drawRoundedRect(-98, 8, 196, 27, 1, green, null, 0);
         fittedText(config.value2 || definition.defaultValue2 || '', -95, 21.5, 140, 28, white, 'left');
         context.save();
         context.translate(68, 21.5);
@@ -7612,27 +7680,26 @@ function createSignFaceTexture(definition, config) {
           21,
           ink
         );
-        drawRoundedRect(-62, -8, 124, 22, 1, '#006633', null, 0);
-        fittedCenteredText(config.value2 || definition.defaultValue2 || '', 0, 2.5, 121, 25, white);
+        drawRoundedRect(-55, -19, 116, 28, 1, '#006633', null, 0);
+        fittedCenteredText(config.value2 || definition.defaultValue2 || '', 0, -8, 116, 25, white);
         context.restore();
       } else if (definition.faceImageOverlay === 'distance-destinations') {
         const green = '#006633';
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
-        drawRoundedRect(-145, -34, 290, 30, 1, green, null, 0);
-        drawRoundedRect(-145, 5, 290, 30, 1, green, null, 0);
+        drawRoundedRect(-136, -42, 272, 84, 1, green, null, 0);
         context.save();
-        context.translate(-125, -19);
-        drawIcon('up', white, 36);
+        context.translate(-116, -19);
+        drawIcon('up', white, 32);
         context.restore();
-        fittedText(config.value || definition.defaultValue || '', -100, -19, 108, 30, white, 'left');
-        fittedCenteredText(config.value2 || definition.defaultValue2 || '', 78, -19, 130, 30, white);
-        fittedText(config.value3 || definition.defaultValue3 || '', -142, 20, 130, 30, white, 'left');
-        fittedCenteredText(config.value4 || definition.defaultValue4 || '', 38, 20, 80, 30, white);
+        fittedText(config.value || definition.defaultValue || '', -99, -19, 151, 42, white, 'left');
+        fittedText(config.value2 || definition.defaultValue2 || '', 132, -19, 80, 32, white, 'right');
+        fittedText(config.value3 || definition.defaultValue3 || '', -132, 20, 146, 38, white, 'left');
+        fittedCenteredText(config.value4 || definition.defaultValue4 || '', 57, 20, 82, 34, white);
         context.save();
-        context.translate(120, 20);
-        drawIcon('right', white, 36);
+        context.translate(116, 20);
+        drawIcon('right', white, 32);
         context.restore();
         context.restore();
       } else if (definition.faceImageOverlay === 'distance-rows') {
@@ -7640,8 +7707,7 @@ function createSignFaceTexture(definition, config) {
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
-        drawRoundedRect(-98, -38, 196, 34, 1, green, null, 0);
-        drawRoundedRect(-98, 4, 196, 34, 1, green, null, 0);
+        drawRoundedRect(-106, -40, 212, 80, 1, green, null, 0);
         [
           [config.value || definition.defaultValue, -50.5, -18.5, 95, 30],
           [config.value2 || definition.defaultValue2, 50, -18.5, 90, 30],
@@ -7649,6 +7715,18 @@ function createSignFaceTexture(definition, config) {
           [config.value4 || definition.defaultValue4, 50, 18.5, 90, 30]
         ].forEach(([text, x, y, width, fontSize]) => {
           fittedCenteredText(text || '', x, y, width, fontSize, white);
+        });
+        context.restore();
+      } else if (definition.faceImageOverlay === 'legacy-directional-board-2') {
+        const destinations = [
+          [config.value || definition.defaultValue, -35],
+          [config.value2 || definition.defaultValue2, 4]
+        ];
+        context.save();
+        context.translate(canvas.width / 2, canvas.height / 2);
+        context.scale(baseRef / 100, baseRef / 100);
+        destinations.forEach(([text, y]) => {
+          fittedCenteredText(text || '', 0, y, 56, 16, white);
         });
         context.restore();
       } else if ([
@@ -7666,10 +7744,18 @@ function createSignFaceTexture(definition, config) {
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
         if (definition.faceImageOverlay === 'detour-text') {
-          drawEditableLine(config.value || definition.defaultValue, 0, 0, 122, 38, 46);
+          drawEditableLine(config.value || definition.defaultValue, 0, 0, 100, 38, 40);
         } else if (definition.faceImageOverlay === 'bridge-text') {
-          drawEditableLine(config.value || definition.defaultValue, 0, -16, 274, 20, 32);
-          drawEditableLine(config.value2 || definition.defaultValue2, 0, 16, 230, 20, 32);
+          drawRoundedRect(-130, -38, 260, 76, 2, '#ffffff', null, 0);
+          drawEditableLine(config.value || definition.defaultValue, 0, -16, 250, 20, 32);
+          drawEditableLine(
+            `Longitud: ${config.value2 || definition.defaultValue2 || ''}`,
+            0,
+            16,
+            250,
+            20,
+            32
+          );
         } else if (definition.faceImageOverlay === 'location-text') {
           drawEditableLine(config.value || definition.defaultValue, 0, 0, 232, 34, 42);
         } else if (definition.faceImageOverlay === 'department-limit') {
@@ -7680,8 +7766,16 @@ function createSignFaceTexture(definition, config) {
           drawDepartment(config.value || definition.defaultValue, 0);
           drawDepartment(config.value2 || definition.defaultValue2, 25);
         } else {
-          drawEditableLine(config.value || definition.defaultValue, 0, -16, 278, 21, 30);
-          drawEditableLine(config.value2 || definition.defaultValue2, 0, 20, 278, 20, 30);
+          drawRoundedRect(-134, -39, 268, 78, 2, '#ffffff', null, 0);
+          drawEditableLine(config.value || definition.defaultValue, 0, -16, 260, 21, 30);
+          drawEditableLine(
+            `Altitud: ${config.value2 || definition.defaultValue2 || ''}`,
+            0,
+            20,
+            260,
+            20,
+            30
+          );
         }
         context.restore();
       } else if (definition.faceImageOverlay === 'speed-range') {
@@ -7862,13 +7956,13 @@ function getEditableInformationBoardSlots(definition, config) {
     addSlot(readValue(2), 28, 140);
   } else if (overlay === 'exit-destination') {
     addSlot(`SALIDA ${readValue(1)}`, 21, 79);
-    addSlot(readValue(2), 25, 121);
+    addSlot(readValue(2), 25, 116);
   } else if (overlay === 'distance-destinations') {
     [
-      [readValue(1), 30, 108],
-      [readValue(2), 30, 130],
-      [readValue(3), 30, 130],
-      [readValue(4), 30, 80]
+      [readValue(1), 42, 151],
+      [readValue(2), 32, 80],
+      [readValue(3), 38, 146],
+      [readValue(4), 34, 82]
     ].forEach(([text, fontSize, maxWidth]) => addSlot(text, fontSize, maxWidth));
   } else if (overlay === 'distance-rows') {
     [
@@ -7877,19 +7971,21 @@ function getEditableInformationBoardSlots(definition, config) {
       [readValue(3), 30, 95],
       [readValue(4), 30, 90]
     ].forEach(([text, fontSize, maxWidth]) => addSlot(text, fontSize, maxWidth));
+  } else if (overlay === 'legacy-directional-board-2') {
+    [readValue(1), readValue(2)].forEach(text => addSlot(text, 16, 56));
   } else if (overlay === 'detour-text') {
-    addSlot(readValue(1), 38, 120);
+    addSlot(readValue(1), 38, 98);
   } else if (overlay === 'bridge-text') {
-    addSlot(readValue(1), 20, 272);
-    addSlot(readValue(2), 20, 228);
+    addSlot(readValue(1), 20, 248);
+    addSlot(`Longitud: ${readValue(2)}`, 20, 248);
   } else if (overlay === 'location-text') {
     addSlot(readValue(1), 34, 230);
   } else if (overlay === 'department-limit') {
     addSlot(readValue(1), 16, 86);
     addSlot(readValue(2), 16, 86);
   } else if (overlay === 'pass-altitude') {
-    addSlot(readValue(1), 21, 276);
-    addSlot(readValue(2), 20, 276);
+    addSlot(readValue(1), 21, 258);
+    addSlot(`Altitud: ${readValue(2)}`, 20, 258);
   } else if (definition.shape === 'direction') {
     addSlot(readValue(1).toUpperCase(), 20, 98);
   } else if (definition.shape === 'work-panel') {
@@ -8158,47 +8254,32 @@ function createRoadsideAsset(path, config, side, attachToScene = true) {
       markerGroup.add(mesh);
       return mesh;
     };
-    const postBody = new THREE.MeshStandardMaterial({ color: 0xf1efe7, roughness: 0.72, metalness: 0.03 });
-    const headerColors = { national: 0x202326, departmental: 0x1767a5, provincial: 0x21864a };
-    const kilometerHeader = new THREE.MeshStandardMaterial({
-      color: headerColors[config.routeClass] || headerColors.national,
-      roughness: 0.56
-    });
+    const postBody = new THREE.MeshStandardMaterial({ color: 0x083f7d, roughness: 0.72, metalness: 0.03 });
     const postShape = roundedRectShape(0.25, exposedHeight + buriedDepth, 0.025);
     addSignPlateExtrusion(markerGroup, postShape, postBody, (exposedHeight - buriedDepth) / 2, -0.144, 0.14);
-    addMarkerMesh(
-      new THREE.BoxGeometry(0.252, 0.2, 0.025),
-      kilometerHeader,
-      0,
-      exposedHeight - 0.1,
-      0.0125
-    );
     const routeCode = config.routeCode?.trim() || 'Km';
-    const routeFontHeight = routeCode.length > 4 ? 0.46 : 0.6;
-    createRoadSignText(
-      markerGroup,
+    const markerDefinition = roadsideSignDefinitions.get(config.type);
+    if (!markerDefinition?.faceImage) throw new Error('Falta la imagen base del hito kilométrico I-2A.');
+    const markerTexture = createKilometerMarkerTexture(
+      markerDefinition.faceImage,
       routeCode,
-      '#ffffff',
-      0.21,
-      0.15,
-      exposedHeight - 0.1,
-      0.03,
-      routeFontHeight
+      config.value || formatKilometerMarker(config.station)
     );
-    const markerCharacters = [...(config.value || formatKilometerMarker(config.station)).replace(/\s/g, '')];
-    const characterStep = Math.min(0.16, (exposedHeight - 0.42) / markerCharacters.length);
-    markerCharacters.forEach((character, index) => {
-      createRoadSignText(
-        markerGroup,
-        character,
-        '#202326',
-        0.2,
-        characterStep * 0.88,
-        exposedHeight - 0.31 - characterStep * (index + 0.5),
-        0.025,
-        0.84
-      );
+    const markerFaceMaterial = new THREE.MeshBasicMaterial({
+      map: markerTexture,
+      toneMapped: false,
+      side: THREE.FrontSide
     });
+    const markerFace = addMarkerMesh(
+      new THREE.PlaneGeometry(0.25, exposedHeight),
+      markerFaceMaterial,
+      0,
+      exposedHeight / 2,
+      0.026
+    );
+    markerFace.renderOrder = 2;
+    markerFace.castShadow = false;
+    markerFace.receiveShadow = false;
     markerGroup.scale.setScalar(textScale);
   } else {
     const definition = roadsideSignDefinitions.get(config.type);
