@@ -1359,6 +1359,7 @@ const guardrailReflectorMaterial = new THREE.MeshStandardMaterial({
 });
 const MIN_ROADSIDE_SIGN_SCALE = 0.5;
 const MAX_ROADSIDE_SIGN_SCALE = 3;
+const MAX_DYNAMIC_INFORMATION_BOARD_SCALE = 1.35;
 
 function markTrafficWheelMesh(mesh) {
   mesh.userData.trafficWheelContact = true;
@@ -7255,24 +7256,27 @@ function createSignFaceTexture(definition, config) {
     context.fillText(text, 0, 0, maxWidth);
     context.restore();
   };
-  const fittedCenteredText = (text, x, y, maxWidth, fontSize, color = ink) => {
-    const value = String(text || '');
+  const fittedText = (text, x, y, maxWidth, fontSize, color = ink, alignment = 'center') => {
+    const value = String(text ?? '');
     if (!value) return;
     context.save();
     context.translate(x, y);
     context.scale(textScale, textScale);
     context.fillStyle = color;
     context.font = `700 ${fontSize}px Arial, sans-serif`;
-    context.textAlign = 'center';
+    context.textAlign = alignment;
     context.textBaseline = 'middle';
     const measuredWidth = context.measureText(value).width;
-    const fittedFontSize = measuredWidth > maxWidth
-      ? fontSize * maxWidth / measuredWidth
+    const scaledWidth = measuredWidth * textScale;
+    const fittedFontSize = scaledWidth > maxWidth
+      ? fontSize * maxWidth / scaledWidth
       : fontSize;
     context.font = `700 ${fittedFontSize}px Arial, sans-serif`;
     context.fillText(value, 0, 0);
     context.restore();
   };
+  const fittedCenteredText = (text, x, y, maxWidth, fontSize, color = ink) =>
+    fittedText(text, x, y, maxWidth, fontSize, color);
   const circle = (cx, cy, radius, fill, stroke, lineWidth) => {
     context.beginPath();
     context.arc(cx, cy, radius, 0, Math.PI * 2);
@@ -7403,15 +7407,7 @@ function createSignFaceTexture(definition, config) {
   } else if (definition.shape === 'direction') {
     drawRoundedRect(-82, -45, 164, 90, 5, '#08713f', white, 2.2);
     drawRoundedRect(-78, -41, 156, 82, 3.5, null, white, 1.5);
-    context.fillStyle = white;
-    context.font = '700 20px Arial, sans-serif';
-    context.textAlign = 'left';
-    context.textBaseline = 'middle';
-    context.save();
-    context.translate(-67, 0);
-    context.scale(textScale, textScale);
-    context.fillText((config.value || 'DESTINO').toUpperCase(), 0, 0, 98);
-    context.restore();
+    fittedText((config.value || 'DESTINO').toUpperCase(), -67, 0, 98, 20, white, 'left');
     context.save();
     context.translate(57, 0);
     drawIcon(definition.icon, white, 42);
@@ -7449,7 +7445,7 @@ function createSignFaceTexture(definition, config) {
       drawIcon(definition.icon, '#c82027', 64);
     } else if (definition.shape === 'work-panel') {
       const message = (config.value || definition.defaultValue || '').toUpperCase();
-      centeredText(message, -18, 0, 112, message.length > 12 ? 13 : 18, foreground);
+      fittedCenteredText(message, -18, 0, 112, message.length > 12 ? 13 : 18, foreground);
       context.save();
       context.translate(58, 0);
       drawIcon(definition.icon === 'detour' ? 'right' : definition.icon, foreground, 42);
@@ -7586,13 +7582,22 @@ function createSignFaceTexture(definition, config) {
         centeredText(`${(config.value || definition.defaultValue || '').trim()} m`, 0, 9, 54, 14, ink);
         context.restore();
       } else if (definition.faceImageOverlay === 'destination-rows') {
+        const green = '#006633';
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
-        drawRoundedRect(-15, -30, 75, 24, 1, '#006633', null, 0);
-        fittedCenteredText(config.value || definition.defaultValue || '', 20, -18, 72, 28, white);
-        drawRoundedRect(-93, 8, 140, 27, 1, '#006633', null, 0);
-        fittedCenteredText(config.value2 || definition.defaultValue2 || '', -23, 21, 136, 28, white);
+        drawRoundedRect(-98, -32, 196, 28, 1, green, null, 0);
+        context.save();
+        context.translate(-66, -18);
+        drawIcon('up', white, 36);
+        context.restore();
+        fittedText(config.value || definition.defaultValue || '', -43, -18, 130, 28, white, 'left');
+        drawRoundedRect(-98, 8, 196, 27, 1, green, null, 0);
+        fittedText(config.value2 || definition.defaultValue2 || '', -95, 21.5, 140, 28, white, 'left');
+        context.save();
+        context.translate(68, 21.5);
+        drawIcon('right', white, 36);
+        context.restore();
         context.restore();
       } else if (definition.faceImageOverlay === 'exit-destination') {
         context.save();
@@ -7615,29 +7620,35 @@ function createSignFaceTexture(definition, config) {
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
-        [
-          [config.value || definition.defaultValue, -43.5, -19, 58, 27],
-          [config.value2 || definition.defaultValue2, 60, -19, 98, 27],
-          [config.value3 || definition.defaultValue3, -63.5, 20, 140, 27],
-          [config.value4 || definition.defaultValue4, 54, 20, 64, 27]
-        ].forEach(([text, x, y, width, fontSize]) => {
-          drawRoundedRect(x - width / 2, y - 15, width, 30, 1, green, null, 0);
-          fittedCenteredText(text || '', x, y, width - 4, fontSize, white);
-        });
+        drawRoundedRect(-145, -34, 290, 30, 1, green, null, 0);
+        drawRoundedRect(-145, 5, 290, 30, 1, green, null, 0);
+        context.save();
+        context.translate(-125, -19);
+        drawIcon('up', white, 36);
+        context.restore();
+        fittedText(config.value || definition.defaultValue || '', -100, -19, 108, 30, white, 'left');
+        fittedCenteredText(config.value2 || definition.defaultValue2 || '', 78, -19, 130, 30, white);
+        fittedText(config.value3 || definition.defaultValue3 || '', -142, 20, 130, 30, white, 'left');
+        fittedCenteredText(config.value4 || definition.defaultValue4 || '', 38, 20, 80, 30, white);
+        context.save();
+        context.translate(120, 20);
+        drawIcon('right', white, 36);
+        context.restore();
         context.restore();
       } else if (definition.faceImageOverlay === 'distance-rows') {
         const green = '#006633';
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
+        drawRoundedRect(-98, -38, 196, 34, 1, green, null, 0);
+        drawRoundedRect(-98, 4, 196, 34, 1, green, null, 0);
         [
-          [config.value || definition.defaultValue, -56.5, -18.5, 84, 30],
-          [config.value2 || definition.defaultValue2, 50, -18.5, 94, 30],
-          [config.value3 || definition.defaultValue3, -74, 18.5, 49, 30],
-          [config.value4 || definition.defaultValue4, 45, 18.5, 105, 30]
+          [config.value || definition.defaultValue, -50.5, -18.5, 95, 30],
+          [config.value2 || definition.defaultValue2, 50, -18.5, 90, 30],
+          [config.value3 || definition.defaultValue3, -50.5, 18.5, 95, 30],
+          [config.value4 || definition.defaultValue4, 50, 18.5, 90, 30]
         ].forEach(([text, x, y, width, fontSize]) => {
-          drawRoundedRect(x - width / 2, y - 14, width, 28, 1, green, null, 0);
-          fittedCenteredText(text || '', x, y, width - 4, fontSize, white);
+          fittedCenteredText(text || '', x, y, width, fontSize, white);
         });
         context.restore();
       } else if ([
@@ -7664,15 +7675,7 @@ function createSignFaceTexture(definition, config) {
         } else if (definition.faceImageOverlay === 'department-limit') {
           const drawDepartment = (text, y) => {
             drawRoundedRect(12, y - 12, 90, 24, 1, '#ffffff', null, 0);
-            context.save();
-            context.translate(13, y);
-            context.scale(textScale, textScale);
-            context.fillStyle = ink;
-            context.font = '700 16px Arial, sans-serif';
-            context.textAlign = 'left';
-            context.textBaseline = 'middle';
-            context.fillText(text || '', 0, 0, 86);
-            context.restore();
+            fittedText(text || '', 13, y, 86, 16, ink, 'left');
           };
           drawDepartment(config.value || definition.defaultValue, 0);
           drawDepartment(config.value2 || definition.defaultValue2, 25);
@@ -7843,6 +7846,88 @@ function createSignFaceTexture(definition, config) {
     image.src = definition.faceImage;
   }
   return texture;
+}
+
+function getEditableInformationBoardSlots(definition, config) {
+  const readValue = index => {
+    const suffix = index === 1 ? '' : index;
+    return String(config[`value${suffix}`] || definition[`defaultValue${suffix}`] || '');
+  };
+  const overlay = definition.faceImageOverlay;
+  const slots = [];
+  const addSlot = (text, fontSize, maxWidth) => slots.push({ text, fontSize, maxWidth });
+
+  if (overlay === 'destination-rows') {
+    addSlot(readValue(1), 28, 130);
+    addSlot(readValue(2), 28, 140);
+  } else if (overlay === 'exit-destination') {
+    addSlot(`SALIDA ${readValue(1)}`, 21, 79);
+    addSlot(readValue(2), 25, 121);
+  } else if (overlay === 'distance-destinations') {
+    [
+      [readValue(1), 30, 108],
+      [readValue(2), 30, 130],
+      [readValue(3), 30, 130],
+      [readValue(4), 30, 80]
+    ].forEach(([text, fontSize, maxWidth]) => addSlot(text, fontSize, maxWidth));
+  } else if (overlay === 'distance-rows') {
+    [
+      [readValue(1), 30, 95],
+      [readValue(2), 30, 90],
+      [readValue(3), 30, 95],
+      [readValue(4), 30, 90]
+    ].forEach(([text, fontSize, maxWidth]) => addSlot(text, fontSize, maxWidth));
+  } else if (overlay === 'detour-text') {
+    addSlot(readValue(1), 38, 120);
+  } else if (overlay === 'bridge-text') {
+    addSlot(readValue(1), 20, 272);
+    addSlot(readValue(2), 20, 228);
+  } else if (overlay === 'location-text') {
+    addSlot(readValue(1), 34, 230);
+  } else if (overlay === 'department-limit') {
+    addSlot(readValue(1), 16, 86);
+    addSlot(readValue(2), 16, 86);
+  } else if (overlay === 'pass-altitude') {
+    addSlot(readValue(1), 21, 276);
+    addSlot(readValue(2), 20, 276);
+  } else if (definition.shape === 'direction') {
+    addSlot(readValue(1).toUpperCase(), 20, 98);
+  } else if (definition.shape === 'work-panel') {
+    const message = readValue(1).toUpperCase();
+    addSlot(message, message.length > 12 ? 13 : 18, 112);
+  }
+
+  return slots;
+}
+
+function getEditableInformationBoardSizing(definition, config, controlScale = 1) {
+  const slots = getEditableInformationBoardSlots(definition, config);
+  if (!slots.length) {
+    return { scale: controlScale, requiresShorterText: false, isDynamic: false };
+  }
+
+  const context = document.createElement('canvas').getContext('2d');
+  if (!context) throw new Error('No se pudo medir el texto del tablero informativo.');
+
+  const textScale = THREE.MathUtils.clamp(
+    Number(config.textScale) || 1,
+    MIN_ROADSIDE_SIGN_SCALE,
+    MAX_ROADSIDE_SIGN_SCALE
+  );
+  const requiredScale = slots.reduce((scale, slot) => {
+    context.font = `700 ${slot.fontSize * textScale}px Arial, sans-serif`;
+    return Math.max(scale, context.measureText(slot.text).width / slot.maxWidth);
+  }, controlScale);
+  const maximumScale = Math.max(controlScale, MAX_DYNAMIC_INFORMATION_BOARD_SCALE);
+
+  return {
+    scale: Math.max(
+      controlScale,
+      Math.min(requiredScale, MAX_DYNAMIC_INFORMATION_BOARD_SCALE)
+    ),
+    requiresShorterText: requiredScale > maximumScale,
+    isDynamic: true
+  };
 }
 
 function drawCatalogSign(group, definition, config, addMesh) {
@@ -8118,6 +8203,19 @@ function createRoadsideAsset(path, config, side, attachToScene = true) {
   } else {
     const definition = roadsideSignDefinitions.get(config.type);
     if (!definition) return null;
+    const textScale = THREE.MathUtils.clamp(
+      Number(config.textScale) || 1,
+      MIN_ROADSIDE_SIGN_SCALE,
+      MAX_ROADSIDE_SIGN_SCALE
+    );
+    const symbolScale = THREE.MathUtils.clamp(
+      Number(config.symbolScale) || 1,
+      MIN_ROADSIDE_SIGN_SCALE,
+      MAX_ROADSIDE_SIGN_SCALE
+    );
+    const controlScale = Math.max(1, textScale, symbolScale);
+    const boardSizing = getEditableInformationBoardSizing(definition, config, controlScale);
+    const boardScale = boardSizing.scale;
     const postZ = -0.048;
     const postHeight = config.height + 0.36;
     addAnchoredFooting(postZ, 0.18, 0.125);
@@ -8171,23 +8269,36 @@ function createRoadsideAsset(path, config, side, attachToScene = true) {
       );
     }
     addMesh(new THREE.CylinderGeometry(0.044, 0.044, 0.022, 16), hardwareMaterial, 0, postHeight + 0.01, postZ);
-    const clampOffset = definition.shape === 'warning' ? 0.24 : 0.22;
+    const boardHeight = definition.faceImageAspectRatio
+      ? 1.56 / definition.faceImageAspectRatio
+      : 0.88;
+    const mountScale = boardSizing.isDynamic ? boardScale : 1;
+    const clampOffset = boardSizing.isDynamic
+      ? Math.min(boardHeight * 0.28, 0.24) * boardScale
+      : definition.shape === 'warning' ? 0.24 : 0.22;
     [-clampOffset, clampOffset].forEach(dy => {
-      addMesh(new THREE.CylinderGeometry(0.050, 0.050, 0.045, 16), hardwareMaterial, 0, config.height + dy, postZ);
-      addMesh(new THREE.BoxGeometry(0.06, 0.04, 0.04), hardwareMaterial, 0, config.height + dy, postZ + 0.03);
-      addMesh(new THREE.CylinderGeometry(0.012, 0.012, 0.02, 6), poleMaterial, 0, config.height + dy, postZ - 0.052).rotation.x = Math.PI / 2;
+      addMesh(
+        new THREE.CylinderGeometry(0.050 * mountScale, 0.050 * mountScale, 0.045 * mountScale, 16),
+        hardwareMaterial,
+        0,
+        config.height + dy,
+        postZ
+      );
+      addMesh(
+        new THREE.BoxGeometry(0.06 * mountScale, 0.04 * mountScale, 0.04 * mountScale),
+        hardwareMaterial,
+        0,
+        config.height + dy,
+        postZ + 0.03
+      );
+      addMesh(
+        new THREE.CylinderGeometry(0.012 * mountScale, 0.012 * mountScale, 0.02 * mountScale, 6),
+        poleMaterial,
+        0,
+        config.height + dy,
+        postZ - 0.052
+      ).rotation.x = Math.PI / 2;
     });
-    const textScale = THREE.MathUtils.clamp(
-      Number(config.textScale) || 1,
-      MIN_ROADSIDE_SIGN_SCALE,
-      MAX_ROADSIDE_SIGN_SCALE
-    );
-    const symbolScale = THREE.MathUtils.clamp(
-      Number(config.symbolScale) || 1,
-      MIN_ROADSIDE_SIGN_SCALE,
-      MAX_ROADSIDE_SIGN_SCALE
-    );
-    const boardScale = Math.max(1, textScale, symbolScale);
     const signGroup = new THREE.Group();
     group.add(signGroup);
     const addSignMesh = (geometry, material, x, y, z) => {
@@ -8561,6 +8672,16 @@ function saveRoadsideAssetConfig(configId = null) {
     setStatus('El desplazamiento vertical debe estar entre -10 y 10 m desde el eje.');
     return;
   }
+  const controlScale = Math.max(1, textScalePercent / 100, symbolScalePercent / 100);
+  const boardSizing = definition
+    ? getEditableInformationBoardSizing(definition, {
+      value,
+      value2: extraValues[0],
+      value3: extraValues[1],
+      value4: extraValues[2],
+      textScale: textScalePercent / 100
+    }, controlScale)
+    : { requiresShorterText: false };
   const automaticKilometerValue = isKilometerMarker && valueInput.dataset.userSet !== 'true';
   const before = roadsideAssetConfigs.map(item => ({ ...item }));
   const addedConfigs = stations.map(itemStation => ({
@@ -8618,7 +8739,10 @@ function saveRoadsideAssetConfig(configId = null) {
     : isLight
       ? `${count} poste${count === 1 ? '' : 's'} de luz desde ${station.toFixed(2)} m, separados ${spacing.toFixed(2)} m`
       : `${roadsideAssetDisplayLabel(type, routeClass)}${speedLabel} agregado en ${station.toFixed(2)} m`;
-  setStatus(`${quantityLabel}, ${sideLabel}; H ${horizontalOffset.toFixed(2)} m, V ${verticalOffset.toFixed(2)} m, altura ${height.toFixed(2)} m.`);
+  const boardWarning = boardSizing.requiresShorterText
+    ? ' El texto supera el límite de ampliación; acórtalo para conservar la legibilidad.'
+    : '';
+  setStatus(`${quantityLabel}, ${sideLabel}; H ${horizontalOffset.toFixed(2)} m, V ${verticalOffset.toFixed(2)} m, altura ${height.toFixed(2)} m.${boardWarning}`);
   if (existingConfig) {
     const updatedGroup = roadsideAssetGroups.find(group =>
       group.userData.roadsideAssetId === existingConfig.id
