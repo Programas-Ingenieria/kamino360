@@ -1,1174 +1,1695 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="es">
+
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Recorrido Virtual Miu</title>
-  <script type="importmap">
-  {
-    "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
-    }
-  }
-  </script>
-  <link rel="stylesheet" href="css/style.css?v=20261209-106">
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kamino 360°</title>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+        }
+      }
+    </script>
+    <link rel="stylesheet" href="css/tailwind.css?v=20261210-6" />
+    <link rel="stylesheet" href="css/style.css?v=20261210-8" />
 </head>
-<body>
-  <div id="app-ribbon">
-    <div id="ribbon-titlebar">
-      <div class="brand"><span class="brand-mark"></span> MIU <b>ROAD VIEW</b></div>
-      <button id="appFileMenuButton" class="app-file-menu-button" type="button" aria-expanded="false" aria-controls="appFileMenu">Archivo ▾</button>
-      <button id="commandBarToggle" class="app-file-menu-button" type="button" aria-expanded="false" aria-controls="commandBar" title="Línea de comandos (Ctrl+9)">Comandos</button>
-      <button id="toolspaceToggle" class="app-file-menu-button" type="button" aria-expanded="true" aria-controls="toolspacePanel">Toolspace</button>
-      <span class="ribbon-document-title">Visualizador de infraestructura</span>
-    </div>
-    <div id="ribbon-tabbar" role="tablist" aria-label="Espacios de trabajo">
-      <button id="ribbonTabManage" type="button" role="tab" aria-selected="true" aria-controls="ribbonManage" tabindex="0">Administrar</button>
-      <button id="ribbonTabCreate" type="button" role="tab" aria-selected="false" aria-controls="ribbonCreate" tabindex="-1">Crear</button>
-      <button id="ribbonTabAssemblies" type="button" role="tab" aria-selected="false" aria-controls="ribbonAssemblies" tabindex="-1">Crear ensamblajes</button>
-      <button id="ribbonTabAnalyze" type="button" role="tab" aria-selected="false" aria-controls="ribbonAnalyze" tabindex="-1">Analizar</button>
-      <button id="ribbonTabPresent" type="button" role="tab" aria-selected="false" aria-controls="ribbonPresent" tabindex="-1">Presentar / compartir</button>
-      <button id="hudRouteSettings" class="ribbon-settings-tab" type="button" title="Ajustes de cámara y seguimiento" aria-expanded="false" aria-controls="ribbonRouteFlyout"><span aria-hidden="true">⚙</span> Ajustes</button>
-    </div>
-    <div id="max-toolbar" role="toolbar" aria-label="Herramientas de la pestaña activa">
-      <section id="ribbonManage" class="ribbon-page" role="tabpanel" aria-labelledby="ribbonTabManage">
-        <div class="toolbar-group" role="group" aria-label="Proyecto">
-          <div class="toolbar-group-buttons">
-            <button id="hudLoad" class="ribbon-command" type="button" title="Seleccionar los archivos del proyecto" aria-expanded="false" aria-controls="ribbonDataFlyout"><span class="ribbon-icon" aria-hidden="true">↥</span>Cargar datos</button>
-            <button id="btnFocus" class="ribbon-command" type="button" title="Enfocar el recorrido"><span class="ribbon-icon" aria-hidden="true">◎</span>Enfocar</button>
-          </div>
-          <span class="toolbar-group-label">PROYECTO</span>
-        </div>
-        <div class="toolbar-group" role="group" aria-label="Recorrido">
-          <div class="toolbar-group-buttons">
-            <button id="btnPlay" class="ribbon-command" type="button" title="Iniciar recorrido"><span class="ribbon-icon" aria-hidden="true">▶</span>Play</button>
-            <button id="btnPause" class="ribbon-command" type="button" title="Pausar recorrido"><span class="ribbon-icon" aria-hidden="true">Ⅱ</span>Pausa</button>
-            <button id="btnStop" class="ribbon-command" type="button" title="Detener y reiniciar recorrido"><span class="ribbon-icon" aria-hidden="true">■</span>Stop</button>
-            <button id="btnToggleStationOverlay" class="ribbon-command" type="button" title="Mostrar la sección transversal del PK actual" aria-label="Mostrar sección transversal del recorrido" aria-pressed="false"><span class="ribbon-icon" aria-hidden="true">PK</span>Sección PK</button>
-            <button id="btnOpenLongitudinalProfile" class="ribbon-command" type="button" title="Abrir el perfil longitudinal del alineamiento"><span class="ribbon-icon" aria-hidden="true">∿</span>Perfil longitudinal</button>
-          </div>
-          <span class="toolbar-group-label">RECORRIDO</span>
-        </div>
-        <div class="toolbar-group" role="group" aria-label="Velocidad del recorrido">
-          <div class="toolbar-speed-control">
-            <label for="speed">Velocidad <b><span id="speedVal">36</span> km/h</b></label>
-            <input type="range" id="speed" min="1" max="180" step="1" value="36">
-          </div>
-          <span class="toolbar-group-label">VELOCIDAD</span>
-        </div>
-        <div class="toolbar-group route-scrubber-group" role="group" aria-label="Recorrido del tramo">
-          <div id="route-scrubber" class="is-empty">
-            <div class="route-scrubber-caption">
-              <span>Recorrido del tramo</span>
-              <output id="routeCurrentStation">--</output>
+
+<body class="m-0 overflow-hidden bg-black font-sans">
+    <div id="app-ribbon"
+        class="absolute inset-x-0 top-0 z-[30] h-[118px] border-b border-[#101720] bg-[#181a1c] text-slate-200 shadow-[0_8px_28px_rgba(0,0,0,0.48)]">
+        <div id="ribbon-titlebar"
+            class="box-border flex h-[33px] items-center gap-3 border-b border-[#101214] bg-gradient-to-b from-[#26292b] to-[#181a1c] px-3">
+            <div class="brand flex h-8 shrink-0 items-center gap-2 px-1 text-sm font-bold tracking-wide text-slate-50">
+                <span class="inline-block h-5 w-5 shrink-0 rounded-full border-2 border-[#05bdbA] shadow-[inset_0_0_0_3px_#181a1c,0_0_11px_rgba(5,189,186,0.42)]"></span>
+                Kamino <b>360°</b>
             </div>
-            <div class="route-scrubber-track">
-              <span id="routeStartStation">Km --</span>
-              <input id="routeProgress" type="range" min="0" max="10000" step="1" value="0"
-                aria-label="Posición a lo largo del tramo" title="Arrastra para recorrer todo el alineamiento" disabled>
-              <span id="routeEndStation">Km --</span>
+            <button id="appFileMenuButton" class="app-file-menu-button" type="button" aria-expanded="false" aria-controls="appFileMenu">
+                Archivo ▾
+            </button>
+            <button id="commandBarToggle" class="app-file-menu-button" type="button" aria-expanded="false" aria-controls="commandBar" title="Línea de comandos (Ctrl+9)">
+                Comandos
+            </button>
+            <button id="toolspaceToggle" class="app-file-menu-button" type="button" aria-expanded="true" aria-controls="toolspacePanel">
+                Toolspace
+            </button>
+            <span class="ribbon-document-title ml-auto min-w-0 max-w-[34vw] truncate text-right text-[10px] tracking-wide text-slate-400">Visualizador de infraestructura</span>
+        </div>
+        <div id="ribbon-tabbar" class="box-border flex h-[25px] items-stretch border-b border-[#101214] bg-[#101214] px-2" role="tablist" aria-label="Espacios de trabajo">
+            <button id="ribbonTabManage" type="button" role="tab" aria-selected="true" aria-controls="ribbonManage" tabindex="0">
+                Administrar
+            </button>
+            <button id="ribbonTabCreate" type="button" role="tab" aria-selected="false" aria-controls="ribbonCreate"
+                tabindex="-1">
+                Crear
+            </button>
+            <button id="ribbonTabAssemblies" type="button" role="tab" aria-selected="false"
+                aria-controls="ribbonAssemblies" tabindex="-1">
+                Crear ensamblajes
+            </button>
+            <button id="ribbonTabAnalyze" type="button" role="tab" aria-selected="false" aria-controls="ribbonAnalyze"
+                tabindex="-1">
+                Analizar
+            </button>
+            <button id="ribbonTabPresent" type="button" role="tab" aria-selected="false" aria-controls="ribbonPresent"
+                tabindex="-1">
+                Presentar / compartir
+            </button>
+            <button id="hudRouteSettings" class="ribbon-settings-tab" type="button"
+                title="Ajustes de cámara y seguimiento" aria-expanded="false" aria-controls="ribbonRouteFlyout">
+                <svg class="mr-1 inline-block h-3 w-3 align-[-2px] text-[#32e6e2]" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-settings"></use></svg> Ajustes
+            </button>
+        </div>
+        <div id="max-toolbar"
+            class="box-border h-[60px] overflow-x-auto overflow-y-hidden bg-gradient-to-b from-[#272b2d] to-[#1b1d1f] px-[7px] pt-[2px] text-slate-100"
+            role="toolbar" aria-label="Herramientas de la pestaña activa">
+            <section id="ribbonManage" class="ribbon-page flex h-full w-max min-w-full items-stretch" role="tabpanel"
+                aria-labelledby="ribbonTabManage">
+                <div class="toolbar-group" role="group" aria-label="Proyecto">
+                    <div class="toolbar-group-buttons">
+                        <button id="hudLoad" class="ribbon-command" type="button"
+                            title="Seleccionar los archivos del proyecto" aria-expanded="false"
+                            aria-controls="ribbonDataFlyout">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-upload"></use></svg>Cargar
+                            datos
+                        </button>
+                        <button id="btnFocus" class="ribbon-command" type="button" title="Enfocar el recorrido">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-focus-2"></use></svg>Enfocar
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">PROYECTO</span>
+                </div>
+                <div class="toolbar-group" role="group" aria-label="Recorrido">
+                    <div class="toolbar-group-buttons">
+                        <button id="btnPlay" class="ribbon-command" type="button" title="Iniciar recorrido">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-player-play"></use></svg>Play
+                        </button>
+                        <button id="btnPause" class="ribbon-command" type="button" title="Pausar recorrido">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-player-pause"></use></svg>Pausa
+                        </button>
+                        <button id="btnStop" class="ribbon-command" type="button" title="Detener y reiniciar recorrido">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-player-stop"></use></svg>Stop
+                        </button>
+                        <button id="btnToggleStationOverlay" class="ribbon-command" type="button"
+                            title="Mostrar la sección transversal del PK actual"
+                            aria-label="Mostrar sección transversal del recorrido" aria-pressed="false">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-ruler-measure"></use></svg>Sección PK
+                        </button>
+                        <button id="btnOpenLongitudinalProfile" class="ribbon-command" type="button"
+                            title="Abrir el perfil longitudinal del alineamiento">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-chart-line"></use></svg>Perfil
+                            longitudinal
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">RECORRIDO</span>
+                </div>
+                <div class="toolbar-group" role="group" aria-label="Velocidad del recorrido">
+                    <div class="toolbar-speed-control">
+                        <label for="speed">Velocidad <b><span id="speedVal">36</span> km/h</b></label>
+                        <input type="range" id="speed" min="1" max="180" step="1" value="36" />
+                    </div>
+                    <span class="toolbar-group-label">VELOCIDAD</span>
+                </div>
+                <div class="toolbar-group route-scrubber-group" role="group" aria-label="Recorrido del tramo">
+                    <div id="route-scrubber" class="is-empty">
+                        <div class="route-scrubber-caption">
+                            <span>Recorrido del tramo</span>
+                            <output id="routeCurrentStation">--</output>
+                        </div>
+                        <div class="route-scrubber-track">
+                            <span id="routeStartStation">Km --</span>
+                            <input id="routeProgress" type="range" min="0" max="10000" step="1" value="0"
+                                aria-label="Posición a lo largo del tramo"
+                                title="Arrastra para recorrer todo el alineamiento" disabled />
+                            <span id="routeEndStation">Km --</span>
+                        </div>
+                    </div>
+                    <span class="toolbar-group-label">RECORRIDO DEL TRAMO</span>
+                </div>
+                <div class="toolbar-group" role="group" aria-label="Modo de vista">
+                    <div class="toolbar-group-buttons">
+                        <button id="hudOrbit" class="ribbon-command" type="button"
+                            title="Orbit: arrastra con el botón izquierdo para girar, mantén el botón central para desplazar y usa la rueda para acercar o alejar."
+                            aria-pressed="false">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-rotate-3d"></use></svg>Orbit
+                        </button>
+                        <button id="hudWalk" class="ribbon-command" type="button" title="Modo Walk" aria-pressed="true">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-walk"></use></svg>Walk
+                        </button>
+                        <button id="hudDrive" class="ribbon-command" type="button" title="Modo Drive"
+                            aria-pressed="false">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-steering-wheel"></use></svg>Drive
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">VISTA</span>
+                </div>
+            </section>
+            <section id="ribbonCreate" class="ribbon-page flex h-full w-max min-w-full items-stretch" role="tabpanel"
+                aria-labelledby="ribbonTabCreate" hidden>
+                <div class="toolbar-group" role="group" aria-label="Vegetación y tráfico">
+                    <div class="toolbar-group-buttons">
+                        <button id="ribbonOpenVegetation" class="ribbon-command" type="button"
+                            aria-controls="ribbonToolsFlyout" aria-pressed="false" title="Configurar y agregar árboles">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-tree"></use></svg>Árboles
+                        </button>
+                        <button id="ribbonOpenTraffic" class="ribbon-command" type="button"
+                            aria-controls="ribbonToolsFlyout" aria-pressed="false"
+                            title="Configurar y agregar vehículos">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-car"></use></svg>Vehículos
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">VEGETACIÓN Y TRÁFICO</span>
+                </div>
+                <div class="toolbar-group" role="group" aria-label="Elementos de vía">
+                    <div class="toolbar-group-buttons">
+                        <button id="ribbonOpenGuardrail" class="ribbon-command" type="button"
+                            aria-controls="ribbonToolsFlyout" aria-pressed="false"
+                            title="Configurar y agregar guardavías">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-barrier-block"></use></svg>Guardavías
+                        </button>
+                        <button id="ribbonOpenRoadside" class="ribbon-command" type="button"
+                            aria-controls="ribbonToolsFlyout" aria-pressed="false"
+                            title="Configurar y agregar postes o señales">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-sign-right"></use></svg>Postes/señales
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">ELEMENTOS DE VÍA</span>
+                </div>
+                <div class="toolbar-group" role="group" aria-label="Modelos 3D">
+                    <div class="toolbar-group-buttons">
+                        <button id="ribbonOpenModel" class="ribbon-command" type="button"
+                            aria-controls="ribbonToolsFlyout" aria-pressed="false"
+                            title="Cargar y agregar un modelo 3D">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-cube"></use></svg>Modelo 3D
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">MODELOS</span>
+                </div>
+                <div class="toolbar-group" role="group" aria-label="Pintado de vía">
+                    <div class="toolbar-group-buttons">
+                        <button id="ribbonAddMarkings" class="ribbon-command" type="button"
+                            title="Abrir configuración y añadir marcas de vía al corredor">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-road"></use></svg>Añadir
+                            marcas
+                        </button>
+                        <button id="hudMarkings" class="ribbon-command" type="button"
+                            title="Mostrar u ocultar el pintado vial" aria-pressed="true">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-road"></use></svg>Mostrar
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">PINTADO VIAL</span>
+                </div>
+            </section>
+            <section id="ribbonAssemblies" class="ribbon-page flex h-full w-max min-w-full items-stretch"
+                role="tabpanel" aria-labelledby="ribbonTabAssemblies" hidden>
+                <div class="toolbar-group" role="group" aria-label="Subassembly Composer">
+                    <div class="toolbar-group-buttons">
+                        <button id="ribbonOpenSubassembly" class="ribbon-command" type="button"
+                            aria-controls="ribbonToolsFlyout" aria-pressed="false"
+                            title="Crear y configurar subensamblajes">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-geometry"></use></svg>Subensamblaje
+                        </button>
+                        <button id="ribbonAddSubassemblyPoint" class="ribbon-command" type="button"
+                            aria-controls="ribbonToolsFlyout" aria-pressed="false"
+                            title="Agregar un Point al subensamblaje">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-point"></use></svg>Point
+                        </button>
+                        <button id="ribbonAddSubassemblyLink" class="ribbon-command" type="button"
+                            aria-controls="ribbonToolsFlyout" aria-pressed="false" title="Agregar un Link entre puntos">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-line"></use></svg>Link
+                        </button>
+                        <button id="ribbonAddSubassemblyShape" class="ribbon-command" type="button"
+                            aria-controls="ribbonToolsFlyout" aria-pressed="false"
+                            title="Agregar un Shape delimitado por Links">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-polygon"></use></svg>Shape
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">SUBASSEMBLY COMPOSER</span>
+                </div>
+            </section>
+            <section id="ribbonAnalyze" class="ribbon-page flex h-full w-max min-w-full items-stretch" role="tabpanel"
+                aria-labelledby="ribbonTabAnalyze" hidden>
+                <div class="toolbar-group" role="group" aria-label="Terreno">
+                    <div class="toolbar-group-buttons">
+                        <button id="ribbonFocusTerrain" class="ribbon-command" type="button">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-focus-2"></use></svg>Enfocar
+                            superficie TIN
+                        </button>
+                        <button id="ribbonToggleFarAreas" class="ribbon-command" type="button" aria-pressed="false">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-panorama-horizontal"></use></svg>Áreas
+                            lejanas
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">TERRENO</span>
+                </div>
+                <div class="toolbar-group" role="group" aria-label="Capas y visualización">
+                    <div class="toolbar-group-buttons">
+                        <button id="hudSatellite" class="ribbon-command" type="button"
+                            title="Activar o desactivar el mapa satelital" aria-pressed="false">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-satellite"></use></svg>Satélite
+                        </button>
+                        <button id="hudWireframe" class="ribbon-command" type="button"
+                            title="Mostrar u ocultar el terreno en alambre" aria-pressed="false">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-triangle"></use></svg>Alambre
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">CAPAS</span>
+                </div>
+                <div class="toolbar-group" role="group" aria-label="Estilo y nivel de detalle de superficie">
+                    <div class="surface-view-options">
+                        <label for="surfaceDisplayStyle"><span>Estilo</span>
+                            <select id="surfaceDisplayStyle" title="Cambiar el estilo de las superficies TIN">
+                                <option value="realistic">Realista</option>
+                                <option value="elevation">Colores por elevación</option>
+                                <option value="triangles">Triángulos</option>
+                            </select>
+                        </label>
+                        <label for="surfaceDetailLevel"><span>Detalle</span>
+                            <select id="surfaceDetailLevel" title="Ajustar calidad gráfica para priorizar fluidez">
+                                <option value="auto" selected>Automático</option>
+                                <option value="high">Alto</option>
+                                <option value="balanced">Equilibrado</option>
+                                <option value="fluid">Fluido</option>
+                            </select>
+                        </label>
+                    </div>
+                    <span class="toolbar-group-label">SUPERFICIE</span>
+                </div>
+            </section>
+            <section id="ribbonPresent" class="ribbon-page flex h-full w-max min-w-full items-stretch" role="tabpanel"
+                aria-labelledby="ribbonTabPresent" hidden>
+                <div class="toolbar-group" role="group" aria-label="Ruta de cámara">
+                    <div class="toolbar-group-buttons">
+                        <button id="ribbonAddView" class="ribbon-command" type="button">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-camera-plus"></use></svg>Añadir
+                            vista
+                        </button>
+                        <button id="ribbonPlayViews" class="ribbon-command" type="button">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-player-play"></use></svg>Reproducir
+                            vistas
+                        </button>
+                        <button id="ribbonClearViews" class="ribbon-command" type="button">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-camera-x"></use></svg>Borrar ruta
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">PRESENTACIÓN</span>
+                </div>
+                <div class="toolbar-group" role="group" aria-label="Exportar">
+                    <div class="toolbar-group-buttons">
+                        <button id="ribbonExportProject" class="ribbon-command" type="button">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-file-export"></use></svg>Proyecto
+                            MIU
+                        </button>
+                        <button id="ribbonExportImage" class="ribbon-command" type="button">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-photo"></use></svg>Imagen PNG
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">COMPARTIR</span>
+                </div>
+            </section>
+        </div>
+    </div>
+    <aside id="ribbonToolsFlyout" class="ribbon-flyout ribbon-tools-workspace ribbon-tool-sidebar" hidden
+        aria-labelledby="ribbonWorkspaceTitle">
+        <div class="ribbon-flyout-header" tabindex="0" aria-label="Barra para mover el panel de herramientas"
+            title="Arrastra para mover; usa las flechas para desplazar. Arrastra cualquier borde para cambiar el tamaño.">
+            <div>
+                <span class="tool-sidebar-kicker">ESPACIO DE TRABAJO</span>
+                <h2 id="ribbonWorkspaceTitle">Crear</h2>
+                <p id="ribbonWorkspaceDescription">
+                    Configura los elementos del recorrido.
+                </p>
             </div>
-          </div>
-          <span class="toolbar-group-label">RECORRIDO DEL TRAMO</span>
+            <div class="tool-sidebar-window-controls" role="group" aria-label="Controles del panel de herramientas">
+                <button id="toolSidebarMinimize" type="button" aria-label="Minimizar herramientas"
+                    aria-controls="toolWorkspacePages" aria-expanded="true" title="Minimizar">
+                    −
+                </button>
+                <button id="toolSidebarMaximize" type="button" aria-label="Ampliar panel de herramientas"
+                    aria-controls="toolWorkspacePages" aria-pressed="false" title="Ampliar">
+                    □
+                </button>
+                <button class="ribbon-flyout-close" type="button" aria-label="Cerrar herramientas de esta pestaña"
+                    title="Cerrar">
+                    ×
+                </button>
+            </div>
         </div>
-        <div class="toolbar-group" role="group" aria-label="Modo de vista">
-          <div class="toolbar-group-buttons">
-            <button id="hudOrbit" class="ribbon-command" type="button" title="Orbit: arrastra con el botón izquierdo para girar, mantén el botón central para desplazar y usa la rueda para acercar o alejar." aria-pressed="false"><span class="ribbon-icon" aria-hidden="true">◉</span>Orbit</button>
-            <button id="hudWalk" class="ribbon-command" type="button" title="Modo Walk" aria-pressed="true"><span class="ribbon-icon" aria-hidden="true">⌖</span>Walk</button>
-            <button id="hudDrive" class="ribbon-command" type="button" title="Modo Drive" aria-pressed="false"><span class="ribbon-icon" aria-hidden="true">➤</span>Drive</button>
-          </div>
-          <span class="toolbar-group-label">VISTA</span>
+        <div id="toolWorkspacePages">
+            <section id="toolPageCreate" class="tool-workspace-page" role="tabpanel" aria-labelledby="ribbonTabCreate">
+                <div class="tool-grid tool-create-grid">
+                    <div id="toolVegetationCard" class="tool-card"></div>
+                    <div id="toolTrafficCard" class="tool-card"></div>
+                    <div id="toolGuardrailCard" class="tool-card"></div>
+                    <div id="toolRoadsideCard" class="tool-card"></div>
+                    <div id="toolModelCard" class="tool-card">
+                        <details id="modelAssetDetails" open>
+                            <summary>Modelo 3D</summary>
+                            <label class="ribbon-file-field tool-model-file-field" for="fileModel">Archivo GLB/GLTF
+                                <input type="file" id="fileModel" accept=".glb,.gltf" />
+                            </label>
+                            <button id="toolAddModelButton" type="button" disabled>
+                                Agregar modelo a la escena
+                            </button>
+                            <div class="scene-model-library">
+                                <label for="sceneModelCatalog">Biblioteca de elementos</label>
+                                <select id="sceneModelCatalog">
+                                    <option value="">Selecciona un elemento</option>
+                                </select>
+                                <div class="transform-row">
+                                    <label>Progresiva (m)
+                                        <input id="sceneModelStation" type="number" step="0.1" value="0" />
+                                    </label>
+                                    <label>Separación lateral (m)
+                                        <input id="sceneModelOffset" type="number" min="0" max="100" step="0.5"
+                                            value="6" />
+                                    </label>
+                                </div>
+                                <label>Lado del alineamiento
+                                    <select id="sceneModelSide">
+                                        <option value="left">Izquierdo</option>
+                                        <option value="right">Derecho</option>
+                                        <option value="center">Centro</option>
+                                    </select>
+                                </label>
+                                <button id="sceneModelAdd" type="button" disabled>
+                                    Agregar elemento seleccionado
+                                </button>
+                                <div id="sceneModelStatus" class="tool-model-status" role="status" aria-live="polite">
+                                    Los elementos se cargan solo cuando los agregas.
+                                </div>
+                            </div>
+                            <small>Los modelos BIM de Revit deben exportarse a GLB/GLTF antes de
+                                cargarlos.</small>
+                            <div id="toolModelStatus" class="tool-model-status" role="status" aria-live="polite">
+                                Selecciona un archivo GLB/GLTF.
+                            </div>
+                        </details>
+                    </div>
+                    <div id="toolMarkingsCard" class="tool-card"></div>
+                </div>
+            </section>
+            <section id="toolPageAssemblies" class="tool-workspace-page" role="tabpanel"
+                aria-labelledby="ribbonTabAssemblies" hidden>
+                <div class="tool-grid tool-assemblies-grid">
+                    <div id="toolGeometryCard" class="tool-card">
+                        <details id="subassemblyComposerDetails">
+                            <summary>Subassembly Composer · Point / Link / Shape</summary>
+                            <label>Definición
+                                <select id="subassemblySelect"></select>
+                            </label>
+                            <div class="subassembly-editor-actions">
+                                <button id="newSubassemblyDefinition" type="button">
+                                    Nueva definición
+                                </button>
+                                <button id="deleteSubassemblyDefinition" type="button" disabled>
+                                    Eliminar
+                                </button>
+                            </div>
+                            <label>Nombre
+                                <input id="subassemblyName" type="text" maxlength="64"
+                                    placeholder="Nombre del subensamblaje" />
+                            </label>
+                            <p class="subassembly-help">
+                                Define puntos por offset X y elevación Y, conecta puntos con
+                                Links y delimita Shapes con una cadena cerrada de Links.
+                            </p>
+                            <div class="subassembly-editor-actions">
+                                <button id="addSubassemblyPoint" type="button" disabled>
+                                    + Point
+                                </button>
+                                <button id="addSubassemblyLink" type="button" disabled>
+                                    + Link
+                                </button>
+                                <button id="addSubassemblyShape" type="button" disabled>
+                                    + Shape
+                                </button>
+                            </div>
+                            <div id="subassemblyComponentList" class="subassembly-component-list"></div>
+                            <figure class="subassembly-preview">
+                                <figcaption>Vista previa de sección</figcaption>
+                                <svg id="subassemblyPreview" viewBox="0 0 320 180" role="img"
+                                    aria-label="Vista previa del subensamblaje"></svg>
+                                <div id="subassemblyPreviewMessage" class="subassembly-help">
+                                    Agrega Points para ver la sección.
+                                </div>
+                            </figure>
+                            <button id="applySubassemblyToCorridor" type="button" disabled>
+                                Aplicar al corredor
+                            </button>
+                            <div id="subassemblyComposerStatus" class="tool-model-status" role="status"
+                                aria-live="polite">
+                                Crea una definición y agrega Points, Links y Shapes.
+                            </div>
+                        </details>
+                    </div>
+                </div>
+            </section>
+            <section id="toolPageTerrain" class="tool-workspace-page" role="tabpanel" aria-labelledby="ribbonTabAnalyze"
+                hidden>
+                <div class="tool-grid tool-terrain-grid">
+                    <div id="toolVisibilityCard" class="tool-card"></div>
+                    <div id="toolSatelliteCard" class="tool-card"></div>
+                    <div id="toolRoadStyleCard" class="tool-card"></div>
+                    <div id="toolRenderCard" class="tool-card"></div>
+                    <div id="toolProfileCard" class="tool-card"></div>
+                    <div id="toolMaterialCard" class="tool-card"></div>
+                </div>
+            </section>
+            <section id="toolPageView" class="tool-workspace-page" role="tabpanel" aria-labelledby="ribbonTabPresent"
+                hidden>
+                <div class="tool-grid tool-view-grid">
+                    <div id="toolNavigationCard" class="tool-card"></div>
+                    <div id="toolCameraPathCard" class="tool-card"></div>
+                </div>
+            </section>
         </div>
-      </section>
-      <section id="ribbonCreate" class="ribbon-page" role="tabpanel" aria-labelledby="ribbonTabCreate" hidden>
-        <div class="toolbar-group" role="group" aria-label="Vegetación y tráfico">
-          <div class="toolbar-group-buttons">
-            <button id="ribbonOpenVegetation" class="ribbon-command" type="button" aria-controls="ribbonToolsFlyout" aria-pressed="false" title="Configurar y agregar árboles"><span class="ribbon-icon" aria-hidden="true">♣</span>Árboles</button>
-            <button id="ribbonOpenTraffic" class="ribbon-command" type="button" aria-controls="ribbonToolsFlyout" aria-pressed="false" title="Configurar y agregar vehículos"><span class="ribbon-icon" aria-hidden="true">▰</span>Vehículos</button>
-          </div>
-          <span class="toolbar-group-label">VEGETACIÓN Y TRÁFICO</span>
+    </aside>
+    <form id="commandBar" aria-label="Línea de comandos" hidden>
+        <button id="commandBarDragHandle" class="command-bar-drag-handle" type="button"
+            aria-label="Mover barra de comandos" title="Arrastra para mover; también puedes usar las flechas">
+            ⋮⋮
+        </button>
+        <label for="commandInput">MIU &gt;</label>
+        <input id="commandInput" type="text" autocomplete="off" spellcheck="false"
+            placeholder="Escribe un comando o alias" />
+        <button type="submit">Ejecutar</button>
+        <button id="commandBarClose" type="button" aria-label="Cerrar línea de comandos">
+            ×
+        </button>
+        <div id="commandBarHint">
+            F1: ayuda · Ctrl+Z/Y: deshacer/rehacer · Ctrl+9: comandos · F6/F7/F8:
+            vistas
         </div>
-        <div class="toolbar-group" role="group" aria-label="Elementos de vía">
-          <div class="toolbar-group-buttons">
-            <button id="ribbonOpenGuardrail" class="ribbon-command" type="button" aria-controls="ribbonToolsFlyout" aria-pressed="false" title="Configurar y agregar guardavías"><span class="ribbon-icon" aria-hidden="true">╫</span>Guardavías</button>
-            <button id="ribbonOpenRoadside" class="ribbon-command" type="button" aria-controls="ribbonToolsFlyout" aria-pressed="false" title="Configurar y agregar postes o señales"><span class="ribbon-icon" aria-hidden="true">⚑</span>Postes/señales</button>
-          </div>
-          <span class="toolbar-group-label">ELEMENTOS DE VÍA</span>
+    </form>
+    <section id="ribbonDataFlyout" class="ribbon-flyout" hidden aria-labelledby="hudLoad">
+        <div class="ribbon-flyout-header">
+            <div>
+                <h2>Cargar datos del proyecto</h2>
+                <p>Selecciona los archivos que quieres incorporar a la escena.</p>
+            </div>
+            <button class="ribbon-flyout-close" type="button" aria-label="Cerrar carga de datos">
+                ×
+            </button>
         </div>
-        <div class="toolbar-group" role="group" aria-label="Modelos 3D">
-          <div class="toolbar-group-buttons">
-            <button id="ribbonOpenModel" class="ribbon-command" type="button" aria-controls="ribbonToolsFlyout" aria-pressed="false" title="Cargar y agregar un modelo 3D"><span class="ribbon-icon" aria-hidden="true">⬡</span>Modelo 3D</button>
-          </div>
-          <span class="toolbar-group-label">MODELOS</span>
+        <div class="ribbon-data-grid">
+            <label class="ribbon-file-field" for="fileTerrain"><span>Superficie TIN (LandXML)</span><input type="file"
+                    id="fileTerrain" accept=".xml,.landxml" /></label>
+            <label class="ribbon-file-field" for="fileAlign"><span>Alineamiento (XML/CSV)</span><input type="file"
+                    id="fileAlign" accept=".xml,.landxml,.csv,.txt" /></label>
+            <label class="ribbon-file-field" for="fileProfile"><span>Perfil / Rasante (XML/CSV)</span><input type="file"
+                    id="fileProfile" accept=".xml,.landxml,.csv,.txt" /></label>
+            <label class="ribbon-file-field" for="fileCorridor"><span>Corredor (LandXML, opcional)</span><input
+                    type="file" id="fileCorridor" accept=".xml,.landxml" /></label>
+            <label class="ribbon-file-field" for="fileLandXML"><span>Todo en uno (DWG/DXF/XML/JSON)</span><input
+                    type="file" id="fileLandXML" accept=".dwg,.dxf,.xml,.landxml,.json" /></label>
         </div>
-        <div class="toolbar-group" role="group" aria-label="Pintado de vía">
-          <div class="toolbar-group-buttons">
-            <button id="ribbonAddMarkings" class="ribbon-command" type="button" title="Abrir configuración y añadir marcas de vía al corredor"><span class="ribbon-icon" aria-hidden="true">＋</span>Añadir marcas</button>
-            <button id="hudMarkings" class="ribbon-command" type="button" title="Mostrar u ocultar el pintado vial" aria-pressed="true"><span class="ribbon-icon" aria-hidden="true">◉</span>Mostrar</button>
-          </div>
-          <span class="toolbar-group-label">PINTADO VIAL</span>
+        <div class="ribbon-flyout-footer">
+            <small>Los modelos BIM Revit deben exportarse a GLB/GLTF.</small>
+            <button id="btnLoad" type="button">Cargar archivos</button>
         </div>
-      </section>
-      <section id="ribbonAssemblies" class="ribbon-page" role="tabpanel" aria-labelledby="ribbonTabAssemblies" hidden>
-        <div class="toolbar-group" role="group" aria-label="Subassembly Composer">
-          <div class="toolbar-group-buttons">
-            <button id="ribbonOpenSubassembly" class="ribbon-command" type="button" aria-controls="ribbonToolsFlyout" aria-pressed="false" title="Crear y configurar subensamblajes"><span class="ribbon-icon" aria-hidden="true">▦</span>Subensamblaje</button>
-            <button id="ribbonAddSubassemblyPoint" class="ribbon-command" type="button" aria-controls="ribbonToolsFlyout" aria-pressed="false" title="Agregar un Point al subensamblaje"><span class="ribbon-icon" aria-hidden="true">•</span>Point</button>
-            <button id="ribbonAddSubassemblyLink" class="ribbon-command" type="button" aria-controls="ribbonToolsFlyout" aria-pressed="false" title="Agregar un Link entre puntos"><span class="ribbon-icon" aria-hidden="true">╱</span>Link</button>
-            <button id="ribbonAddSubassemblyShape" class="ribbon-command" type="button" aria-controls="ribbonToolsFlyout" aria-pressed="false" title="Agregar un Shape delimitado por Links"><span class="ribbon-icon" aria-hidden="true">▱</span>Shape</button>
-          </div>
-          <span class="toolbar-group-label">SUBASSEMBLY COMPOSER</span>
+    </section>
+    <section id="ribbonRouteFlyout" class="ribbon-flyout ribbon-route-flyout" hidden aria-labelledby="hudRouteSettings">
+        <div class="ribbon-flyout-header">
+            <div>
+                <h2>Ajustes del recorrido</h2>
+                <p>Configura la cámara y el seguimiento del alineamiento.</p>
+            </div>
+            <button class="ribbon-flyout-close" type="button" aria-label="Cerrar ajustes del recorrido">
+                ×
+            </button>
         </div>
-      </section>
-      <section id="ribbonAnalyze" class="ribbon-page" role="tabpanel" aria-labelledby="ribbonTabAnalyze" hidden>
-        <div class="toolbar-group" role="group" aria-label="Terreno">
-          <div class="toolbar-group-buttons">
-            <button id="ribbonFocusTerrain" class="ribbon-command" type="button"><span class="ribbon-icon" aria-hidden="true">⌖</span>Enfocar superficie TIN</button>
-            <button id="ribbonToggleFarAreas" class="ribbon-command" type="button" aria-pressed="false"><span class="ribbon-icon" aria-hidden="true">▧</span>Áreas lejanas</button>
-          </div>
-          <span class="toolbar-group-label">TERRENO</span>
+        <div class="route-settings-grid">
+            <label class="range-control">Altura de ojos <span><b id="eyeVal">1.6</b> m</span>
+                <input type="range" id="eyeH" min="0.5" max="12" step="0.1" value="1.6" />
+            </label>
+            <label class="range-control">Anticipación de mirada <span><b id="eyeLookAheadVal">40</b> m</span>
+                <input type="range" id="eyeLookAhead" min="5" max="200" step="1" value="40" />
+            </label>
+            <label class="range-control">Giro horizontal <span><b id="eyeHorizontalVal">0</b>°</span>
+                <input type="range" id="eyeHorizontal" min="-180" max="180" step="1" value="0" />
+            </label>
+            <label class="range-control">Desplazamiento lateral X <span><b id="eyeOffsetXVal">0.0 m</b></span>
+                <input type="range" id="eyeOffsetX" min="-30" max="30" step="0.5" value="0" />
+            </label>
         </div>
-        <div class="toolbar-group" role="group" aria-label="Capas y visualización">
-          <div class="toolbar-group-buttons">
-            <button id="hudSatellite" class="ribbon-command" type="button" title="Activar o desactivar el mapa satelital" aria-pressed="false"><span class="ribbon-icon" aria-hidden="true">▦</span>Satélite</button>
-            <button id="hudWireframe" class="ribbon-command" type="button" title="Mostrar u ocultar el terreno en alambre" aria-pressed="false"><span class="ribbon-icon" aria-hidden="true">▤</span>Alambre</button>
-          </div>
-          <span class="toolbar-group-label">CAPAS</span>
+        <label class="ribbon-follow-toggle"><input type="checkbox" id="chkFollow" checked /> Seguir
+            alineamiento</label>
+        <div id="toolRouteComponentsCard" class="route-components-card"></div>
+    </section>
+    <section id="appFileMenu" hidden aria-label="Menú Archivo">
+        <nav class="file-menu-commands" aria-label="Comandos de archivo">
+            <button id="fileMenuNew" type="button">
+                <span aria-hidden="true">＋</span> Nuevo proyecto
+            </button>
+            <button id="fileMenuOpen" type="button">
+                <span aria-hidden="true">▣</span> Abrir proyecto...
+            </button>
+            <button id="fileMenuSave" type="button" title="Guarda fuentes y ajustes en los recientes de este navegador">
+                <span aria-hidden="true">▣</span> Guardar
+            </button>
+            <button id="fileMenuSaveAs" type="button">
+                <span aria-hidden="true">▤</span> Guardar como...
+            </button>
+            <div class="file-menu-divider"></div>
+            <button id="fileMenuImport" type="button">
+                <span aria-hidden="true">⇧</span> Importar datos...
+            </button>
+            <button id="fileMenuExport" type="button">
+                <span aria-hidden="true">⇩</span> Exportar proyecto...
+            </button>
+            <button id="fileMenuExportImage" type="button">
+                <span aria-hidden="true">▧</span> Exportar imagen PNG
+            </button>
+        </nav>
+        <div class="file-menu-recents">
+            <h2>Documentos recientes</h2>
+            <p id="recentProjectsEmpty">Los proyectos guardados aparecerán aquí.</p>
+            <div id="recentProjects" role="list"></div>
+            <div id="fileMenuStatus" role="status" aria-live="polite"></div>
         </div>
-        <div class="toolbar-group" role="group" aria-label="Estilo y nivel de detalle de superficie">
-          <div class="surface-view-options">
-            <label for="surfaceDisplayStyle"><span>Estilo</span>
-              <select id="surfaceDisplayStyle" title="Cambiar el estilo de las superficies TIN">
+    </section>
+    <aside id="toolspacePanel" class="toolspace-panel" aria-labelledby="toolspaceTitle">
+        <header class="toolspace-header">
+            <div>
+                <span class="toolspace-kicker">PROSPECTOR DEL PROYECTO</span>
+                <h2 id="toolspaceTitle">Toolspace</h2>
+                <strong id="toolspaceDrawingName">Dibujo1</strong>
+            </div>
+            <button id="toolspaceClose" type="button" aria-label="Cerrar Toolspace" title="Cerrar">
+                ×
+            </button>
+        </header>
+        <div class="toolspace-toolbar">
+            <input id="toolspaceSearch" type="search" placeholder="Buscar componentes..."
+                aria-label="Buscar en Toolspace" />
+            <button id="toolspaceRefresh" type="button" aria-label="Actualizar árbol de componentes" title="Actualizar">
+                ↻
+            </button>
+        </div>
+        <nav id="toolspaceTree" class="toolspace-tree" aria-label="Componentes del dibujo"></nav>
+        <footer class="toolspace-footer">
+            <span id="toolspaceProjectStatus" role="status">Carga datos para organizar el proyecto.</span>
+            <button id="toolspaceSave" type="button" title="Guardar los archivos y ajustes del proyecto en Recientes">
+                Guardar
+            </button>
+        </footer>
+    </aside>
+    <div id="toolspaceContextMenu" class="toolspace-context-menu" role="menu" aria-label="Opciones del componente"
+        hidden>
+    </div>
+    <dialog id="surfacePropertiesDialog" class="surface-properties-dialog" aria-labelledby="surfacePropertiesTitle"
+        aria-describedby="surfacePropertiesDescription">
+        <header class="surface-properties-header">
+            <div>
+                <span class="surface-properties-kicker">SUPERFICIE TIN</span>
+                <h2 id="surfacePropertiesTitle">Propiedades de Superficie</h2>
+                <p id="surfacePropertiesName"></p>
+            </div>
+            <button id="surfacePropertiesClose" type="button" aria-label="Cerrar propiedades">
+                ×
+            </button>
+        </header>
+        <div class="surface-properties-content">
+            <label for="surfacePropertiesStyle">Estilo de visualización</label>
+            <select id="surfacePropertiesStyle">
+                <option value="default">Usar estilo del dibujo</option>
                 <option value="realistic">Realista</option>
                 <option value="elevation">Colores por elevación</option>
                 <option value="triangles">Triángulos</option>
-              </select>
-            </label>
-            <label for="surfaceDetailLevel"><span>Detalle</span>
-              <select id="surfaceDetailLevel" title="Ajustar calidad gráfica para priorizar fluidez">
-                <option value="auto" selected>Automático</option>
-                <option value="high">Alto</option>
-                <option value="balanced">Equilibrado</option>
-                <option value="fluid">Fluido</option>
-              </select>
-            </label>
-          </div>
-          <span class="toolbar-group-label">SUPERFICIE</span>
+                <option value="none">Sin Estilo</option>
+                <optgroup id="surfaceNaturalMaterialOptions" label="Materiales de terreno natural"></optgroup>
+            </select>
+            <p id="surfacePropertiesDescription">
+                Este ajuste afecta únicamente a esta superficie y se conserva al
+                guardar el proyecto.
+            </p>
         </div>
-      </section>
-      <section id="ribbonPresent" class="ribbon-page" role="tabpanel" aria-labelledby="ribbonTabPresent" hidden>
-        <div class="toolbar-group" role="group" aria-label="Ruta de cámara">
-          <div class="toolbar-group-buttons">
-            <button id="ribbonAddView" class="ribbon-command" type="button"><span class="ribbon-icon" aria-hidden="true">＋</span>Añadir vista</button>
-            <button id="ribbonPlayViews" class="ribbon-command" type="button"><span class="ribbon-icon" aria-hidden="true">▶</span>Reproducir vistas</button>
-            <button id="ribbonClearViews" class="ribbon-command" type="button"><span class="ribbon-icon" aria-hidden="true">×</span>Borrar ruta</button>
-          </div>
-          <span class="toolbar-group-label">PRESENTACIÓN</span>
-        </div>
-        <div class="toolbar-group" role="group" aria-label="Exportar">
-          <div class="toolbar-group-buttons">
-            <button id="ribbonExportProject" class="ribbon-command" type="button"><span class="ribbon-icon" aria-hidden="true">⇩</span>Proyecto MIU</button>
-            <button id="ribbonExportImage" class="ribbon-command" type="button"><span class="ribbon-icon" aria-hidden="true">▧</span>Imagen PNG</button>
-          </div>
-          <span class="toolbar-group-label">COMPARTIR</span>
-        </div>
-      </section>
+        <footer class="surface-properties-footer">
+            <button id="surfacePropertiesCancel" type="button">Cancelar</button>
+            <button id="surfacePropertiesApply" type="button">Aplicar</button>
+        </footer>
+    </dialog>
+    <input id="fileOpenProject" type="file" accept=".miu.json,application/json" hidden />
+    <input id="fileMenuImportInput" type="file" accept=".dwg,.dxf,.xml,.landxml,.json,.csv,.txt,.glb,.gltf" hidden />
+    <div id="viewport-tools">
+        <button id="toolSelect" title="Seleccionar">↖</button>
+        <button id="toolMove" title="Mover">↔</button>
+        <button id="toolRotate" title="Rotar">⟳</button>
+        <button id="toolScale" title="Escalar">⌗</button>
     </div>
-  </div>
-  <aside id="ribbonToolsFlyout" class="ribbon-flyout ribbon-tools-workspace ribbon-tool-sidebar" hidden aria-labelledby="ribbonWorkspaceTitle">
-    <div class="ribbon-flyout-header" tabindex="0" aria-label="Barra para mover el panel de herramientas" title="Arrastra para mover; usa las flechas para desplazar. Arrastra cualquier borde para cambiar el tamaño.">
-      <div>
-        <span class="tool-sidebar-kicker">ESPACIO DE TRABAJO</span>
-        <h2 id="ribbonWorkspaceTitle">Crear</h2>
-        <p id="ribbonWorkspaceDescription">Configura los elementos del recorrido.</p>
-      </div>
-      <div class="tool-sidebar-window-controls" role="group" aria-label="Controles del panel de herramientas">
-        <button id="toolSidebarMinimize" type="button" aria-label="Minimizar herramientas" aria-controls="toolWorkspacePages" aria-expanded="true" title="Minimizar">−</button>
-        <button id="toolSidebarMaximize" type="button" aria-label="Ampliar panel de herramientas" aria-controls="toolWorkspacePages" aria-pressed="false" title="Ampliar">□</button>
-        <button class="ribbon-flyout-close" type="button" aria-label="Cerrar herramientas de esta pestaña" title="Cerrar">×</button>
-      </div>
-    </div>
-    <div id="toolWorkspacePages">
-      <section id="toolPageCreate" class="tool-workspace-page" role="tabpanel" aria-labelledby="ribbonTabCreate">
-        <div class="tool-grid tool-create-grid">
-          <div id="toolVegetationCard" class="tool-card"></div>
-          <div id="toolTrafficCard" class="tool-card"></div>
-          <div id="toolGuardrailCard" class="tool-card"></div>
-          <div id="toolRoadsideCard" class="tool-card"></div>
-          <div id="toolModelCard" class="tool-card">
-            <details id="modelAssetDetails" open>
-              <summary>Modelo 3D</summary>
-              <label class="ribbon-file-field tool-model-file-field" for="fileModel">Archivo GLB/GLTF
-                <input type="file" id="fileModel" accept=".glb,.gltf">
-              </label>
-              <button id="toolAddModelButton" type="button" disabled>Agregar modelo a la escena</button>
-              <div class="scene-model-library">
-                <label for="sceneModelCatalog">Biblioteca de elementos</label>
-                <select id="sceneModelCatalog">
-                  <option value="">Selecciona un elemento</option>
-                </select>
-                <div class="transform-row">
-                  <label>Progresiva (m)
-                    <input id="sceneModelStation" type="number" step="0.1" value="0">
-                  </label>
-                  <label>Separación lateral (m)
-                    <input id="sceneModelOffset" type="number" min="0" max="100" step="0.5" value="6">
-                  </label>
-                </div>
-                <label>Lado del alineamiento
-                  <select id="sceneModelSide">
-                    <option value="left">Izquierdo</option>
-                    <option value="right">Derecho</option>
-                    <option value="center">Centro</option>
-                  </select>
-                </label>
-                <button id="sceneModelAdd" type="button" disabled>Agregar elemento seleccionado</button>
-                <div id="sceneModelStatus" class="tool-model-status" role="status" aria-live="polite">Los elementos se cargan solo cuando los agregas.</div>
-              </div>
-              <small>Los modelos BIM de Revit deben exportarse a GLB/GLTF antes de cargarlos.</small>
-              <div id="toolModelStatus" class="tool-model-status" role="status" aria-live="polite">Selecciona un archivo GLB/GLTF.</div>
-            </details>
-          </div>
-          <div id="toolMarkingsCard" class="tool-card"></div>
-        </div>
-      </section>
-      <section id="toolPageAssemblies" class="tool-workspace-page" role="tabpanel" aria-labelledby="ribbonTabAssemblies" hidden>
-        <div class="tool-grid tool-assemblies-grid">
-          <div id="toolGeometryCard" class="tool-card">
-            <details id="subassemblyComposerDetails">
-              <summary>Subassembly Composer · Point / Link / Shape</summary>
-              <label>Definición
-                <select id="subassemblySelect"></select>
-              </label>
-              <div class="subassembly-editor-actions">
-                <button id="newSubassemblyDefinition" type="button">Nueva definición</button>
-                <button id="deleteSubassemblyDefinition" type="button" disabled>Eliminar</button>
-              </div>
-              <label>Nombre
-                <input id="subassemblyName" type="text" maxlength="64" placeholder="Nombre del subensamblaje">
-              </label>
-              <p class="subassembly-help">Define puntos por offset X y elevación Y, conecta puntos con Links y delimita Shapes con una cadena cerrada de Links.</p>
-              <div class="subassembly-editor-actions">
-                <button id="addSubassemblyPoint" type="button" disabled>+ Point</button>
-                <button id="addSubassemblyLink" type="button" disabled>+ Link</button>
-                <button id="addSubassemblyShape" type="button" disabled>+ Shape</button>
-              </div>
-              <div id="subassemblyComponentList" class="subassembly-component-list"></div>
-              <figure class="subassembly-preview">
-                <figcaption>Vista previa de sección</figcaption>
-                <svg id="subassemblyPreview" viewBox="0 0 320 180" role="img" aria-label="Vista previa del subensamblaje"></svg>
-                <div id="subassemblyPreviewMessage" class="subassembly-help">Agrega Points para ver la sección.</div>
-              </figure>
-              <button id="applySubassemblyToCorridor" type="button" disabled>Aplicar al corredor</button>
-              <div id="subassemblyComposerStatus" class="tool-model-status" role="status" aria-live="polite">Crea una definición y agrega Points, Links y Shapes.</div>
-            </details>
-          </div>
-        </div>
-      </section>
-      <section id="toolPageTerrain" class="tool-workspace-page" role="tabpanel" aria-labelledby="ribbonTabAnalyze" hidden>
-        <div class="tool-grid tool-terrain-grid">
-          <div id="toolVisibilityCard" class="tool-card"></div>
-          <div id="toolSatelliteCard" class="tool-card"></div>
-          <div id="toolRoadStyleCard" class="tool-card"></div>
-          <div id="toolRenderCard" class="tool-card"></div>
-          <div id="toolProfileCard" class="tool-card"></div>
-          <div id="toolMaterialCard" class="tool-card"></div>
-        </div>
-      </section>
-      <section id="toolPageView" class="tool-workspace-page" role="tabpanel" aria-labelledby="ribbonTabPresent" hidden>
-        <div class="tool-grid tool-view-grid">
-          <div id="toolNavigationCard" class="tool-card"></div>
-          <div id="toolCameraPathCard" class="tool-card"></div>
-        </div>
-      </section>
-    </div>
-  </aside>
-  <form id="commandBar" aria-label="Línea de comandos" hidden>
-    <button id="commandBarDragHandle" class="command-bar-drag-handle" type="button" aria-label="Mover barra de comandos" title="Arrastra para mover; también puedes usar las flechas">⋮⋮</button>
-    <label for="commandInput">MIU &gt;</label>
-    <input id="commandInput" type="text" autocomplete="off" spellcheck="false" placeholder="Escribe un comando o alias">
-    <button type="submit">Ejecutar</button>
-    <button id="commandBarClose" type="button" aria-label="Cerrar línea de comandos">×</button>
-    <div id="commandBarHint">F1: ayuda · Ctrl+Z/Y: deshacer/rehacer · Ctrl+9: comandos · F6/F7/F8: vistas</div>
-  </form>
-  <section id="ribbonDataFlyout" class="ribbon-flyout" hidden aria-labelledby="hudLoad">
-    <div class="ribbon-flyout-header">
-      <div>
-        <h2>Cargar datos del proyecto</h2>
-        <p>Selecciona los archivos que quieres incorporar a la escena.</p>
-      </div>
-      <button class="ribbon-flyout-close" type="button" aria-label="Cerrar carga de datos">×</button>
-    </div>
-    <div class="ribbon-data-grid">
-      <label class="ribbon-file-field" for="fileTerrain"><span>Superficie TIN (LandXML)</span><input type="file" id="fileTerrain" accept=".xml,.landxml"></label>
-      <label class="ribbon-file-field" for="fileAlign"><span>Alineamiento (XML/CSV)</span><input type="file" id="fileAlign" accept=".xml,.landxml,.csv,.txt"></label>
-      <label class="ribbon-file-field" for="fileProfile"><span>Perfil / Rasante (XML/CSV)</span><input type="file" id="fileProfile" accept=".xml,.landxml,.csv,.txt"></label>
-      <label class="ribbon-file-field" for="fileCorridor"><span>Corredor (LandXML, opcional)</span><input type="file" id="fileCorridor" accept=".xml,.landxml"></label>
-      <label class="ribbon-file-field" for="fileLandXML"><span>Todo en uno (DWG/DXF/XML/JSON)</span><input type="file" id="fileLandXML" accept=".dwg,.dxf,.xml,.landxml,.json"></label>
-    </div>
-    <div class="ribbon-flyout-footer">
-      <small>Los modelos BIM Revit deben exportarse a GLB/GLTF.</small>
-      <button id="btnLoad" type="button">Cargar archivos</button>
-    </div>
-  </section>
-  <section id="ribbonRouteFlyout" class="ribbon-flyout ribbon-route-flyout" hidden aria-labelledby="hudRouteSettings">
-    <div class="ribbon-flyout-header">
-      <div>
-        <h2>Ajustes del recorrido</h2>
-        <p>Configura la cámara y el seguimiento del alineamiento.</p>
-      </div>
-      <button class="ribbon-flyout-close" type="button" aria-label="Cerrar ajustes del recorrido">×</button>
-    </div>
-    <div class="route-settings-grid">
-      <label class="range-control">Altura de ojos <span><b id="eyeVal">1.6</b> m</span>
-        <input type="range" id="eyeH" min="0.5" max="12" step="0.1" value="1.6">
-      </label>
-      <label class="range-control">Anticipación de mirada <span><b id="eyeLookAheadVal">40</b> m</span>
-        <input type="range" id="eyeLookAhead" min="5" max="200" step="1" value="40">
-      </label>
-      <label class="range-control">Giro horizontal <span><b id="eyeHorizontalVal">0</b>°</span>
-        <input type="range" id="eyeHorizontal" min="-180" max="180" step="1" value="0">
-      </label>
-      <label class="range-control">Desplazamiento lateral X <span><b id="eyeOffsetXVal">0.0 m</b></span>
-        <input type="range" id="eyeOffsetX" min="-30" max="30" step="0.5" value="0">
-      </label>
-    </div>
-    <label class="ribbon-follow-toggle"><input type="checkbox" id="chkFollow" checked> Seguir alineamiento</label>
-    <div id="toolRouteComponentsCard" class="route-components-card"></div>
-  </section>
-  <section id="appFileMenu" hidden aria-label="Menú Archivo">
-    <nav class="file-menu-commands" aria-label="Comandos de archivo">
-      <button id="fileMenuNew" type="button"><span aria-hidden="true">＋</span> Nuevo proyecto</button>
-      <button id="fileMenuOpen" type="button"><span aria-hidden="true">▣</span> Abrir proyecto...</button>
-      <button id="fileMenuSave" type="button" title="Guarda fuentes y ajustes en los recientes de este navegador"><span aria-hidden="true">▣</span> Guardar</button>
-      <button id="fileMenuSaveAs" type="button"><span aria-hidden="true">▤</span> Guardar como...</button>
-      <div class="file-menu-divider"></div>
-      <button id="fileMenuImport" type="button"><span aria-hidden="true">⇧</span> Importar datos...</button>
-      <button id="fileMenuExport" type="button"><span aria-hidden="true">⇩</span> Exportar proyecto...</button>
-      <button id="fileMenuExportImage" type="button"><span aria-hidden="true">▧</span> Exportar imagen PNG</button>
-    </nav>
-    <div class="file-menu-recents">
-      <h2>Documentos recientes</h2>
-      <p id="recentProjectsEmpty">Los proyectos guardados aparecerán aquí.</p>
-      <div id="recentProjects" role="list"></div>
-      <div id="fileMenuStatus" role="status" aria-live="polite"></div>
-    </div>
-  </section>
-  <aside id="toolspacePanel" class="toolspace-panel" aria-labelledby="toolspaceTitle">
-    <header class="toolspace-header">
-      <div>
-        <span class="toolspace-kicker">PROSPECTOR DEL PROYECTO</span>
-        <h2 id="toolspaceTitle">Toolspace</h2>
-        <strong id="toolspaceDrawingName">Dibujo1</strong>
-      </div>
-      <button id="toolspaceClose" type="button" aria-label="Cerrar Toolspace" title="Cerrar">×</button>
-    </header>
-    <div class="toolspace-toolbar">
-      <input id="toolspaceSearch" type="search" placeholder="Buscar componentes..." aria-label="Buscar en Toolspace">
-      <button id="toolspaceRefresh" type="button" aria-label="Actualizar árbol de componentes" title="Actualizar">↻</button>
-    </div>
-    <nav id="toolspaceTree" class="toolspace-tree" aria-label="Componentes del dibujo"></nav>
-    <footer class="toolspace-footer">
-      <span id="toolspaceProjectStatus" role="status">Carga datos para organizar el proyecto.</span>
-      <button id="toolspaceSave" type="button" title="Guardar los archivos y ajustes del proyecto en Recientes">Guardar</button>
-    </footer>
-  </aside>
-  <div id="toolspaceContextMenu" class="toolspace-context-menu" role="menu"
-    aria-label="Opciones del componente" hidden></div>
-  <dialog id="surfacePropertiesDialog" class="surface-properties-dialog"
-    aria-labelledby="surfacePropertiesTitle" aria-describedby="surfacePropertiesDescription">
-    <header class="surface-properties-header">
-      <div>
-        <span class="surface-properties-kicker">SUPERFICIE TIN</span>
-        <h2 id="surfacePropertiesTitle">Propiedades de Superficie</h2>
-        <p id="surfacePropertiesName"></p>
-      </div>
-      <button id="surfacePropertiesClose" type="button" aria-label="Cerrar propiedades">×</button>
-    </header>
-    <div class="surface-properties-content">
-      <label for="surfacePropertiesStyle">Estilo de visualización</label>
-      <select id="surfacePropertiesStyle">
-        <option value="default">Usar estilo del dibujo</option>
-        <option value="realistic">Realista</option>
-        <option value="elevation">Colores por elevación</option>
-        <option value="triangles">Triángulos</option>
-        <option value="none">Sin Estilo</option>
-        <optgroup id="surfaceNaturalMaterialOptions" label="Materiales de terreno natural"></optgroup>
-      </select>
-      <p id="surfacePropertiesDescription">
-        Este ajuste afecta únicamente a esta superficie y se conserva al guardar el proyecto.
-      </p>
-    </div>
-    <footer class="surface-properties-footer">
-      <button id="surfacePropertiesCancel" type="button">Cancelar</button>
-      <button id="surfacePropertiesApply" type="button">Aplicar</button>
-    </footer>
-  </dialog>
-  <input id="fileOpenProject" type="file" accept=".miu.json,application/json" hidden>
-  <input id="fileMenuImportInput" type="file" accept=".dwg,.dxf,.xml,.landxml,.json,.csv,.txt,.glb,.gltf" hidden>
-  <div id="viewport-tools">
-    <button id="toolSelect" title="Seleccionar">↖</button>
-    <button id="toolMove" title="Mover">↔</button>
-    <button id="toolRotate" title="Rotar">⟳</button>
-    <button id="toolScale" title="Escalar">⌗</button>
-  </div>
-  <div id="viewport-hud">
-    <div><span id="hudMode">PERSPECTIVE</span></div>
-    <div>Vehículo: <b id="hudVehicleSpeed">-- km/h</b></div>
-    <div>Progresiva: <b id="hudStation">--</b></div>
-    <div>X <b id="hudX">--</b> &nbsp; Y <b id="hudY">--</b> &nbsp; Z <b id="hudZ">--</b></div>
-  </div>
-  <aside id="routeStationOverlay" class="route-station-overlay" aria-label="Sección transversal de la progresiva actual" hidden>
-    <div class="route-station-overlay-heading">
-      <div class="route-station-overlay-progress">
-        <span class="route-station-overlay-title">ST PROG: <span aria-hidden="true">→</span></span>
-        <strong id="routeStationOverlayValue">--</strong>
-      </div>
-      <label id="routeCrossSectionExaggerationControl" class="route-cross-section-exaggeration"
-        for="routeCrossSectionVerticalExaggeration" hidden>
-        Exageración vertical
-        <input id="routeCrossSectionVerticalExaggeration" type="range" min="0.5" max="10" step="0.5" value="1"
-          title="Ajusta la escala vertical de la sección transversal">
-        <output id="routeCrossSectionVerticalExaggerationValue" for="routeCrossSectionVerticalExaggeration">1×</output>
-      </label>
-    </div>
-    <div id="routeCrossSectionStatus" class="route-cross-section-status" role="status" hidden></div>
-    <div id="routeCrossSectionTableTitle" class="route-cross-section-table-title" hidden>
-      Metraje de materiales
-    </div>
-    <div class="route-cross-section-data">
-      <div id="routeCrossSectionLevels" class="route-cross-section-levels" aria-label="Cotas principales" hidden>
-        <strong class="route-cross-section-levels-title">COTAS (m)</strong>
-        <div class="route-cross-section-level route-cross-section-level-ground">
-          <span>Cota terreno</span><b id="routeCrossSectionNaturalElevation">--</b>
-        </div>
-        <div class="route-cross-section-level route-cross-section-level-grade">
-          <span>Cota rasante</span><b id="routeCrossSectionDesignElevation">--</b>
-        </div>
-        <div class="route-cross-section-level route-cross-section-level-subgrade">
-          <span>Cota subrasante</span><b id="routeCrossSectionSubgradeElevation">--</b>
-        </div>
-      </div>
-      <div class="route-cross-section-table-wrap">
-        <table id="routeCrossSectionQuantities" class="route-cross-section-quantities" hidden>
-          <thead>
-            <tr><th>Tipo Mat.</th><th>Área<br>m²</th><th>Vol. tramo<br>m³</th><th>Vol. acum.<br>m³</th></tr>
-          </thead>
-          <tbody id="routeCrossSectionMaterialRows"></tbody>
-        </table>
-      </div>
-    </div>
-    <div id="routeCrossSectionMaterialMessage" class="route-cross-section-status" hidden></div>
-    <div class="route-cross-section-plot">
-      <canvas id="routeCrossSectionCanvas" class="route-cross-section-canvas" width="640" height="320" aria-label="Gráfico de sección transversal: offset horizontal y cota vertical" hidden></canvas>
-    </div>
-    <small id="routeCrossSectionVolumeNote" class="route-cross-section-volume-note" hidden></small>
-  </aside>
-  <dialog id="longitudinalProfileDialog" class="longitudinal-profile-dialog" aria-labelledby="longitudinalProfileHeading">
-    <div class="longitudinal-profile-shell">
-      <header class="longitudinal-profile-header">
+    <div id="viewport-hud">
+        <div><span id="hudMode">PERSPECTIVE</span></div>
+        <div>Vehículo: <b id="hudVehicleSpeed">-- km/h</b></div>
+        <div>Progresiva: <b id="hudStation">--</b></div>
         <div>
-          <span class="longitudinal-profile-eyebrow">MIU ROAD VIEW · ANÁLISIS VERTICAL</span>
-          <h2 id="longitudinalProfileHeading">Perfil longitudinal</h2>
-          <p id="longitudinalProfileAlignment">Alineamiento activo</p>
+            X <b id="hudX">--</b> &nbsp; Y <b id="hudY">--</b> &nbsp; Z
+            <b id="hudZ">--</b>
         </div>
-        <div class="longitudinal-profile-header-actions">
-          <label class="longitudinal-profile-exaggeration">Exageración vertical
-            <input id="longitudinalVerticalExaggeration" type="range" min="0.5" max="20" step="0.5" value="5"
-              title="Escala vertical relativa a la horizontal; el gráfico se alarga para mantener visible el perfil">
-            <output id="longitudinalVerticalExaggerationValue" for="longitudinalVerticalExaggeration">5×</output>
-          </label>
-          <button id="closeLongitudinalProfile" class="longitudinal-profile-close" type="button" aria-label="Cerrar perfil longitudinal" title="Cerrar">×</button>
-        </div>
-      </header>
-      <section class="longitudinal-profile-summary" aria-label="Resumen del perfil">
-        <div><span>TRAMO</span><strong id="longitudinalProfileRange">--</strong></div>
-        <div><span>LONGITUD</span><strong id="longitudinalProfileLength">--</strong></div>
-        <div class="longitudinal-profile-summary-current-station">
-          <span>PROGRESIVA ACTUAL</span><strong id="longitudinalProfileStationSummary">--</strong>
-        </div>
-        <div class="longitudinal-profile-summary-ground">
-          <span>COTA TERRENO NATURAL</span><strong id="longitudinalProfileGroundSummary">--</strong>
-        </div>
-        <div class="longitudinal-profile-summary-design">
-          <span>COTA RASANTE</span><strong id="longitudinalProfileDesignSummary">--</strong>
-        </div>
-        <div class="longitudinal-profile-summary-subgrade">
-          <span>COTA SUBRASANTE</span><strong id="longitudinalProfileSubgradeSummary">--</strong>
-        </div>
-      </section>
-      <div class="longitudinal-profile-toolbar" role="toolbar" aria-label="Opciones de visualización del perfil">
-        <div class="longitudinal-profile-display-options" role="group" aria-label="Elementos visibles">
-          <label><input id="longitudinalShowGround" type="checkbox" checked> Terreno natural</label>
-          <label><input id="longitudinalShowDesign" type="checkbox" checked> Rasante</label>
-          <label><input id="longitudinalShowSubgrade" type="checkbox" checked> Subrasante</label>
-          <label><input id="longitudinalShowEarthwork" type="checkbox" checked> Corte / relleno</label>
-          <label class="longitudinal-profile-earthwork-reference">
-            Calcular hasta
-            <select id="longitudinalEarthworkReference" aria-label="Calcular corte y relleno desde terreno natural hasta">
-              <option value="design">Rasante</option>
-              <option value="subgrade">Subrasante</option>
-            </select>
-          </label>
-          <label><input id="longitudinalShowCurveLabels" type="checkbox" checked> Etiquetas de curvas</label>
-          <label><input id="longitudinalShowSlopeLabels" type="checkbox" checked> Pendiente</label>
-        </div>
-        <div class="longitudinal-profile-segments" role="group" aria-label="Navegar por tramos de 1.000 metros">
-          <button id="longitudinalProfilePreviousSegment" class="longitudinal-profile-segment-button"
-            type="button" disabled>← Anterior</button>
-          <span id="longitudinalProfileSegmentLabel" aria-live="polite">Tramo --</span>
-          <button id="longitudinalProfileNextSegment" class="longitudinal-profile-segment-button"
-            type="button" disabled>Siguiente →</button>
-        </div>
-        <button id="longitudinalProfilePlayPause" class="longitudinal-profile-play-button"
-          type="button" disabled aria-pressed="false" title="Iniciar recorrido">▶ Reproducir</button>
-        <button id="fitLongitudinalProfile" type="button" title="Restablecer la exageración vertical a 1×">Restablecer escala</button>
-      </div>
-      <div id="longitudinalProfileStatus" class="longitudinal-profile-status" role="status" aria-live="polite">
-        Carga un alineamiento para generar el perfil longitudinal.
-      </div>
-      <section class="longitudinal-profile-chart-section" aria-label="Gráfico del perfil longitudinal">
-        <div class="longitudinal-profile-chart-header">
-          <div class="longitudinal-profile-chart-title">
-            PERFIL LONGITUDINAL — Elevación (m) vs Progresiva (km)
-          </div>
-          <div class="longitudinal-profile-legend" aria-label="Leyenda del gráfico">
-            <span><i class="legend-ground"></i>Terreno natural</span>
-            <span><i class="legend-design"></i>Rasante de diseño</span>
-            <span><i class="legend-subgrade"></i>Subrasante</span>
-            <span><i class="legend-cut"></i>Corte</span>
-            <span><i class="legend-fill"></i>Relleno</span>
-            <span><i class="legend-current"></i>Eje actual</span>
-          </div>
-          <div class="longitudinal-profile-chart-metrics" aria-label="Valores de la progresiva actual">
-            <span>ÁREA TOTAL: <strong id="longitudinalProfileAreaSummary">--</strong> m²</span>
-            <span><span id="longitudinalProfileEarthworkLabel">CORTE / RELLENO A RASANTE:</span> <strong id="longitudinalProfileEarthworkSummary">--</strong></span>
-          </div>
-        </div>
-        <canvas id="longitudinalProfileCanvas" width="1200" height="420"
-          aria-label="Perfil longitudinal de terreno natural, rasante y subrasante con progresiva y cota"></canvas>
-        <div id="longitudinalProfileCurrentMarker" class="longitudinal-profile-current-marker"
-          role="img" aria-label="Progresiva actual" hidden></div>
-        <div id="longitudinalProfileCurrentTooltip" class="longitudinal-profile-current-tooltip"
-          role="status" aria-live="off" hidden></div>
-      </section>
-      <section class="longitudinal-profile-bands" aria-labelledby="longitudinalProfileBandsHeading">
-        <div class="longitudinal-profile-bands-heading">
-          <div>
-            <h3 id="longitudinalProfileBandsHeading">Guitarra de datos</h3>
-            <p>Progresivas cada 100 m; la columna resaltada sigue el PK exacto de reproducción.</p>
-          </div>
-          <span class="longitudinal-profile-unit">Cotas en metros · Pendiente en porcentaje</span>
-        </div>
-        <div class="longitudinal-profile-band-actions" role="group" aria-label="Administrar bandas">
-          <label for="longitudinalProfileBandSelect">Agregar guitarra</label>
-          <select id="longitudinalProfileBandSelect" aria-label="Seleccionar guitarra para agregar"></select>
-          <button id="longitudinalProfileAddBand" type="button">＋ Agregar</button>
-          <div class="longitudinal-profile-band-order" role="group" aria-label="Ordenar o quitar guitarras">
-            <button id="longitudinalProfileMoveBandUp" type="button" aria-label="Subir guitarra seleccionada"
-              title="Subir guitarra seleccionada" disabled>↑</button>
-            <button id="longitudinalProfileMoveBandDown" type="button" aria-label="Bajar guitarra seleccionada"
-              title="Bajar guitarra seleccionada" disabled>↓</button>
-            <button id="longitudinalProfileRemoveBands" class="longitudinal-profile-remove-band" type="button"
-              aria-label="Quitar guitarras seleccionadas" title="Quitar guitarras seleccionadas" disabled>×</button>
-          </div>
-        </div>
-        <div class="longitudinal-profile-band-list">
-          <div class="longitudinal-profile-table-wrap">
-            <table class="longitudinal-profile-table">
-              <thead id="longitudinalProfileTableHead"></thead>
-              <tbody id="longitudinalProfileTableBody"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
     </div>
-  </dialog>
-  <div id="viewport-controls" aria-label="Controles de vista">
-    <div class="viewport-selector">
-      <button id="viewportViewButton" class="viewport-control-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="viewportViewMenu">
-        <span id="viewportViewLabel">Custom</span><span aria-hidden="true">▾</span>
-      </button>
-      <div id="viewportViewMenu" class="viewport-menu" role="menu" aria-label="Orientación de vista" hidden>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="top" aria-checked="false">Top</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="bottom" aria-checked="false">Bottom</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="left" aria-checked="false">Left</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="right" aria-checked="false">Right</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="front" aria-checked="false">Front</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="back" aria-checked="false">Back</button>
-        <hr>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="sw-isometric" aria-checked="false">SW Isometric</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="se-isometric" aria-checked="false">SE Isometric</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="ne-isometric" aria-checked="false">NE Isometric</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="nw-isometric" aria-checked="false">NW Isometric</button>
-        <hr>
-        <button id="viewportCustomViewsButton" class="viewport-menu-item viewport-submenu-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="viewportCustomViewsMenu">
-          Custom Model Views <span aria-hidden="true">›</span>
-        </button>
-        <div id="viewportCustomViewsMenu" class="viewport-submenu" role="menu" aria-label="Vistas guardadas" hidden>
-          <div id="viewportSavedViewsEmpty" class="viewport-menu-empty">No saved views</div>
-          <div id="viewportSavedViews"></div>
+    <aside id="routeStationOverlay" class="route-station-overlay"
+        aria-label="Sección transversal de la progresiva actual" hidden>
+        <div class="route-station-overlay-heading">
+            <div class="route-station-overlay-progress">
+                <span class="route-station-overlay-title">ST PROG: <span aria-hidden="true">→</span></span>
+                <strong id="routeStationOverlayValue">--</strong>
+            </div>
+            <label id="routeCrossSectionExaggerationControl" class="route-cross-section-exaggeration"
+                for="routeCrossSectionVerticalExaggeration" hidden>
+                Exageración vertical
+                <input id="routeCrossSectionVerticalExaggeration" type="range" min="0.5" max="10" step="0.5" value="1"
+                    title="Ajusta la escala vertical de la sección transversal" />
+                <output id="routeCrossSectionVerticalExaggerationValue"
+                    for="routeCrossSectionVerticalExaggeration">1×</output>
+            </label>
         </div>
-        <button id="viewportViewManagerButton" class="viewport-menu-item" type="button">View Manager…</button>
-        <hr>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-projection="parallel" aria-checked="false">Parallel</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-projection="perspective" aria-checked="true">Perspective</button>
-      </div>
+        <div id="routeCrossSectionStatus" class="route-cross-section-status" role="status" hidden></div>
+        <div id="routeCrossSectionTableTitle" class="route-cross-section-table-title" hidden>
+            Metraje de materiales
+        </div>
+        <div class="route-cross-section-data">
+            <div id="routeCrossSectionLevels" class="route-cross-section-levels" aria-label="Cotas principales" hidden>
+                <strong class="route-cross-section-levels-title">COTAS (m)</strong>
+                <div class="route-cross-section-level route-cross-section-level-ground">
+                    <span>Cota terreno</span><b id="routeCrossSectionNaturalElevation">--</b>
+                </div>
+                <div class="route-cross-section-level route-cross-section-level-grade">
+                    <span>Cota rasante</span><b id="routeCrossSectionDesignElevation">--</b>
+                </div>
+                <div class="route-cross-section-level route-cross-section-level-subgrade">
+                    <span>Cota subrasante</span><b id="routeCrossSectionSubgradeElevation">--</b>
+                </div>
+            </div>
+            <div class="route-cross-section-table-wrap">
+                <table id="routeCrossSectionQuantities" class="route-cross-section-quantities" hidden>
+                    <thead>
+                        <tr>
+                            <th>Tipo Mat.</th>
+                            <th>Área<br />m²</th>
+                            <th>Vol. tramo<br />m³</th>
+                            <th>Vol. acum.<br />m³</th>
+                        </tr>
+                    </thead>
+                    <tbody id="routeCrossSectionMaterialRows"></tbody>
+                </table>
+            </div>
+        </div>
+        <div id="routeCrossSectionMaterialMessage" class="route-cross-section-status" hidden></div>
+        <div class="route-cross-section-plot">
+            <canvas id="routeCrossSectionCanvas" class="route-cross-section-canvas" width="640" height="320"
+                aria-label="Gráfico de sección transversal: offset horizontal y cota vertical" hidden></canvas>
+        </div>
+        <small id="routeCrossSectionVolumeNote" class="route-cross-section-volume-note" hidden></small>
+    </aside>
+    <dialog id="longitudinalProfileDialog" class="longitudinal-profile-dialog"
+        aria-labelledby="longitudinalProfileHeading">
+        <div class="longitudinal-profile-shell">
+            <header class="longitudinal-profile-header">
+                <div>
+                    <span class="longitudinal-profile-eyebrow">MIU ROAD VIEW · ANÁLISIS VERTICAL</span>
+                    <h2 id="longitudinalProfileHeading">Perfil longitudinal</h2>
+                    <p id="longitudinalProfileAlignment">Alineamiento activo</p>
+                </div>
+                <div class="longitudinal-profile-header-actions">
+                    <label class="longitudinal-profile-exaggeration">Exageración vertical
+                        <input id="longitudinalVerticalExaggeration" type="range" min="0.5" max="20" step="0.5"
+                            value="5"
+                            title="Escala vertical relativa a la horizontal; el gráfico se alarga para mantener visible el perfil" />
+                        <output id="longitudinalVerticalExaggerationValue"
+                            for="longitudinalVerticalExaggeration">5×</output>
+                    </label>
+                    <button id="closeLongitudinalProfile" class="longitudinal-profile-close" type="button"
+                        aria-label="Cerrar perfil longitudinal" title="Cerrar">
+                        ×
+                    </button>
+                </div>
+            </header>
+            <section class="longitudinal-profile-summary" aria-label="Resumen del perfil">
+                <div>
+                    <span>TRAMO</span><strong id="longitudinalProfileRange">--</strong>
+                </div>
+                <div>
+                    <span>LONGITUD</span><strong id="longitudinalProfileLength">--</strong>
+                </div>
+                <div class="longitudinal-profile-summary-current-station">
+                    <span>PROGRESIVA ACTUAL</span><strong id="longitudinalProfileStationSummary">--</strong>
+                </div>
+                <div class="longitudinal-profile-summary-ground">
+                    <span>COTA TERRENO NATURAL</span><strong id="longitudinalProfileGroundSummary">--</strong>
+                </div>
+                <div class="longitudinal-profile-summary-design">
+                    <span>COTA RASANTE</span><strong id="longitudinalProfileDesignSummary">--</strong>
+                </div>
+                <div class="longitudinal-profile-summary-subgrade">
+                    <span>COTA SUBRASANTE</span><strong id="longitudinalProfileSubgradeSummary">--</strong>
+                </div>
+            </section>
+            <div class="longitudinal-profile-toolbar" role="toolbar" aria-label="Opciones de visualización del perfil">
+                <div class="longitudinal-profile-display-options" role="group" aria-label="Elementos visibles">
+                    <label><input id="longitudinalShowGround" type="checkbox" checked />
+                        Terreno natural</label>
+                    <label><input id="longitudinalShowDesign" type="checkbox" checked />
+                        Rasante</label>
+                    <label><input id="longitudinalShowSubgrade" type="checkbox" checked />
+                        Subrasante</label>
+                    <label><input id="longitudinalShowEarthwork" type="checkbox" checked />
+                        Corte / relleno</label>
+                    <label class="longitudinal-profile-earthwork-reference">
+                        Calcular hasta
+                        <select id="longitudinalEarthworkReference"
+                            aria-label="Calcular corte y relleno desde terreno natural hasta">
+                            <option value="design">Rasante</option>
+                            <option value="subgrade">Subrasante</option>
+                        </select>
+                    </label>
+                    <label><input id="longitudinalShowCurveLabels" type="checkbox" checked />
+                        Etiquetas de curvas</label>
+                    <label><input id="longitudinalShowSlopeLabels" type="checkbox" checked />
+                        Pendiente</label>
+                </div>
+                <div class="longitudinal-profile-segments" role="group" aria-label="Navegar por tramos de 1.000 metros">
+                    <button id="longitudinalProfilePreviousSegment" class="longitudinal-profile-segment-button"
+                        type="button" disabled>
+                        ← Anterior
+                    </button>
+                    <span id="longitudinalProfileSegmentLabel" aria-live="polite">Tramo --</span>
+                    <button id="longitudinalProfileNextSegment" class="longitudinal-profile-segment-button"
+                        type="button" disabled>
+                        Siguiente →
+                    </button>
+                </div>
+                <button id="longitudinalProfilePlayPause" class="longitudinal-profile-play-button" type="button"
+                    disabled aria-pressed="false" title="Iniciar recorrido">
+                    ▶ Reproducir
+                </button>
+                <button id="fitLongitudinalProfile" type="button" title="Restablecer la exageración vertical a 1×">
+                    Restablecer escala
+                </button>
+            </div>
+            <div id="longitudinalProfileStatus" class="longitudinal-profile-status" role="status" aria-live="polite">
+                Carga un alineamiento para generar el perfil longitudinal.
+            </div>
+            <section class="longitudinal-profile-chart-section" aria-label="Gráfico del perfil longitudinal">
+                <div class="longitudinal-profile-chart-header">
+                    <div class="longitudinal-profile-chart-title">
+                        PERFIL LONGITUDINAL — Elevación (m) vs Progresiva (km)
+                    </div>
+                    <div class="longitudinal-profile-legend" aria-label="Leyenda del gráfico">
+                        <span><i class="legend-ground"></i>Terreno natural</span>
+                        <span><i class="legend-design"></i>Rasante de diseño</span>
+                        <span><i class="legend-subgrade"></i>Subrasante</span>
+                        <span><i class="legend-cut"></i>Corte</span>
+                        <span><i class="legend-fill"></i>Relleno</span>
+                        <span><i class="legend-current"></i>Eje actual</span>
+                    </div>
+                    <div class="longitudinal-profile-chart-metrics" aria-label="Valores de la progresiva actual">
+                        <span>ÁREA TOTAL:
+                            <strong id="longitudinalProfileAreaSummary">--</strong> m²</span>
+                        <span><span id="longitudinalProfileEarthworkLabel">CORTE / RELLENO A RASANTE:</span>
+                            <strong id="longitudinalProfileEarthworkSummary">--</strong></span>
+                    </div>
+                </div>
+                <canvas id="longitudinalProfileCanvas" width="1200" height="420"
+                    aria-label="Perfil longitudinal de terreno natural, rasante y subrasante con progresiva y cota"></canvas>
+                <div id="longitudinalProfileCurrentMarker" class="longitudinal-profile-current-marker" role="img"
+                    aria-label="Progresiva actual" hidden></div>
+                <div id="longitudinalProfileCurrentTooltip" class="longitudinal-profile-current-tooltip" role="status"
+                    aria-live="off" hidden></div>
+            </section>
+            <section class="longitudinal-profile-bands" aria-labelledby="longitudinalProfileBandsHeading">
+                <div class="longitudinal-profile-bands-heading">
+                    <div>
+                        <h3 id="longitudinalProfileBandsHeading">Guitarra de datos</h3>
+                        <p>
+                            Progresivas cada 100 m; la columna resaltada sigue el PK exacto
+                            de reproducción.
+                        </p>
+                    </div>
+                    <span class="longitudinal-profile-unit">Cotas en metros · Pendiente en porcentaje</span>
+                </div>
+                <div class="longitudinal-profile-band-actions" role="group" aria-label="Administrar bandas">
+                    <label for="longitudinalProfileBandSelect">Agregar guitarra</label>
+                    <select id="longitudinalProfileBandSelect" aria-label="Seleccionar guitarra para agregar"></select>
+                    <button id="longitudinalProfileAddBand" type="button">
+                        ＋ Agregar
+                    </button>
+                    <div class="longitudinal-profile-band-order" role="group" aria-label="Ordenar o quitar guitarras">
+                        <button id="longitudinalProfileMoveBandUp" type="button"
+                            aria-label="Subir guitarra seleccionada" title="Subir guitarra seleccionada" disabled>
+                            ↑
+                        </button>
+                        <button id="longitudinalProfileMoveBandDown" type="button"
+                            aria-label="Bajar guitarra seleccionada" title="Bajar guitarra seleccionada" disabled>
+                            ↓
+                        </button>
+                        <button id="longitudinalProfileRemoveBands" class="longitudinal-profile-remove-band"
+                            type="button" aria-label="Quitar guitarras seleccionadas"
+                            title="Quitar guitarras seleccionadas" disabled>
+                            ×
+                        </button>
+                    </div>
+                </div>
+                <div class="longitudinal-profile-band-list">
+                    <div class="longitudinal-profile-table-wrap">
+                        <table class="longitudinal-profile-table">
+                            <thead id="longitudinalProfileTableHead"></thead>
+                            <tbody id="longitudinalProfileTableBody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </dialog>
+    <div id="viewport-controls" aria-label="Controles de vista">
+        <div class="viewport-selector">
+            <button id="viewportViewButton" class="viewport-control-button" type="button" aria-haspopup="true"
+                aria-expanded="false" aria-controls="viewportViewMenu">
+                <span id="viewportViewLabel">Custom</span><span aria-hidden="true">▾</span>
+            </button>
+            <div id="viewportViewMenu" class="viewport-menu" role="menu" aria-label="Orientación de vista" hidden>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="top"
+                    aria-checked="false">
+                    Top
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="bottom"
+                    aria-checked="false">
+                    Bottom
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="left"
+                    aria-checked="false">
+                    Left
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="right"
+                    aria-checked="false">
+                    Right
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="front"
+                    aria-checked="false">
+                    Front
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="back"
+                    aria-checked="false">
+                    Back
+                </button>
+                <hr />
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="sw-isometric"
+                    aria-checked="false">
+                    SW Isometric
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="se-isometric"
+                    aria-checked="false">
+                    SE Isometric
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="ne-isometric"
+                    aria-checked="false">
+                    NE Isometric
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-view="nw-isometric"
+                    aria-checked="false">
+                    NW Isometric
+                </button>
+                <hr />
+                <button id="viewportCustomViewsButton" class="viewport-menu-item viewport-submenu-trigger" type="button"
+                    aria-haspopup="true" aria-expanded="false" aria-controls="viewportCustomViewsMenu">
+                    Custom Model Views <span aria-hidden="true">›</span>
+                </button>
+                <div id="viewportCustomViewsMenu" class="viewport-submenu" role="menu" aria-label="Vistas guardadas"
+                    hidden>
+                    <div id="viewportSavedViewsEmpty" class="viewport-menu-empty">
+                        No saved views
+                    </div>
+                    <div id="viewportSavedViews"></div>
+                </div>
+                <button id="viewportViewManagerButton" class="viewport-menu-item" type="button">
+                    View Manager…
+                </button>
+                <hr />
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-camera-projection="parallel"
+                    aria-checked="false">
+                    Parallel
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio"
+                    data-camera-projection="perspective" aria-checked="true">
+                    Perspective
+                </button>
+            </div>
+        </div>
+        <div class="viewport-selector">
+            <button id="viewportStyleButton" class="viewport-control-button" type="button" aria-haspopup="true"
+                aria-expanded="false" aria-controls="viewportStyleMenu">
+                <span id="viewportStyleLabel">Realistic</span><span aria-hidden="true">▾</span>
+            </button>
+            <div id="viewportStyleMenu" class="viewport-menu" role="menu" aria-label="Estilo visual" hidden>
+                <div class="viewport-menu-heading">Custom Visual Styles</div>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="2D Wireframe"
+                    aria-checked="false">
+                    2D Wireframe
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Conceptual"
+                    aria-checked="false">
+                    Conceptual
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Hidden"
+                    aria-checked="false">
+                    Hidden
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Realistic"
+                    aria-checked="true">
+                    Realistic
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Shaded"
+                    aria-checked="false">
+                    Shaded
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio"
+                    data-visual-style="Shaded with edges" aria-checked="false">
+                    Shaded with edges
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Shades of Gray"
+                    aria-checked="false">
+                    Shades of Gray
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Sketchy"
+                    aria-checked="false">
+                    Sketchy
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Wireframe"
+                    aria-checked="false">
+                    Wireframe
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="X-ray"
+                    aria-checked="false">
+                    X-ray
+                </button>
+                <hr />
+                <label class="viewport-background-picker" for="viewportBackgroundColor">
+                    <span>Background color</span>
+                    <input id="viewportBackgroundColor" type="color" value="#d5e1e6"
+                        aria-label="Color de fondo de la vista" />
+                </label>
+                <button id="viewportBackgroundReset" class="viewport-menu-item" type="button">
+                    Restore sky background
+                </button>
+            </div>
+        </div>
     </div>
-    <div class="viewport-selector">
-      <button id="viewportStyleButton" class="viewport-control-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="viewportStyleMenu">
-        <span id="viewportStyleLabel">Realistic</span><span aria-hidden="true">▾</span>
-      </button>
-      <div id="viewportStyleMenu" class="viewport-menu" role="menu" aria-label="Estilo visual" hidden>
-        <div class="viewport-menu-heading">Custom Visual Styles</div>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="2D Wireframe" aria-checked="false">2D Wireframe</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Conceptual" aria-checked="false">Conceptual</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Hidden" aria-checked="false">Hidden</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Realistic" aria-checked="true">Realistic</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Shaded" aria-checked="false">Shaded</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Shaded with edges" aria-checked="false">Shaded with edges</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Shades of Gray" aria-checked="false">Shades of Gray</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Sketchy" aria-checked="false">Sketchy</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="Wireframe" aria-checked="false">Wireframe</button>
-        <button class="viewport-menu-item" type="button" role="menuitemradio" data-visual-style="X-ray" aria-checked="false">X-ray</button>
-        <hr>
-        <label class="viewport-background-picker" for="viewportBackgroundColor">
-          <span>Background color</span>
-          <input id="viewportBackgroundColor" type="color" value="#d5e1e6" aria-label="Color de fondo de la vista">
-        </label>
-        <button id="viewportBackgroundReset" class="viewport-menu-item" type="button">Restore sky background</button>
-      </div>
+    <div id="crosshair"></div>
+    <div id="selectionPreview" role="status" aria-live="polite" hidden></div>
+    <div id="selectionCandidates" role="dialog" aria-label="Elegir objeto superpuesto" hidden>
+        <div class="selection-candidates-header">
+            <strong>Elementos en esta zona</strong>
+            <button id="selectionCandidatesClose" type="button" aria-label="Cerrar lista">
+                ×
+            </button>
+        </div>
+        <p>Selecciona el elemento exacto que quieres editar.</p>
+        <div id="selectionCandidateList"></div>
     </div>
-  </div>
-  <div id="crosshair"></div>
-  <div id="selectionPreview" role="status" aria-live="polite" hidden></div>
-  <div id="selectionCandidates" role="dialog" aria-label="Elegir objeto superpuesto" hidden>
-    <div class="selection-candidates-header">
-      <strong>Elementos en esta zona</strong>
-      <button id="selectionCandidatesClose" type="button" aria-label="Cerrar lista">×</button>
-    </div>
-    <p>Selecciona el elemento exacto que quieres editar.</p>
-    <div id="selectionCandidateList"></div>
-  </div>
 
-  <!-- Panel de control -->
-  <div id="panel" hidden>
-    <div class="panel-titlebar" tabindex="0" aria-label="Barra para mover el panel de propiedades" title="Arrastra para mover; usa las flechas para desplazar. Arrastra cualquier borde para cambiar el tamaño.">
-      <h3>Propiedades del objeto</h3>
-      <div class="panel-window-controls" role="group" aria-label="Controles del panel">
-        <button id="panelMinimize" type="button" aria-label="Minimizar panel" aria-expanded="true" title="Minimizar">−</button>
-        <button id="panelMaximize" type="button" aria-label="Maximizar panel" aria-pressed="false" title="Maximizar">□</button>
-        <button id="panelClose" type="button" aria-label="Cerrar panel" title="Cerrar">×</button>
-      </div>
-    </div>
-    <div id="panelContent">
-    <details id="trafficDetails" open>
-      <summary>Tráfico por progresiva</summary>
-      <label>Tipo de vehículo:
-        <select id="vehicleType">
-          <option value="car">Auto (modelo realista)</option>
-          <option value="gt500">Auto deportivo GT500</option>
-          <option value="audiA7">Audi A7 55 TFSI</option>
-          <option value="audiR8">Audi R8 LMS</option>
-          <option value="toyotaHilux">Toyota Hilux</option>
-          <option value="pickup">Camioneta pickup realista (Frontier 2016)</option>
-          <option value="fordRanger2024">Ford Ranger 2024</option>
-          <option value="gmcSierra2500">GMC Sierra 2500</option>
-          <option value="frontier2004">Nissan Frontier 2004</option>
-          <option value="baicBJ40">BAIC BJ40</option>
-          <option value="rangeRover2018">Range Rover Sport 2018</option>
-          <option value="ambulanceChevrolet">Ambulancia Chevrolet</option>
-          <option value="irizarI6">Autobús Irizar i6</option>
-          <option value="scaniaTouringBus">Autobús Scania Touring</option>
-          <option value="mototaxi">MotoTaxi · 3 ruedas</option>
-          <option value="minibus">Minibús</option>
-          <option value="bus">Bus</option>
-          <option value="truck">Camión</option>
-          <option value="krazDumpTruck">Camión volquete KRAZ</option>
-          <optgroup label="Automóviles y camionetas">
-            <option value="lincolnMkx">Lincoln MKX 2016</option>
-            <option value="skodaElroq">Skoda Elroq 2025</option>
-            <option value="gmcTyphoon">GMC Typhoon 1992</option>
-            <option value="gmcK2500">GMC K-2500</option>
-            <option value="fordF150Raptor">Ford F-150 Raptor R 2024</option>
-            <option value="bmwM3Touring">BMW M3 CS Touring 2025</option>
-            <option value="ram2500PowerWagon">RAM 2500 Power Wagon 2024</option>
-            <option value="ram2500PowerWagonDetailed">RAM 2500 Power Wagon 2024 (modelo validado)</option>
-          </optgroup>
-          <optgroup label="Camiones y transporte">
-            <option value="krazMixer">Camión mezclador KRAZ 250</option>
-            <option value="krazWaterTanker">Camión cisterna de agua KRAZ 250</option>
-            <option value="peterbiltTanker">Tractocamión cisterna Peterbilt 579</option>
-            <option value="scaniaP310">Camión Scania P310</option>
-            <option value="tatra815">Camión volquete Tatra 815</option>
-            <option value="volkswagenCrafter">Volkswagen Crafter</option>
-            <option value="fordTruck1917">Camión Ford 1917</option>
-          </optgroup>
-          <optgroup label="Maquinaria">
-            <option value="caterpillar140H">Motoniveladora Caterpillar 140H</option>
-            <option value="volvoL220h">Cargador frontal Volvo L220H</option>
-            <option value="wheelLoader">Cargador frontal con ruedas</option>
-            <option value="trackedExcavator">Excavadora sobre orugas</option>
-            <option value="volvoFH12">Tractocamión Volvo FH12</option>
-            <option value="jcb3cx">Retroexcavadora JCB 3CX</option>
-            <option value="compactTrackedExcavator">Excavadora compacta sobre orugas</option>
-          </optgroup>
-          <optgroup label="Vehículos adicionales">
-            <option value="mototaxiHigh">MotoTaxi de carrocería cerrada</option>
-            <option value="thaiTukTuk">Tuk-tuk de estilo tailandés</option>
-            <option value="jeepWrangler">Jeep Wrangler</option>
-          </optgroup>
-        </select>
-      </label>
-      <small class="vehicle-model-credit">
-        Adaptación procedural inspirada en “Auto Rickshaw” de rSquare (Sketchfab), CC BY 4.0.
-        <a href="https://sketchfab.com/3d-models/auto-rickshaw-44776bcb34e04c1a8b9c18a70376304e" target="_blank" rel="noopener noreferrer">Fuente</a> ·
-        <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">Licencia</a>.
-      </small>
-      <label>Color de carrocería:
-        <select id="vehicleColor">
-          <option value="default">Predeterminado por tipo</option>
-          <option value="#f5f5f0">Blanco</option>
-          <option value="#202124">Negro</option>
-          <option value="#b8bdc2">Gris plata</option>
-          <option value="#44484d">Gris grafito</option>
-          <option value="#b32025">Rojo</option>
-          <option value="#214f80">Azul oscuro</option>
-          <option value="#4f81a8">Azul claro</option>
-          <option value="#355f45">Verde oscuro</option>
-          <option value="#e1ba2c">Amarillo</option>
-          <option value="#d57930">Naranja</option>
-          <option value="#705642">Marrón</option>
-          <option value="#c6b595">Beige champán</option>
-        </select>
-      </label>
-      <label>Distribuir vehículos:
-        <select id="vehiclePlacement">
-          <option value="custom">A elección del usuario</option>
-          <option value="start">Desde el principio</option>
-          <option value="end">Desde el final hacia el inicio</option>
-        </select>
-      </label>
-      <div class="transform-row">
-        <label id="vehicleStationRow">Progresiva inicial (m)
-          <input id="vehicleStation" type="number" step="0.01" value="0">
-        </label>
-        <label>Cantidad
-          <input id="vehicleCount" type="number" min="1" max="30" step="1" value="3">
-        </label>
-      </div>
-      <label>Separación longitudinal (centro a centro, m)
-        <input id="vehicleSpacing" type="number" min="1" max="500" step="0.5" value="15">
-      </label>
-      <button id="btnAddTraffic" type="button">Agregar vehículos</button>
-      <div id="trafficConfigList">Carga un alineamiento para configurar el tráfico.</div>
-    </details>
-    <details id="vegetationDetails">
-      <summary>Árboles junto a la vía</summary>
-      <div class="vegetation-controls">
-        <button id="btnAddTrees" type="button">Agregar árboles</button>
-        <button id="btnClearTrees" type="button">Quitar árboles</button>
-      </div>
-    </details>
-    <details id="guardrailDetails">
-      <summary>Guardavías metálicas por progresiva</summary>
-      <div class="transform-row">
-        <label>Desde (m)
-          <input id="guardrailStart" type="number" step="0.01" value="0">
-        </label>
-        <label>Hasta (m)
-          <input id="guardrailEnd" type="number" step="0.01" value="0">
-        </label>
-      </div>
-      <label>Lado de la vía:
-        <select id="guardrailSide">
-          <option value="left">Izquierdo</option>
-          <option value="right">Derecho</option>
-          <option value="both">Ambos lados</option>
-        </select>
-      </label>
-      <label>Altura superior desde la calzada (m)
-        <input id="guardrailHeight" type="number" min="0.5" max="1.5" step="0.05" value="0.95">
-      </label>
-      <label>Desplazamiento horizontal desde el eje (m)
-        <input id="guardrailOffsetHorizontal" type="number" min="0" max="50" step="0.1" value="6.65">
-      </label>
-      <label>Desplazamiento vertical desde el eje (m)
-        <input id="guardrailOffsetVertical" type="number" min="-10" max="10" step="0.05" value="0">
-      </label>
-      <button id="btnAddGuardrail" type="button">Agregar guardavías</button>
-      <div id="guardrailConfigList">Carga un alineamiento para ubicar guardavías.</div>
-    </details>
-    <details id="roadsideAssetDetails">
-      <summary>Postes de luz y señalización</summary>
-      <label>Zona / tipo de proyecto:
-        <select id="roadsideProjectType" aria-label="Filtrar señales por tipo de proyecto">
-          <option value="all">Todos los tipos de proyecto</option>
-          <option value="urban">Señalización urbana</option>
-          <option value="rural">Señalización rural</option>
-          <option value="highway">Carretera / pista</option>
-          <option value="cycleway">Ciclovía</option>
-        </select>
-      </label>
-      <small class="roadside-note">La clasificación es orientativa; comprueba la aplicabilidad de cada señal según el manual y el proyecto aprobado.</small>
-      <label>Señalizaciones visibles:
-        <select id="roadsideDirectionFilter" aria-label="Filtrar señalizaciones por sentido">
-          <option value="both">Ida y vuelta</option>
-          <option value="ida">Solo ida</option>
-          <option value="vuelta">Solo vuelta</option>
-        </select>
-      </label>
-      <small class="roadside-note">Este filtro solo afecta las señales; los postes de luz permanecen visibles.</small>
-      <label>Categoría de señal:
-        <select id="roadsideAssetFamily" aria-label="Filtrar señales por categoría">
-          <option value="all">Todas las categorías</option>
-          <option value="regulatory">Reglamentarias y de obligación</option>
-          <option value="warning">Preventivas</option>
-          <option value="information">Informativas y de servicios</option>
-          <option value="work">Zona de trabajo</option>
-          <option value="light">Alumbrado</option>
-        </select>
-      </label>
-      <label>Elemento:
-        <select id="roadsideAssetType"></select>
-      </label>
-      <small id="roadsideAssetZoneNote" class="roadside-note"></small>
-      <div class="transform-row">
-        <label>Progresiva (m)
-          <input id="roadsideAssetStation" type="number" step="0.01" value="0">
-        </label>
-        <label>Lado:
-          <select id="roadsideAssetSide">
-            <option value="left">Izquierdo</option>
-            <option value="right">Derecho</option>
-            <option value="both">Ambos</option>
-          </select>
-        </label>
-      </div>
-      <label id="roadsideAssetDirectionRow">Sentido de la señal:
-        <select id="roadsideAssetDirection">
-          <option value="ida">Ida (progresivas crecientes)</option>
-          <option value="vuelta">Vuelta (progresivas decrecientes)</option>
-        </select>
-      </label>
-      <label><span id="roadsideAssetHeightCaption">Altura total del poste (m)</span>
-        <input id="roadsideAssetHeight" type="number" min="1" max="20" step="0.1" value="8">
-      </label>
-      <div id="roadsideLightBatchControls" hidden>
-        <div class="transform-row">
-          <label>Cantidad de postes
-            <input id="roadsideAssetCount" type="number" min="1" max="100" step="1" value="1">
-          </label>
-          <label>Separación (m)
-            <input id="roadsideAssetSpacing" type="number" min="5" max="1000" step="1" value="40">
-          </label>
+    <!-- Panel de control -->
+    <div id="panel" hidden>
+        <div class="panel-titlebar" tabindex="0" aria-label="Barra para mover el panel de propiedades"
+            title="Arrastra para mover; usa las flechas para desplazar. Arrastra cualquier borde para cambiar el tamaño.">
+            <h3>Propiedades del objeto</h3>
+            <div class="panel-window-controls" role="group" aria-label="Controles del panel">
+                <button id="panelMinimize" type="button" aria-label="Minimizar panel" aria-expanded="true"
+                    title="Minimizar">
+                    −
+                </button>
+                <button id="panelMaximize" type="button" aria-label="Maximizar panel" aria-pressed="false"
+                    title="Maximizar">
+                    □
+                </button>
+                <button id="panelClose" type="button" aria-label="Cerrar panel" title="Cerrar">
+                    ×
+                </button>
+            </div>
         </div>
-        <small class="roadside-note">Separación medida a lo largo del alineamiento.</small>
-      </div>
-      <label id="roadsideAssetValueRow" hidden><span id="roadsideAssetValueCaption"></span>
-        <input id="roadsideAssetValue" type="text" maxlength="18">
-      </label>
-      <div id="roadsideAssetRouteRow" hidden>
-        <label>Red vial:
-          <select id="roadsideAssetRouteClass">
-            <option value="national">Nacional</option>
-            <option value="departmental">Departamental</option>
-            <option value="provincial">Provincial / vecinal</option>
-          </select>
-        </label>
-        <label>Código de ruta (opcional)
-          <input id="roadsideAssetRouteCode" type="text" maxlength="12" placeholder="PE 28C, AM 100, LM 519">
-        </label>
-      </div>
-      <div id="roadsideSignSizeControls" class="transform-row" hidden>
-        <label>Tamaño de letras (%)
-          <input id="roadsideAssetTextScale" type="number" min="50" max="300" step="5" value="100">
-        </label>
-        <label>Tamaño de símbolos (%)
-          <input id="roadsideAssetSymbolScale" type="number" min="50" max="300" step="5" value="100">
-        </label>
-      </div>
-      <small id="roadsideSignSizeNote" class="roadside-note" hidden>Al ampliar letras o símbolos, la placa crece para mantenerlos dentro del marco; verifica sus dimensiones con la norma MTC.</small>
-      <label>Desplazamiento horizontal desde el eje (m)
-        <input id="roadsideAssetOffsetHorizontal" type="number" min="0" max="50" step="0.1" value="6.65">
-      </label>
-      <label>Desplazamiento vertical desde el eje (m)
-        <input id="roadsideAssetOffsetVertical" type="number" min="-10" max="10" step="0.05" value="0">
-      </label>
-      <button id="btnAddRoadsideAsset" type="button">Agregar elemento</button>
-      <button id="btnUpdateRoadsideAsset" type="button" hidden>Actualizar elemento seleccionado</button>
-      <div id="roadsideAssetConfigList">Carga un alineamiento para ubicar postes y señales.</div>
-      <small class="roadside-note">Formas, colores y códigos de referencia del manual MTC compartido. Los pictogramas de infraestructura añadidos son referenciales y no tienen código normativo asignado. Confirma dimensiones, leyendas y ubicación con la normativa vigente y el proyecto aprobado.</small>
-    </details>
-    <label id="toolShowAlignmentControl"><input type="checkbox" id="chkShowAlign"> Mostrar alineamiento</label>
-    <label id="toolShowCorridorControl"><input type="checkbox" id="chkCorridor" checked> Mostrar corredor</label><br>
-    <label id="toolFarAreasControl"><input type="checkbox" id="chkFarAreas"> Mostrar áreas lejanas de la superficie</label><br>
-    <details id="satelliteImageryDetails">
-      <summary>Mapa satelital del terreno</summary>
-      <label><input type="checkbox" id="chkSatelliteImagery"> Aplicar imagen satelital al TIN</label>
-      <label>Sistema de coordenadas del archivo
-        <select id="satelliteCoordinateSystem">
-          <option value="utm" selected>WGS 84 / UTM</option>
-          <option value="geographic">WGS 84 geográfico (longitud/latitud)</option>
-        </select>
-      </label>
-      <div id="satelliteUtmOptions" class="transform-row">
-        <label>Zona UTM (1–60)
-          <input id="satelliteUtmZone" type="number" min="1" max="60" step="1" placeholder="Indica la zona">
-        </label>
-        <label>Hemisferio
-          <select id="satelliteUtmHemisphere">
-            <option value="" selected>Elegir</option>
-            <option value="N">Norte</option>
-            <option value="S">Sur</option>
-          </select>
-        </label>
-      </div>
-      <label>Detalle máximo del mapa
-        <select id="satelliteZoom">
-          <option value="14">Bajo</option>
-          <option value="15">Medio</option>
-          <option value="16">Alto</option>
-          <option value="17" selected>Muy alto</option>
-          <option value="18">Máximo</option>
-        </select>
-      </label>
-      <button id="btnFocusTerrain" type="button">Enfocar superficie TIN</button>
-      <small>Elige el mismo sistema, zona y hemisferio usados por el archivo. No se detectan automáticamente. Requiere Internet; al activarlo, se consultan teselas de Esri.</small>
-    </details>
-    <label id="toolWorkTypeControl">Tipo de trabajo:
-      <select id="workType">
-        <option value="highway">Autopista/Highway (estándar)</option>
-        <option value="rural">Carretera Rural</option>
-        <option value="urban">Carretera Urbana</option>
-        <option value="construction">Zona de Trabajo</option>
-        <option value="maintenance">Mantenimiento</option>
-        <option value="residential">Residencial</option>
-        <option value="industrial">Industrial</option>
-        <option value="bridge">Puente</option>
-        <option value="tunnel">Túnel</option>
-        <option value="custom">Personalizado</option>
-      </select>
-    </label><br>
-    <label id="toolRoadMarkingsControl"><input type="checkbox" id="chkRoadMarkings" checked> Marcas de vía</label>
-    <details id="roadMarkingDetails">
-      <summary>Configuración de marcas de vía</summary>
-      <label>Tipo de vía (borde):
-        <select id="markingRoadClass">
-          <option value="conventional">Carretera convencional (0.10 m)</option>
-          <option value="highway">Autopista / alta velocidad (0.15 m)</option>
-        </select>
-      </label>
-      <label>Línea central:
-        <select id="markingCenterType">
-          <option value="double-continuous">Continua doble amarilla (prohibido adelantar)</option>
-          <option value="single-continuous">Continua simple amarilla (prohibido adelantar)</option>
-          <option value="dashed-yellow">Discontinua amarilla (doble sentido)</option>
-          <option value="dashed-white">Discontinua blanca (un solo sentido)</option>
-          <option value="mixed-left">Mixta: continua izq. + discontinua der.</option>
-          <option value="mixed-right">Mixta: discontinua izq. + continua der.</option>
-        </select>
-      </label>
-      <label>Entorno (trazo / espacio):
-        <select id="markingZone">
-          <option value="rural">Rural / carretera (4.50 m / 7.50 m)</option>
-          <option value="urban">Urbana (3.00 m / 5.00 m)</option>
-        </select>
-      </label>
-      <label>Altura Y sobre la rasante (m):
-        <input id="markingHeightAboveProfile" type="number" min="-1" max="5" step="0.005" value="0.025">
-      </label>
-      <small>Selecciona una marca en el modelo 3D para editar su distancia lateral al eje.</small>
-      <button id="toolAddRoadMarkings" type="button" class="tool-primary-action">Añadir marcas de vía</button>
-      <small id="roadMarkingStatus" class="tool-action-status" aria-live="polite"></small>
-    </details>
-    <label id="toolComponentsControl"><input type="checkbox" id="chkComponents" checked> Ver componentes del corredor</label>
-    <details id="corridorComponentDetails" open>
-      <summary id="corridorComponentSummary">Componentes y materiales del corredor</summary>
-      <label><input type="checkbox" id="chkInterpolateSlopeGaps"> Interpolar huecos de taludes</label>
-      <p class="corridor-material-help">Solo conecta perfiles reales compatibles hasta 40 m cuando esta opción está activada; apagada, no extiende el talud por secciones sin perfil.</p>
-      <div class="corridor-tree-toolbar">
-        <input id="corridorComponentSearch" type="search" placeholder="Buscar elemento..." aria-label="Buscar elemento del corredor">
-      </div>
-      <div id="corridorComponentList" aria-label="Elementos del corredor">Carga un LandXML con secciones de componentes para detectar sus códigos.</div>
-      <details id="corridorMaterialLibraryDetails" open>
-        <summary>Biblioteca de materiales disponibles</summary>
-        <p class="corridor-material-help">Se muestran los materiales detectados en los componentes del corredor. Puedes cambiar la asignación de cada componente desde su selector.</p>
-        <div id="corridorMaterialLibrary" class="corridor-material-library" aria-label="Materiales disponibles"></div>
-      </details>
-    </details>
-    <label id="toolOrbitControl"><input type="checkbox" id="chkOrbit"> Modo Orbit (Model Viewer)</label><br>
-    <label id="toolWireframeControl"><input type="checkbox" id="chkWireframe"> Terreno en alambre</label><br>
-    <label id="toolCorridorWidthControl" class="range-control">Ancho corredor <span><b id="corrVal">12</b> m</span>
-      <input type="range" id="corrWidth" min="3" max="30" value="12">
-    </label>
-    <label id="toolVerticalExaggerationControl" class="range-control">Exageración vertical <span><b id="vertVal">1</b>x</span>
-      <input type="range" id="vertExag" min="1" max="20" value="1">
-    </label>
-    <hr>
-    <h3 id="toolNavigationHeading">Modo de navegación</h3>
-    <button id="btnOrbit" title="Orbit: arrastra con el botón izquierdo para girar, mantén el botón central para desplazar y usa la rueda para acercar o alejar.">Orbit</button>
-    <button id="btnWalk">Walk</button>
-    <button id="btnDrive">Drive</button>
-    <hr>
-    <h3 id="toolCameraPathHeading">Ruta de cámara</h3>
-    <button id="btnAddKey">Añadir vista</button>
-    <button id="btnPlayKeys">▶ Reproducir vistas</button>
-    <button id="btnClearKeys">Borrar ruta</button>
-    <label>Segundos entre vistas: <input id="cameraKeyDuration" type="number" min="1" max="60" step="1" value="3"></label>
-    <div id="cameraKeyInfo">0 vistas guardadas.</div>
-    <hr>
-    <h3 id="selectionHeading">Objeto seleccionado</h3>
-    <div id="selectionHint">Pasa el cursor para previsualizar. Haz clic para seleccionar; si hay elementos superpuestos, elige uno de la lista. Al seleccionar un objeto se muestra su paleta de propiedades correspondiente. Presiona Suprimir para eliminarlo. Mayús+clic recorre todos los impactos.</div>
-    <div id="selectionInfo">Ninguno.</div>
-    <div id="selectedVehicleProperties" hidden>
-      <hr>
-      <strong>Propiedades del vehículo</strong>
-      <div class="vehicle-property-row"><span>Modelo</span><span id="selectedVehicleModel"></span></div>
-      <div class="vehicle-property-row"><span>Dimensiones (ancho × largo × alto)</span><span id="selectedVehicleDimensions"></span></div>
-      <div class="vehicle-property-row"><span>Progresiva actual</span><span id="selectedVehicleStation"></span></div>
-      <div class="vehicle-property-row"><span>Velocidad</span><span id="selectedVehicleSpeed"></span></div>
-      <div class="vehicle-property-row"><span>Desplazamiento lateral</span><span id="selectedVehicleLane"></span></div>
-      <div class="vehicle-property-row"><span>Color</span><span id="selectedVehicleColor"></span></div>
-      <label class="vehicle-color-editor" for="selectedVehicleColorSelect">Cambiar color
-        <select id="selectedVehicleColorSelect">
-          <option value="#9a0018">Rojo vino</option>
-          <option value="#55595d">Gris plata</option>
-          <option value="#b8bdc2">Plata metálico</option>
-          <option value="#2d6691">Azul acero</option>
-          <option value="#c9222a">Rojo</option>
-          <option value="#d87928">Naranja</option>
-          <option value="#77836a">Verde oliva</option>
-          <option value="#173b6d">Azul marino</option>
-          <option value="#242a2e">Negro grafito</option>
-          <option value="#40464b">Gris oscuro</option>
-          <option value="#e7bd38">Amarillo</option>
-          <option value="#ffc20a">Amarillo intenso</option>
-          <option value="#3f9257">Verde</option>
-        </select>
-      </label>
-      <button id="btnApplySelectedVehicleColor" type="button">Aplicar color</button>
-    </div>
-    <div id="selectedObjectProperties" hidden>
-      <div id="selectedRoadMarkingProperties" hidden>
-        <hr>
-        <strong>Marca de vía seleccionada</strong>
-        <label>Tipo de vía (borde)
-          <select id="selectedMarkingRoadClass"></select>
-        </label>
-        <label>Línea central
-          <select id="selectedMarkingCenterType"></select>
-        </label>
-        <label>Entorno (trazo / espacio)
-          <select id="selectedMarkingZone"></select>
-        </label>
-        <label>Altura Y sobre la rasante (m)
-          <input id="selectedMarkingHeightAboveProfile" type="number" min="-1" max="5" step="0.005">
-        </label>
-        <label>Desplazamiento lateral desde el eje (m)
-          <input id="selectedRoadMarkingOffset" type="number" min="-10" max="10" step="0.05">
-        </label>
-        <small>Positivo desplaza hacia la derecha del alineamiento; negativo, hacia la izquierda.</small>
-        <small>Tipo de vía, línea central, entorno y altura se aplican a todas las marcas; el desplazamiento solo a la seleccionada.</small>
-        <button id="btnApplyRoadMarkingOffset" type="button">Guardar propiedades</button>
-      </div>
-      <div id="selectedRoadsideAssetProperties" hidden>
-        <hr>
-        <strong>Propiedades del poste/señal</strong>
-        <label>Elemento
-          <select id="selectedRoadsideAssetType"></select>
-        </label>
-        <div class="transform-row">
-          <label>Progresiva (m)
-            <input id="selectedRoadsideAssetStation" type="number" step="0.01">
-          </label>
-          <label>Lado
-            <select id="selectedRoadsideAssetSide">
-              <option value="left">Izquierdo</option>
-              <option value="right">Derecho</option>
-              <option value="both">Ambos</option>
-            </select>
-          </label>
+        <div id="panelContent">
+            <details id="trafficDetails" open>
+                <summary>Tráfico por progresiva</summary>
+                <label>Tipo de vehículo:
+                    <select id="vehicleType">
+                        <option value="car">Auto (modelo realista)</option>
+                        <option value="gt500">Auto deportivo GT500</option>
+                        <option value="audiA7">Audi A7 55 TFSI</option>
+                        <option value="audiR8">Audi R8 LMS</option>
+                        <option value="toyotaHilux">Toyota Hilux</option>
+                        <option value="pickup">
+                            Camioneta pickup realista (Frontier 2016)
+                        </option>
+                        <option value="fordRanger2024">Ford Ranger 2024</option>
+                        <option value="gmcSierra2500">GMC Sierra 2500</option>
+                        <option value="frontier2004">Nissan Frontier 2004</option>
+                        <option value="baicBJ40">BAIC BJ40</option>
+                        <option value="rangeRover2018">Range Rover Sport 2018</option>
+                        <option value="ambulanceChevrolet">Ambulancia Chevrolet</option>
+                        <option value="irizarI6">Autobús Irizar i6</option>
+                        <option value="scaniaTouringBus">Autobús Scania Touring</option>
+                        <option value="mototaxi">MotoTaxi · 3 ruedas</option>
+                        <option value="minibus">Minibús</option>
+                        <option value="bus">Bus</option>
+                        <option value="truck">Camión</option>
+                        <option value="krazDumpTruck">Camión volquete KRAZ</option>
+                        <optgroup label="Automóviles y camionetas">
+                            <option value="lincolnMkx">Lincoln MKX 2016</option>
+                            <option value="skodaElroq">Skoda Elroq 2025</option>
+                            <option value="gmcTyphoon">GMC Typhoon 1992</option>
+                            <option value="gmcK2500">GMC K-2500</option>
+                            <option value="fordF150Raptor">Ford F-150 Raptor R 2024</option>
+                            <option value="bmwM3Touring">BMW M3 CS Touring 2025</option>
+                            <option value="ram2500PowerWagon">
+                                RAM 2500 Power Wagon 2024
+                            </option>
+                            <option value="ram2500PowerWagonDetailed">
+                                RAM 2500 Power Wagon 2024 (modelo validado)
+                            </option>
+                        </optgroup>
+                        <optgroup label="Camiones y transporte">
+                            <option value="krazMixer">Camión mezclador KRAZ 250</option>
+                            <option value="krazWaterTanker">
+                                Camión cisterna de agua KRAZ 250
+                            </option>
+                            <option value="peterbiltTanker">
+                                Tractocamión cisterna Peterbilt 579
+                            </option>
+                            <option value="scaniaP310">Camión Scania P310</option>
+                            <option value="tatra815">Camión volquete Tatra 815</option>
+                            <option value="volkswagenCrafter">Volkswagen Crafter</option>
+                            <option value="fordTruck1917">Camión Ford 1917</option>
+                        </optgroup>
+                        <optgroup label="Maquinaria">
+                            <option value="caterpillar140H">
+                                Motoniveladora Caterpillar 140H
+                            </option>
+                            <option value="volvoL220h">Cargador frontal Volvo L220H</option>
+                            <option value="wheelLoader">Cargador frontal con ruedas</option>
+                            <option value="trackedExcavator">
+                                Excavadora sobre orugas
+                            </option>
+                            <option value="volvoFH12">Tractocamión Volvo FH12</option>
+                            <option value="jcb3cx">Retroexcavadora JCB 3CX</option>
+                            <option value="compactTrackedExcavator">
+                                Excavadora compacta sobre orugas
+                            </option>
+                        </optgroup>
+                        <optgroup label="Vehículos adicionales">
+                            <option value="mototaxiHigh">
+                                MotoTaxi de carrocería cerrada
+                            </option>
+                            <option value="thaiTukTuk">Tuk-tuk de estilo tailandés</option>
+                            <option value="jeepWrangler">Jeep Wrangler</option>
+                        </optgroup>
+                    </select>
+                </label>
+                <small class="vehicle-model-credit">
+                    Adaptación procedural inspirada en “Auto Rickshaw” de rSquare
+                    (Sketchfab), CC BY 4.0.
+                    <a href="https://sketchfab.com/3d-models/auto-rickshaw-44776bcb34e04c1a8b9c18a70376304e"
+                        target="_blank" rel="noopener noreferrer">Fuente</a>
+                    ·
+                    <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank"
+                        rel="noopener noreferrer">Licencia</a>.
+                </small>
+                <label>Color de carrocería:
+                    <select id="vehicleColor">
+                        <option value="default">Predeterminado por tipo</option>
+                        <option value="#f5f5f0">Blanco</option>
+                        <option value="#202124">Negro</option>
+                        <option value="#b8bdc2">Gris plata</option>
+                        <option value="#44484d">Gris grafito</option>
+                        <option value="#b32025">Rojo</option>
+                        <option value="#214f80">Azul oscuro</option>
+                        <option value="#4f81a8">Azul claro</option>
+                        <option value="#355f45">Verde oscuro</option>
+                        <option value="#e1ba2c">Amarillo</option>
+                        <option value="#d57930">Naranja</option>
+                        <option value="#705642">Marrón</option>
+                        <option value="#c6b595">Beige champán</option>
+                    </select>
+                </label>
+                <label>Distribuir vehículos:
+                    <select id="vehiclePlacement">
+                        <option value="custom">A elección del usuario</option>
+                        <option value="start">Desde el principio</option>
+                        <option value="end">Desde el final hacia el inicio</option>
+                    </select>
+                </label>
+                <div class="transform-row">
+                    <label id="vehicleStationRow">Progresiva inicial (m)
+                        <input id="vehicleStation" type="number" step="0.01" value="0" />
+                    </label>
+                    <label>Cantidad
+                        <input id="vehicleCount" type="number" min="1" max="30" step="1" value="3" />
+                    </label>
+                </div>
+                <label>Separación longitudinal (centro a centro, m)
+                    <input id="vehicleSpacing" type="number" min="1" max="500" step="0.5" value="15" />
+                </label>
+                <button id="btnAddTraffic" type="button">Agregar vehículos</button>
+                <div id="trafficConfigList">
+                    Carga un alineamiento para configurar el tráfico.
+                </div>
+            </details>
+            <details id="vegetationDetails">
+                <summary>Árboles junto a la vía</summary>
+                <div class="vegetation-controls">
+                    <button id="btnAddTrees" type="button">Agregar árboles</button>
+                    <button id="btnClearTrees" type="button">Quitar árboles</button>
+                </div>
+            </details>
+            <details id="guardrailDetails">
+                <summary>Guardavías metálicas por progresiva</summary>
+                <div class="transform-row">
+                    <label>Desde (m)
+                        <input id="guardrailStart" type="number" step="0.01" value="0" />
+                    </label>
+                    <label>Hasta (m)
+                        <input id="guardrailEnd" type="number" step="0.01" value="0" />
+                    </label>
+                </div>
+                <label>Lado de la vía:
+                    <select id="guardrailSide">
+                        <option value="left">Izquierdo</option>
+                        <option value="right">Derecho</option>
+                        <option value="both">Ambos lados</option>
+                    </select>
+                </label>
+                <label>Altura superior desde la calzada (m)
+                    <input id="guardrailHeight" type="number" min="0.5" max="1.5" step="0.05" value="0.95" />
+                </label>
+                <label>Desplazamiento horizontal desde el eje (m)
+                    <input id="guardrailOffsetHorizontal" type="number" min="0" max="50" step="0.1" value="6.65" />
+                </label>
+                <label>Desplazamiento vertical desde el eje (m)
+                    <input id="guardrailOffsetVertical" type="number" min="-10" max="10" step="0.05" value="0" />
+                </label>
+                <button id="btnAddGuardrail" type="button">Agregar guardavías</button>
+                <div id="guardrailConfigList">
+                    Carga un alineamiento para ubicar guardavías.
+                </div>
+            </details>
+            <details id="roadsideAssetDetails">
+                <summary>Postes de luz y señalización</summary>
+                <label>Zona / tipo de proyecto:
+                    <select id="roadsideProjectType" aria-label="Filtrar señales por tipo de proyecto">
+                        <option value="all">Todos los tipos de proyecto</option>
+                        <option value="urban">Señalización urbana</option>
+                        <option value="rural">Señalización rural</option>
+                        <option value="highway">Carretera / pista</option>
+                        <option value="cycleway">Ciclovía</option>
+                    </select>
+                </label>
+                <small class="roadside-note">La clasificación es orientativa; comprueba la aplicabilidad de cada
+                    señal según el manual y el proyecto aprobado.</small>
+                <label>Señalizaciones visibles:
+                    <select id="roadsideDirectionFilter" aria-label="Filtrar señalizaciones por sentido">
+                        <option value="both">Ida y vuelta</option>
+                        <option value="ida">Solo ida</option>
+                        <option value="vuelta">Solo vuelta</option>
+                    </select>
+                </label>
+                <small class="roadside-note">Este filtro solo afecta las señales; los postes de luz permanecen
+                    visibles.</small>
+                <label>Categoría de señal:
+                    <select id="roadsideAssetFamily" aria-label="Filtrar señales por categoría">
+                        <option value="all">Todas las categorías</option>
+                        <option value="regulatory">Reglamentarias y de obligación</option>
+                        <option value="warning">Preventivas</option>
+                        <option value="information">Informativas y de servicios</option>
+                        <option value="work">Zona de trabajo</option>
+                        <option value="light">Alumbrado</option>
+                    </select>
+                </label>
+                <label>Elemento:
+                    <select id="roadsideAssetType"></select>
+                </label>
+                <small id="roadsideAssetZoneNote" class="roadside-note"></small>
+                <div class="transform-row">
+                    <label>Progresiva (m)
+                        <input id="roadsideAssetStation" type="number" step="0.01" value="0" />
+                    </label>
+                    <label>Lado:
+                        <select id="roadsideAssetSide">
+                            <option value="left">Izquierdo</option>
+                            <option value="right">Derecho</option>
+                            <option value="both">Ambos</option>
+                        </select>
+                    </label>
+                </div>
+                <label id="roadsideAssetDirectionRow">Sentido de la señal:
+                    <select id="roadsideAssetDirection">
+                        <option value="ida">Ida (progresivas crecientes)</option>
+                        <option value="vuelta">Vuelta (progresivas decrecientes)</option>
+                    </select>
+                </label>
+                <label><span id="roadsideAssetHeightCaption">Altura total del poste (m)</span>
+                    <input id="roadsideAssetHeight" type="number" min="1" max="20" step="0.1" value="8" />
+                </label>
+                <div id="roadsideLightBatchControls" hidden>
+                    <div class="transform-row">
+                        <label>Cantidad de postes
+                            <input id="roadsideAssetCount" type="number" min="1" max="100" step="1" value="1" />
+                        </label>
+                        <label>Separación (m)
+                            <input id="roadsideAssetSpacing" type="number" min="5" max="1000" step="1" value="40" />
+                        </label>
+                    </div>
+                    <small class="roadside-note">Separación medida a lo largo del alineamiento.</small>
+                </div>
+                <label id="roadsideAssetValueRow" hidden><span id="roadsideAssetValueCaption"></span>
+                    <input id="roadsideAssetValue" type="text" maxlength="18" />
+                </label>
+                <div id="roadsideAssetRouteRow" hidden>
+                    <label>Red vial:
+                        <select id="roadsideAssetRouteClass">
+                            <option value="national">Nacional</option>
+                            <option value="departmental">Departamental</option>
+                            <option value="provincial">Provincial / vecinal</option>
+                        </select>
+                    </label>
+                    <label>Código de ruta (opcional)
+                        <input id="roadsideAssetRouteCode" type="text" maxlength="12"
+                            placeholder="PE 28C, AM 100, LM 519" />
+                    </label>
+                </div>
+                <div id="roadsideSignSizeControls" class="transform-row" hidden>
+                    <label>Tamaño de letras (%)
+                        <input id="roadsideAssetTextScale" type="number" min="50" max="300" step="5" value="100" />
+                    </label>
+                    <label>Tamaño de símbolos (%)
+                        <input id="roadsideAssetSymbolScale" type="number" min="50" max="300" step="5" value="100" />
+                    </label>
+                </div>
+                <small id="roadsideSignSizeNote" class="roadside-note" hidden>Al ampliar letras o símbolos, la placa
+                    crece para
+                    mantenerlos
+                    dentro del marco; verifica sus dimensiones con la norma MTC.</small>
+                <label>Desplazamiento horizontal desde el eje (m)
+                    <input id="roadsideAssetOffsetHorizontal" type="number" min="0" max="50" step="0.1" value="6.65" />
+                </label>
+                <label>Desplazamiento vertical desde el eje (m)
+                    <input id="roadsideAssetOffsetVertical" type="number" min="-10" max="10" step="0.05" value="0" />
+                </label>
+                <button id="btnAddRoadsideAsset" type="button">
+                    Agregar elemento
+                </button>
+                <button id="btnUpdateRoadsideAsset" type="button" hidden>
+                    Actualizar elemento seleccionado
+                </button>
+                <div id="roadsideAssetConfigList">
+                    Carga un alineamiento para ubicar postes y señales.
+                </div>
+                <small class="roadside-note">Formas, colores y códigos de referencia del manual MTC compartido.
+                    Los pictogramas de infraestructura añadidos son referenciales y no
+                    tienen código normativo asignado. Confirma dimensiones, leyendas y
+                    ubicación con la normativa vigente y el proyecto aprobado.</small>
+            </details>
+            <label id="toolShowAlignmentControl"><input type="checkbox" id="chkShowAlign" /> Mostrar
+                alineamiento</label>
+            <label id="toolShowCorridorControl"><input type="checkbox" id="chkCorridor" checked /> Mostrar
+                corredor</label><br />
+            <label id="toolFarAreasControl"><input type="checkbox" id="chkFarAreas" /> Mostrar áreas lejanas de
+                la superficie</label><br />
+            <details id="satelliteImageryDetails">
+                <summary>Mapa satelital del terreno</summary>
+                <label><input type="checkbox" id="chkSatelliteImagery" /> Aplicar imagen
+                    satelital al TIN</label>
+                <label>Sistema de coordenadas del archivo
+                    <select id="satelliteCoordinateSystem">
+                        <option value="utm" selected>WGS 84 / UTM</option>
+                        <option value="geographic">
+                            WGS 84 geográfico (longitud/latitud)
+                        </option>
+                    </select>
+                </label>
+                <div id="satelliteUtmOptions" class="transform-row">
+                    <label>Zona UTM (1–60)
+                        <input id="satelliteUtmZone" type="number" min="1" max="60" step="1"
+                            placeholder="Indica la zona" />
+                    </label>
+                    <label>Hemisferio
+                        <select id="satelliteUtmHemisphere">
+                            <option value="" selected>Elegir</option>
+                            <option value="N">Norte</option>
+                            <option value="S">Sur</option>
+                        </select>
+                    </label>
+                </div>
+                <label>Detalle máximo del mapa
+                    <select id="satelliteZoom">
+                        <option value="14">Bajo</option>
+                        <option value="15">Medio</option>
+                        <option value="16">Alto</option>
+                        <option value="17" selected>Muy alto</option>
+                        <option value="18">Máximo</option>
+                    </select>
+                </label>
+                <button id="btnFocusTerrain" type="button">
+                    Enfocar superficie TIN
+                </button>
+                <small>Elige el mismo sistema, zona y hemisferio usados por el archivo. No
+                    se detectan automáticamente. Requiere Internet; al activarlo, se
+                    consultan teselas de Esri.</small>
+            </details>
+            <label id="toolWorkTypeControl">Tipo de trabajo:
+                <select id="workType">
+                    <option value="highway">Autopista/Highway (estándar)</option>
+                    <option value="rural">Carretera Rural</option>
+                    <option value="urban">Carretera Urbana</option>
+                    <option value="construction">Zona de Trabajo</option>
+                    <option value="maintenance">Mantenimiento</option>
+                    <option value="residential">Residencial</option>
+                    <option value="industrial">Industrial</option>
+                    <option value="bridge">Puente</option>
+                    <option value="tunnel">Túnel</option>
+                    <option value="custom">Personalizado</option>
+                </select> </label><br />
+            <label id="toolRoadMarkingsControl"><input type="checkbox" id="chkRoadMarkings" checked /> Marcas de
+                vía</label>
+            <details id="roadMarkingDetails">
+                <summary>Configuración de marcas de vía</summary>
+                <label>Tipo de vía (borde):
+                    <select id="markingRoadClass">
+                        <option value="conventional">
+                            Carretera convencional (0.10 m)
+                        </option>
+                        <option value="highway">
+                            Autopista / alta velocidad (0.15 m)
+                        </option>
+                    </select>
+                </label>
+                <label>Línea central:
+                    <select id="markingCenterType">
+                        <option value="double-continuous">
+                            Continua doble amarilla (prohibido adelantar)
+                        </option>
+                        <option value="single-continuous">
+                            Continua simple amarilla (prohibido adelantar)
+                        </option>
+                        <option value="dashed-yellow">
+                            Discontinua amarilla (doble sentido)
+                        </option>
+                        <option value="dashed-white">
+                            Discontinua blanca (un solo sentido)
+                        </option>
+                        <option value="mixed-left">
+                            Mixta: continua izq. + discontinua der.
+                        </option>
+                        <option value="mixed-right">
+                            Mixta: discontinua izq. + continua der.
+                        </option>
+                    </select>
+                </label>
+                <label>Entorno (trazo / espacio):
+                    <select id="markingZone">
+                        <option value="rural">Rural / carretera (4.50 m / 7.50 m)</option>
+                        <option value="urban">Urbana (3.00 m / 5.00 m)</option>
+                    </select>
+                </label>
+                <label>Altura Y sobre la rasante (m):
+                    <input id="markingHeightAboveProfile" type="number" min="-1" max="5" step="0.005" value="0.025" />
+                </label>
+                <small>Selecciona una marca en el modelo 3D para editar su distancia
+                    lateral al eje.</small>
+                <button id="toolAddRoadMarkings" type="button" class="tool-primary-action">
+                    Añadir marcas de vía
+                </button>
+                <small id="roadMarkingStatus" class="tool-action-status" aria-live="polite"></small>
+            </details>
+            <label id="toolComponentsControl"><input type="checkbox" id="chkComponents" checked /> Ver componentes
+                del corredor</label>
+            <details id="corridorComponentDetails" open>
+                <summary id="corridorComponentSummary">
+                    Componentes y materiales del corredor
+                </summary>
+                <label><input type="checkbox" id="chkInterpolateSlopeGaps" /> Interpolar
+                    huecos de taludes</label>
+                <p class="corridor-material-help">
+                    Solo conecta perfiles reales compatibles hasta 40 m cuando esta
+                    opción está activada; apagada, no extiende el talud por secciones
+                    sin perfil.
+                </p>
+                <div class="corridor-tree-toolbar">
+                    <input id="corridorComponentSearch" type="search" placeholder="Buscar elemento..."
+                        aria-label="Buscar elemento del corredor" />
+                </div>
+                <div id="corridorComponentList" aria-label="Elementos del corredor">
+                    Carga un LandXML con secciones de componentes para detectar sus
+                    códigos.
+                </div>
+                <details id="corridorMaterialLibraryDetails" open>
+                    <summary>Biblioteca de materiales disponibles</summary>
+                    <p class="corridor-material-help">
+                        Se muestran los materiales detectados en los componentes del
+                        corredor. Puedes cambiar la asignación de cada componente desde su
+                        selector.
+                    </p>
+                    <div id="corridorMaterialLibrary" class="corridor-material-library"
+                        aria-label="Materiales disponibles"></div>
+                </details>
+            </details>
+            <label id="toolOrbitControl"><input type="checkbox" id="chkOrbit" /> Modo Orbit (Model
+                Viewer)</label><br />
+            <label id="toolWireframeControl"><input type="checkbox" id="chkWireframe" /> Terreno en
+                alambre</label><br />
+            <label id="toolCorridorWidthControl" class="range-control">Ancho corredor <span><b id="corrVal">12</b>
+                    m</span>
+                <input type="range" id="corrWidth" min="3" max="30" value="12" />
+            </label>
+            <label id="toolVerticalExaggerationControl" class="range-control">Exageración vertical <span><b
+                        id="vertVal">1</b>x</span>
+                <input type="range" id="vertExag" min="1" max="20" value="1" />
+            </label>
+            <hr />
+            <h3 id="toolNavigationHeading">Modo de navegación</h3>
+            <button id="btnOrbit"
+                title="Orbit: arrastra con el botón izquierdo para girar, mantén el botón central para desplazar y usa la rueda para acercar o alejar.">
+                Orbit
+            </button>
+            <button id="btnWalk">Walk</button>
+            <button id="btnDrive">Drive</button>
+            <hr />
+            <h3 id="toolCameraPathHeading">Ruta de cámara</h3>
+            <button id="btnAddKey">Añadir vista</button>
+            <button id="btnPlayKeys">▶ Reproducir vistas</button>
+            <button id="btnClearKeys">Borrar ruta</button>
+            <label>Segundos entre vistas:
+                <input id="cameraKeyDuration" type="number" min="1" max="60" step="1" value="3" /></label>
+            <div id="cameraKeyInfo">0 vistas guardadas.</div>
+            <hr />
+            <h3 id="selectionHeading">Objeto seleccionado</h3>
+            <div id="selectionHint">
+                Pasa el cursor para previsualizar. Haz clic para seleccionar; si hay
+                elementos superpuestos, elige uno de la lista. Al seleccionar un
+                objeto se muestra su paleta de propiedades correspondiente. Presiona
+                Suprimir para eliminarlo. Mayús+clic recorre todos los impactos.
+            </div>
+            <div id="selectionInfo">Ninguno.</div>
+            <div id="selectedVehicleProperties" hidden>
+                <hr />
+                <strong>Propiedades del vehículo</strong>
+                <div class="vehicle-property-row">
+                    <span>Modelo</span><span id="selectedVehicleModel"></span>
+                </div>
+                <div class="vehicle-property-row">
+                    <span>Dimensiones (ancho × largo × alto)</span><span id="selectedVehicleDimensions"></span>
+                </div>
+                <div class="vehicle-property-row">
+                    <span>Progresiva actual</span><span id="selectedVehicleStation"></span>
+                </div>
+                <div class="vehicle-property-row">
+                    <span>Velocidad</span><span id="selectedVehicleSpeed"></span>
+                </div>
+                <div class="vehicle-property-row">
+                    <span>Desplazamiento lateral</span><span id="selectedVehicleLane"></span>
+                </div>
+                <div class="vehicle-property-row">
+                    <span>Color</span><span id="selectedVehicleColor"></span>
+                </div>
+                <label class="vehicle-color-editor" for="selectedVehicleColorSelect">Cambiar color
+                    <select id="selectedVehicleColorSelect">
+                        <option value="#9a0018">Rojo vino</option>
+                        <option value="#55595d">Gris plata</option>
+                        <option value="#b8bdc2">Plata metálico</option>
+                        <option value="#2d6691">Azul acero</option>
+                        <option value="#c9222a">Rojo</option>
+                        <option value="#d87928">Naranja</option>
+                        <option value="#77836a">Verde oliva</option>
+                        <option value="#173b6d">Azul marino</option>
+                        <option value="#242a2e">Negro grafito</option>
+                        <option value="#40464b">Gris oscuro</option>
+                        <option value="#e7bd38">Amarillo</option>
+                        <option value="#ffc20a">Amarillo intenso</option>
+                        <option value="#3f9257">Verde</option>
+                    </select>
+                </label>
+                <button id="btnApplySelectedVehicleColor" type="button">
+                    Aplicar color
+                </button>
+            </div>
+            <div id="selectedObjectProperties" hidden>
+                <div id="selectedRoadMarkingProperties" hidden>
+                    <hr />
+                    <strong>Marca de vía seleccionada</strong>
+                    <label>Tipo de vía (borde)
+                        <select id="selectedMarkingRoadClass"></select>
+                    </label>
+                    <label>Línea central
+                        <select id="selectedMarkingCenterType"></select>
+                    </label>
+                    <label>Entorno (trazo / espacio)
+                        <select id="selectedMarkingZone"></select>
+                    </label>
+                    <label>Altura Y sobre la rasante (m)
+                        <input id="selectedMarkingHeightAboveProfile" type="number" min="-1" max="5" step="0.005" />
+                    </label>
+                    <label>Desplazamiento lateral desde el eje (m)
+                        <input id="selectedRoadMarkingOffset" type="number" min="-10" max="10" step="0.05" />
+                    </label>
+                    <small>Positivo desplaza hacia la derecha del alineamiento; negativo,
+                        hacia la izquierda.</small>
+                    <small>Tipo de vía, línea central, entorno y altura se aplican a todas
+                        las marcas; el desplazamiento solo a la seleccionada.</small>
+                    <button id="btnApplyRoadMarkingOffset" type="button">
+                        Guardar propiedades
+                    </button>
+                </div>
+                <div id="selectedRoadsideAssetProperties" hidden>
+                    <hr />
+                    <strong>Propiedades del poste/señal</strong>
+                    <label>Elemento
+                        <select id="selectedRoadsideAssetType"></select>
+                    </label>
+                    <div class="transform-row">
+                        <label>Progresiva (m)
+                            <input id="selectedRoadsideAssetStation" type="number" step="0.01" />
+                        </label>
+                        <label>Lado
+                            <select id="selectedRoadsideAssetSide">
+                                <option value="left">Izquierdo</option>
+                                <option value="right">Derecho</option>
+                                <option value="both">Ambos</option>
+                            </select>
+                        </label>
+                    </div>
+                    <label id="selectedRoadsideAssetDirectionRow">Sentido de la señal
+                        <select id="selectedRoadsideAssetDirection">
+                            <option value="ida">Ida (progresivas crecientes)</option>
+                            <option value="vuelta">
+                                Vuelta (progresivas decrecientes)
+                            </option>
+                        </select>
+                    </label>
+                    <label>Altura (m)
+                        <input id="selectedRoadsideAssetHeight" type="number" step="0.1" />
+                    </label>
+                    <label>Desplazamiento horizontal desde el eje (m)
+                        <input id="selectedRoadsideAssetOffsetHorizontal" type="number" min="0" max="50" step="0.1" />
+                    </label>
+                    <label>Desplazamiento vertical desde el eje (m)
+                        <input id="selectedRoadsideAssetOffsetVertical" type="number" min="-10" max="10" step="0.05" />
+                    </label>
+                    <button id="btnApplySelectedRoadsideAsset" type="button">
+                        Guardar propiedades del elemento
+                    </button>
+                    <small>Al cambiar el elemento, completa también sus datos específicos en
+                        el panel Postes/señales si se requieren.</small>
+                </div>
+                <hr />
+                <strong>Transformación absoluta</strong>
+                <div class="transform-row">
+                    <label>Posición X (m)<input id="selectedPositionX" type="number" step="0.01" /></label>
+                    <label>Posición Y (m)<input id="selectedPositionY" type="number" step="0.01" /></label>
+                    <label>Posición Z (m)<input id="selectedPositionZ" type="number" step="0.01" /></label>
+                </div>
+                <div class="transform-row">
+                    <label>Rotación X (°)<input id="selectedRotationX" type="number" step="1" /></label>
+                    <label>Rotación Y (°)<input id="selectedRotationY" type="number" step="1" /></label>
+                    <label>Rotación Z (°)<input id="selectedRotationZ" type="number" step="1" /></label>
+                </div>
+                <div class="transform-row">
+                    <label>Escala X<input id="selectedScaleX" type="number" min="0.01" step="0.01" /></label>
+                    <label>Escala Y<input id="selectedScaleY" type="number" min="0.01" step="0.01" /></label>
+                    <label>Escala Z<input id="selectedScaleZ" type="number" min="0.01" step="0.01" /></label>
+                </div>
+                <label>Material
+                    <select id="selectedObjectMaterial" aria-label="Material del objeto seleccionado"></select>
+                </label>
+                <button id="btnApplySelectedObjectProperties" type="button">
+                    Guardar propiedades
+                </button>
+            </div>
+            <label>Transformación:
+                <select id="transformMode">
+                    <option value="translate">Mover (m)</option>
+                    <option value="rotate">Rotar (grados)</option>
+                    <option value="scale">Escalar (%)</option>
+                </select>
+            </label>
+            <div class="transform-row">
+                <label>X <input id="transformX" type="number" step="0.1" value="0" /></label>
+                <label>Y <input id="transformY" type="number" step="0.1" value="0" /></label>
+                <label>Z <input id="transformZ" type="number" step="0.1" value="0" /></label>
+            </div>
+            <button id="btnApplyTransform">Aplicar</button>
+            <button id="btnResetTransform">Restablecer</button>
+            <hr id="toolProfileDivider" />
+            <h3 id="toolProfileHeading">Perfil</h3>
+            <canvas id="profileCanvas" width="260" height="120" style="background: #111; border-radius: 4px"></canvas>
+            <hr />
+            <div id="status" role="status" aria-live="polite">Listo.</div>
+            <div id="bboxInfo" style="font-size: 11px; color: #ccc; margin-top: 4px"></div>
+            <div id="coordinateOrigin" style="font-size: 11px; color: #bbb; margin-top: 4px">
+                Origen de coordenadas: sin definir.
+            </div>
+            <div id="diagInfo" style="
+            font-size: 11px;
+            color: #aaa;
+            margin-top: 4px;
+            max-height: 120px;
+            overflow-y: auto;
+          "></div>
+
+            <hr />
+            <h4 id="toolMaterialHeading">InfraWorks Style</h4>
+            <div id="materialsPanel" style="
+            font-size: 11px;
+            color: #fff;
+            background: #1a1a2e;
+            padding: 8px;
+            border-radius: 4px;
+            margin-top: 4px;
+          ">
+                <div id="materialsSummary">
+                    Carga un alineamiento para ver el resumen de materiales.
+                </div>
+            </div>
+            <div id="crossSectionPanel" style="
+            font-size: 11px;
+            color: #fff;
+            background: #1a1a2e;
+            padding: 8px;
+            border-radius: 4px;
+            margin-top: 4px;
+            display: none;
+          ">
+                <strong>Perfil de Sección Transversal</strong><br />
+                <span id="crossSectionInfo">Selecciona una progresiva</span>
+            </div>
         </div>
-        <label id="selectedRoadsideAssetDirectionRow">Sentido de la señal
-          <select id="selectedRoadsideAssetDirection">
-            <option value="ida">Ida (progresivas crecientes)</option>
-            <option value="vuelta">Vuelta (progresivas decrecientes)</option>
-          </select>
-        </label>
-        <label>Altura (m)
-          <input id="selectedRoadsideAssetHeight" type="number" step="0.1">
-        </label>
-        <label>Desplazamiento horizontal desde el eje (m)
-          <input id="selectedRoadsideAssetOffsetHorizontal" type="number" min="0" max="50" step="0.1">
-        </label>
-        <label>Desplazamiento vertical desde el eje (m)
-          <input id="selectedRoadsideAssetOffsetVertical" type="number" min="-10" max="10" step="0.05">
-        </label>
-        <button id="btnApplySelectedRoadsideAsset" type="button">Guardar propiedades del elemento</button>
-        <small>Al cambiar el elemento, completa también sus datos específicos en el panel Postes/señales si se requieren.</small>
-      </div>
-      <hr>
-      <strong>Transformación absoluta</strong>
-      <div class="transform-row">
-        <label>Posición X (m)<input id="selectedPositionX" type="number" step="0.01"></label>
-        <label>Posición Y (m)<input id="selectedPositionY" type="number" step="0.01"></label>
-        <label>Posición Z (m)<input id="selectedPositionZ" type="number" step="0.01"></label>
-      </div>
-      <div class="transform-row">
-        <label>Rotación X (°)<input id="selectedRotationX" type="number" step="1"></label>
-        <label>Rotación Y (°)<input id="selectedRotationY" type="number" step="1"></label>
-        <label>Rotación Z (°)<input id="selectedRotationZ" type="number" step="1"></label>
-      </div>
-      <div class="transform-row">
-        <label>Escala X<input id="selectedScaleX" type="number" min="0.01" step="0.01"></label>
-        <label>Escala Y<input id="selectedScaleY" type="number" min="0.01" step="0.01"></label>
-        <label>Escala Z<input id="selectedScaleZ" type="number" min="0.01" step="0.01"></label>
-      </div>
-      <label>Material
-        <select id="selectedObjectMaterial" aria-label="Material del objeto seleccionado"></select>
-      </label>
-      <button id="btnApplySelectedObjectProperties" type="button">Guardar propiedades</button>
     </div>
-    <label>Transformación:
-      <select id="transformMode">
-        <option value="translate">Mover (m)</option>
-        <option value="rotate">Rotar (grados)</option>
-        <option value="scale">Escalar (%)</option>
-      </select>
-    </label>
-    <div class="transform-row">
-      <label>X <input id="transformX" type="number" step="0.1" value="0"></label>
-      <label>Y <input id="transformY" type="number" step="0.1" value="0"></label>
-      <label>Z <input id="transformZ" type="number" step="0.1" value="0"></label>
+    <button id="panelRestore" type="button" aria-controls="panel" aria-expanded="false" hidden>
+        Mostrar panel
+    </button>
+    <div id="satelliteAttribution" hidden>
+        Imágenes ©
+        <a href="https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer" target="_blank"
+            rel="noopener noreferrer">Esri, Vantor, Earthstar Geographics y GIS User Community</a>
     </div>
-    <button id="btnApplyTransform">Aplicar</button>
-    <button id="btnResetTransform">Restablecer</button>
-    <hr id="toolProfileDivider">
-    <h3 id="toolProfileHeading">Perfil</h3>
-    <canvas id="profileCanvas" width="260" height="120" style="background:#111;border-radius:4px;"></canvas>
-    <hr>
-    <div id="status" role="status" aria-live="polite">Listo.</div>
-    <div id="bboxInfo" style="font-size:11px;color:#ccc;margin-top:4px;"></div>
-    <div id="coordinateOrigin" style="font-size:11px;color:#bbb;margin-top:4px;">Origen de coordenadas: sin definir.</div>
-    <div id="diagInfo" style="font-size:11px;color:#aaa;margin-top:4px;max-height:120px;overflow-y:auto;"></div>
-    
-    <hr>
-    <h4 id="toolMaterialHeading">InfraWorks Style</h4>
-    <div id="materialsPanel" style="font-size:11px;color:#fff;background:#1a1a2e;padding:8px;border-radius:4px;margin-top:4px;">
-      <div id="materialsSummary">Carga un alineamiento para ver el resumen de materiales.</div>
-    </div>
-    <div id="crossSectionPanel" style="font-size:11px;color:#fff;background:#1a1a2e;padding:8px;border-radius:4px;margin-top:4px;display:none;">
-      <strong>Perfil de Sección Transversal</strong><br>
-      <span id="crossSectionInfo">Selecciona una progresiva</span>
-    </div>
-    </div>
-  </div>
-  <button id="panelRestore" type="button" aria-controls="panel" aria-expanded="false" hidden>Mostrar panel</button>
-  <div id="satelliteAttribution" hidden>
-    Imágenes © <a href="https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer" target="_blank" rel="noopener noreferrer">Esri, Vantor, Earthstar Geographics y GIS User Community</a>
-  </div>
-  <script type="module" src="js/main.js?v=20261209-334"></script>
+    <script type="module" src="js/main.js?v=20261209-334"></script>
 </body>
+
 </html>
