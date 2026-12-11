@@ -7,3 +7,4 @@ assets/models/
 *.gltf
 *.blend
 *.dxf
+node_modules/
