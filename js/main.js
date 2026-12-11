@@ -7184,6 +7184,10 @@ function createSignFaceTexture(definition, config) {
   const canvas = document.createElement('canvas');
   canvas.width = isWidePanel ? 1280 : isChevron ? 768 : isRegulatoryPlate ? 896 : 1024;
   canvas.height = isWidePanel ? 768 : isChevron ? 1280 : isRegulatoryPlate ? 1344 : 1024;
+  const faceImageAspectRatio = Number(definition.faceImageAspectRatio);
+  if (definition.faceImage && Number.isFinite(faceImageAspectRatio) && faceImageAspectRatio > 0) {
+    canvas.height = Math.round(canvas.width / faceImageAspectRatio);
+  }
   const context = canvas.getContext('2d');
   if (!context) throw new Error('No se pudo crear la cara de la señal.');
   context.clearRect(0, 0, canvas.width, canvas.height);
@@ -7249,6 +7253,24 @@ function createSignFaceTexture(definition, config) {
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     context.fillText(text, 0, 0, maxWidth);
+    context.restore();
+  };
+  const fittedCenteredText = (text, x, y, maxWidth, fontSize, color = ink) => {
+    const value = String(text || '');
+    if (!value) return;
+    context.save();
+    context.translate(x, y);
+    context.scale(textScale, textScale);
+    context.fillStyle = color;
+    context.font = `700 ${fontSize}px Arial, sans-serif`;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    const measuredWidth = context.measureText(value).width;
+    const fittedFontSize = measuredWidth > maxWidth
+      ? fontSize * maxWidth / measuredWidth
+      : fontSize;
+    context.font = `700 ${fittedFontSize}px Arial, sans-serif`;
+    context.fillText(value, 0, 0);
     context.restore();
   };
   const circle = (cx, cy, radius, fill, stroke, lineWidth) => {
@@ -7567,17 +7589,17 @@ function createSignFaceTexture(definition, config) {
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
-        drawRoundedRect(-4, -30, 48, 24, 1, '#006633', null, 0);
-        centeredText(config.value || definition.defaultValue || '', 20, -18, 45, 28, white);
+        drawRoundedRect(-15, -30, 75, 24, 1, '#006633', null, 0);
+        fittedCenteredText(config.value || definition.defaultValue || '', 20, -18, 72, 28, white);
         drawRoundedRect(-93, 8, 140, 27, 1, '#006633', null, 0);
-        centeredText(config.value2 || definition.defaultValue2 || '', -23, 21, 136, 28, white);
+        fittedCenteredText(config.value2 || definition.defaultValue2 || '', -23, 21, 136, 28, white);
         context.restore();
       } else if (definition.faceImageOverlay === 'exit-destination') {
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
         drawRoundedRect(-13, -46, 82, 20, 1, '#f4ae00', null, 0);
-        centeredText(
+        fittedCenteredText(
           `SALIDA ${config.value || definition.defaultValue || ''}`,
           28,
           -36,
@@ -7586,7 +7608,7 @@ function createSignFaceTexture(definition, config) {
           ink
         );
         drawRoundedRect(-62, -8, 124, 22, 1, '#006633', null, 0);
-        centeredText(config.value2 || definition.defaultValue2 || '', 0, 2.5, 121, 25, white);
+        fittedCenteredText(config.value2 || definition.defaultValue2 || '', 0, 2.5, 121, 25, white);
         context.restore();
       } else if (definition.faceImageOverlay === 'distance-destinations') {
         const green = '#006633';
@@ -7594,13 +7616,13 @@ function createSignFaceTexture(definition, config) {
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
         [
-          [config.value || definition.defaultValue, -43.5, -19, 42, 27],
+          [config.value || definition.defaultValue, -43.5, -19, 58, 27],
           [config.value2 || definition.defaultValue2, 60, -19, 98, 27],
           [config.value3 || definition.defaultValue3, -63.5, 20, 140, 27],
           [config.value4 || definition.defaultValue4, 54, 20, 64, 27]
         ].forEach(([text, x, y, width, fontSize]) => {
           drawRoundedRect(x - width / 2, y - 15, width, 30, 1, green, null, 0);
-          centeredText(text || '', x, y, width - 4, fontSize, white);
+          fittedCenteredText(text || '', x, y, width - 4, fontSize, white);
         });
         context.restore();
       } else if (definition.faceImageOverlay === 'distance-rows') {
@@ -7615,7 +7637,7 @@ function createSignFaceTexture(definition, config) {
           [config.value4 || definition.defaultValue4, 45, 18.5, 105, 30]
         ].forEach(([text, x, y, width, fontSize]) => {
           drawRoundedRect(x - width / 2, y - 14, width, 28, 1, green, null, 0);
-          centeredText(text || '', x, y, width - 4, fontSize, white);
+          fittedCenteredText(text || '', x, y, width - 4, fontSize, white);
         });
         context.restore();
       } else if ([
@@ -7627,7 +7649,7 @@ function createSignFaceTexture(definition, config) {
       ].includes(definition.faceImageOverlay)) {
         const drawEditableLine = (text, x, y, width, fontSize, height = 24, color = ink) => {
           drawRoundedRect(x - width / 2, y - height / 2, width, height, 1, '#ffffff', null, 0);
-          centeredText(text || '', x, y, width - 2, fontSize, color);
+          fittedCenteredText(text || '', x, y, width - 2, fontSize, color);
         };
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
