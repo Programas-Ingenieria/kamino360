@@ -5133,7 +5133,8 @@ const legacyInformativeEditableFields = new Map([
     valueLabel: 'Texto del desvío',
     defaultValue: 'DESVÍO',
     faceImageOverlay: 'detour-text',
-    faceImageCutout: true
+    faceImageCutout: true,
+    faceImageAspectRatio: 1.347
   }],
   ['legacy-i-18-1', {
     valueLabel: 'Nombre del puente',
@@ -5141,13 +5142,15 @@ const legacyInformativeEditableFields = new Map([
     valueLabel2: 'Longitud del puente',
     defaultValue2: '120 m',
     faceImageOverlay: 'bridge-text',
-    faceImageCutout: true
+    faceImageCutout: true,
+    faceImageAspectRatio: 2.986
   }],
   ['legacy-i-18-2', {
     valueLabel: 'Nombre de localidad',
     defaultValue: 'CHICLAYO',
     faceImageOverlay: 'location-text',
-    faceImageCutout: true
+    faceImageCutout: true,
+    faceImageAspectRatio: 3.017
   }],
   ['legacy-i-18-3', {
     valueLabel: 'Departamento donde termina el límite',
@@ -5155,7 +5158,8 @@ const legacyInformativeEditableFields = new Map([
     valueLabel2: 'Departamento donde inicia el límite',
     defaultValue2: 'JUNÍN',
     faceImageOverlay: 'department-limit',
-    faceImageCutout: true
+    faceImageCutout: true,
+    faceImageAspectRatio: 2.476
   }],
   ['legacy-i-18', {
     valueLabel: 'Nombre del paso',
@@ -5163,7 +5167,8 @@ const legacyInformativeEditableFields = new Map([
     valueLabel2: 'Altitud',
     defaultValue2: '4,500 msnm',
     faceImageOverlay: 'pass-altitude',
-    faceImageCutout: true
+    faceImageCutout: true,
+    faceImageAspectRatio: 3.126
   }],
   ['legacy-i-6-arrow', {
     valueLabel: 'Destino de frente',
@@ -7635,26 +7640,38 @@ function createSignFaceTexture(definition, config) {
         'department-limit',
         'pass-altitude'
       ].includes(definition.faceImageOverlay)) {
-        const drawEditableLine = (text, x, y, width, fontSize, color = ink) => {
-          drawRoundedRect(x - width / 2, y - 9, width, 18, 1, '#ffffff', null, 0);
+        const drawEditableLine = (text, x, y, width, fontSize, height = 24, color = ink) => {
+          drawRoundedRect(x - width / 2, y - height / 2, width, height, 1, '#ffffff', null, 0);
           centeredText(text || '', x, y, width - 2, fontSize, color);
         };
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
         if (definition.faceImageOverlay === 'detour-text') {
-          drawEditableLine(config.value || definition.defaultValue, 0, 0, 74, 20);
+          drawEditableLine(config.value || definition.defaultValue, 0, 0, 122, 38, 46);
         } else if (definition.faceImageOverlay === 'bridge-text') {
-          drawEditableLine(config.value || definition.defaultValue, 0, -9, 88, 11);
-          drawEditableLine(config.value2 || definition.defaultValue2, 0, 13, 78, 13);
+          drawEditableLine(config.value || definition.defaultValue, 0, -16, 274, 20, 32);
+          drawEditableLine(config.value2 || definition.defaultValue2, 0, 16, 230, 20, 32);
         } else if (definition.faceImageOverlay === 'location-text') {
-          drawEditableLine(config.value || definition.defaultValue, 0, 0, 82, 20);
+          drawEditableLine(config.value || definition.defaultValue, 0, 0, 232, 34, 42);
         } else if (definition.faceImageOverlay === 'department-limit') {
-          drawEditableLine(config.value || definition.defaultValue, 24, 0, 48, 12);
-          drawEditableLine(config.value2 || definition.defaultValue2, 24, 17, 48, 12);
+          const drawDepartment = (text, y) => {
+            drawRoundedRect(12, y - 12, 90, 24, 1, '#ffffff', null, 0);
+            context.save();
+            context.translate(13, y);
+            context.scale(textScale, textScale);
+            context.fillStyle = ink;
+            context.font = '700 16px Arial, sans-serif';
+            context.textAlign = 'left';
+            context.textBaseline = 'middle';
+            context.fillText(text || '', 0, 0, 86);
+            context.restore();
+          };
+          drawDepartment(config.value || definition.defaultValue, 0);
+          drawDepartment(config.value2 || definition.defaultValue2, 25);
         } else {
-          drawEditableLine(config.value || definition.defaultValue, 0, -9, 84, 15);
-          drawEditableLine(config.value2 || definition.defaultValue2, 0, 13, 84, 13);
+          drawEditableLine(config.value || definition.defaultValue, 0, -16, 278, 21, 30);
+          drawEditableLine(config.value2 || definition.defaultValue2, 0, 20, 278, 20, 30);
         }
         context.restore();
       } else if (definition.faceImageOverlay === 'speed-range') {
@@ -7663,10 +7680,10 @@ function createSignFaceTexture(definition, config) {
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
-        drawRoundedRect(-27, -29, 54, 25, 1, white, null, 0);
-        centeredText(maximum || '', 0, -17, 52, 23, ink);
-        drawRoundedRect(-27, 16, 54, 25, 1, white, null, 0);
-        centeredText(minimum || '', 0, 28, 52, 23, ink);
+        drawRoundedRect(-27, -16, 54, 24, 1, white, null, 0);
+        centeredText(maximum || '', 0, -4, 52, 23, ink);
+        drawRoundedRect(-27, 18, 54, 24, 1, white, null, 0);
+        centeredText(minimum || '', 0, 30, 52, 23, ink);
         context.restore();
       } else if ([
         'speed-limit-truck',
@@ -7675,16 +7692,16 @@ function createSignFaceTexture(definition, config) {
       ].includes(definition.faceImageOverlay)) {
         const value = (config.value || definition.defaultValue || '').trim();
         const isReduceSpeed = definition.faceImageOverlay === 'speed-limit-reduce';
-        const y = isReduceSpeed ? 13 : -38;
+        const y = isReduceSpeed ? 10 : -18;
         if (value) {
           context.save();
           context.translate(canvas.width / 2, canvas.height / 2);
           context.scale(baseRef / 100, baseRef / 100);
           drawRoundedRect(
             isReduceSpeed ? -40 : -29,
-            isReduceSpeed ? -7 : y - 18,
+            isReduceSpeed ? -6 : y - 17,
             isReduceSpeed ? 80 : 58,
-            isReduceSpeed ? 40 : 36,
+            isReduceSpeed ? 32 : 34,
             1,
             white,
             null,
@@ -7697,11 +7714,11 @@ function createSignFaceTexture(definition, config) {
         context.save();
         context.translate(canvas.width / 2, canvas.height / 2);
         context.scale(baseRef / 100, baseRef / 100);
-        drawRoundedRect(-36, -24, 72, 16, 1, '#e31324', null, 0);
+        drawRoundedRect(-36, -20, 72, 14, 1, '#e31324', null, 0);
         centeredText(
           (config.routeName || definition.defaultRouteName || '').trim().toUpperCase(),
           0,
-          -16,
+          -13,
           68,
           11,
           white
@@ -7745,8 +7762,8 @@ function createSignFaceTexture(definition, config) {
           context.save();
           context.translate(canvas.width / 2, canvas.height / 2);
           context.scale(baseRef / 100, baseRef / 100);
-          drawRoundedRect(-27, -40, 54, 28, 1, white, null, 0);
-          centeredText(value, 0, -26, 50, 27, ink);
+          drawRoundedRect(-27, -29, 54, 24, 1, white, null, 0);
+          centeredText(value, 0, -17, 50, 27, ink);
           context.restore();
         }
       } else if (definition.faceImageOverlay === 'weight-per-axle') {
@@ -7755,8 +7772,8 @@ function createSignFaceTexture(definition, config) {
           context.save();
           context.translate(canvas.width / 2, canvas.height / 2);
           context.scale(baseRef / 100, baseRef / 100);
-          drawRoundedRect(-28, -13, 56, 16, 1, white, null, 0);
-          centeredText(`${value} ton`, 0, -5, 53, 14, ink);
+          drawRoundedRect(-28, -11, 56, 16, 1, white, null, 0);
+          centeredText(`${value} ton`, 0, -3, 53, 14, ink);
           context.restore();
         }
       } else if (definition.faceImageOverlay === 'weight-total') {
@@ -7765,8 +7782,8 @@ function createSignFaceTexture(definition, config) {
           context.save();
           context.translate(canvas.width / 2, canvas.height / 2);
           context.scale(baseRef / 100, baseRef / 100);
-          drawRoundedRect(-23, -38, 46, 26, 1, white, null, 0);
-          centeredText(value, 0, -25, 42, 27, ink);
+          drawRoundedRect(-23, -30, 46, 22, 1, white, null, 0);
+          centeredText(value, 0, -19, 42, 27, ink);
           context.restore();
         }
       } else if (definition.faceImageOverlay === 'length-limit') {
@@ -7775,8 +7792,8 @@ function createSignFaceTexture(definition, config) {
           context.save();
           context.translate(canvas.width / 2, canvas.height / 2);
           context.scale(baseRef / 100, baseRef / 100);
-          drawRoundedRect(-14, -13, 28, 18, 1, white, null, 0);
-          centeredText(`${value} m`, 0, -4, 26, 13, ink);
+          drawRoundedRect(-14, -11, 28, 18, 1, white, null, 0);
+          centeredText(`${value} m`, 0, -2, 26, 13, ink);
           context.restore();
         }
       } else if (definition.faceImageOverlay === 'height-limit-regulatory') {
@@ -7785,8 +7802,8 @@ function createSignFaceTexture(definition, config) {
           context.save();
           context.translate(canvas.width / 2, canvas.height / 2);
           context.scale(baseRef / 100, baseRef / 100);
-          drawRoundedRect(-23, -29, 46, 18, 1, white, null, 0);
-          centeredText(`${value} m`, 0, -20, 43, 16, ink);
+          drawRoundedRect(-23, -24, 46, 20, 1, white, null, 0);
+          centeredText(`${value} m`, 0, -14, 43, 16, ink);
           context.restore();
         }
       } else if (definition.faceImageOverlay === 'width-limit-regulatory') {
@@ -7795,8 +7812,8 @@ function createSignFaceTexture(definition, config) {
           context.save();
           context.translate(canvas.width / 2, canvas.height / 2);
           context.scale(baseRef / 100, baseRef / 100);
-          drawRoundedRect(-17, -29, 34, 17, 1, white, null, 0);
-          centeredText(value, 0, -20, 31, 13, ink);
+          drawRoundedRect(-18, -25, 36, 18, 1, white, null, 0);
+          centeredText(value, 0, -16, 33, 13, ink);
           context.restore();
         }
       } else if (definition.faceImageOverlay === 'information-speed') {
