@@ -4667,18 +4667,153 @@ const roadsideAssetCatalog = [
   { value: 'sign-lane-closed', label: 'Cierre de carril (temporal)', family: 'work', shape: 'work-panel', icon: 'lane-closed', valueLabel: 'Leyenda', defaultValue: 'CARRIL CERRADO' },
   { value: 'sign-flagger', label: 'PC-03 — Vigía', family: 'work', shape: 'work-warning', icon: 'flagger' }
 ];
-const preventiveSignImageCodes = new Set(
-  `P-10A P-10B P-11 P-12 P-13A P-13B P-14A P-14B P-15 P-16A P-16B
-  P-17 P-18 P-19 P-1A P-1B P-20 P-21 P-22 P-23 P-24 P-25 P-26 P-27
-  P-28 P-29 P-30 P-31 P-32 P-33 P-34 P-35 P-36 P-37 P-38 P-39 P-3A
-  P-3B P-40 P-41 P-42 P-43 P-44 P-46 P-47 P-48 P-49 P-50 P-51 P-52
-  P-5-1 P-5-2A P-5-2B P-53 P-54 P-55 P-56 P-57 P-58 P-59 P-6 P-60
-  P-61 P-7 P-8 P-9A P-9B`.split(/\s+/)
+const legacyRoadsideAssetsByValue = new Map(
+  roadsideAssetCatalog.map(item => [item.value, item])
 );
-const preventiveSignImageOverrides = new Map([
-  ['P-45', 'P45.png'],
-  ['P-4A', 'P-4A.jpeg'],
-  ['P-4B', 'P-4B.jpeg']
+const roadsideImageAsset = (
+  value,
+  code,
+  label,
+  folder,
+  fileName,
+  family,
+  shape,
+  cutout = !/\.(png|webp)$/i.test(fileName)
+) => {
+  const existing = legacyRoadsideAssetsByValue.get(value);
+  if (!existing && !shape) {
+    throw new Error(`Falta la definición base de la señal ${code}.`);
+  }
+  const asset = {
+    ...(existing || {}),
+    value,
+    family,
+    shape: shape || existing.shape,
+    label: `${code} — ${label}`,
+    faceImage: new URL(
+      `../Señalizaciones/${folder}/${fileName}`,
+      import.meta.url
+    ).href,
+    faceImageCrop: true,
+    faceImageCutout: cutout
+  };
+  if (code === 'P-38') asset.faceImageOverlay = 'height-limit';
+  if (code === 'P-39') asset.faceImageOverlay = 'width-limit';
+  return asset;
+};
+const mtc2024RegulatoryImages = [
+  ['sign-stop', 'R-1', 'PARE', 'R-1.png'],
+  ['sign-yield', 'R-2', 'Ceda el paso', 'R-2.png'],
+  ['sign-mandatory-straight', 'R-3', 'Dirección obligada (siga de frente)', 'R-3.png'],
+  ['sign-no-entry', 'R-4', 'No entre', 'R-4.png'],
+  ['sign-mandatory-left', 'R-5', 'Giro solamente a la izquierda', 'R-5.png'],
+  ['sign-mandatory-left-lane', 'R-5-1', 'Carril exclusivo para volteo obligado a la izquierda', 'R-5-1.png', 'regulatory-square'],
+  ['sign-left-or-straight-lane', 'R-5-2', 'Carril permitido para volteo y para seguir de frente', 'R-5-2.png', 'regulatory-square'],
+  ['sign-left-and-straight-lanes', 'R-5-3', 'Carril exclusivo para volteo obligado y carril para seguir de frente', 'R-5-3.png', 'regulatory-square'],
+  ['sign-left-turn-both-directions', 'R-5-4', 'Volteo a la izquierda en ambos sentidos', 'R-5-4.png', 'regulatory-square'],
+  ['sign-no-left', 'R-6', 'Prohibido voltear a la izquierda', 'R-6.png'],
+  ['sign-mandatory-right', 'R-7', 'Giro solamente a la derecha', 'R-7.png'],
+  ['sign-no-right', 'R-8', 'Prohibido voltear a la derecha', 'R-8.png'],
+  ['sign-uturn', 'R-9', 'Giro solamente en U', 'R-9.png'],
+  ['sign-no-uturn', 'R-10', 'Prohibido voltear en U', 'R-10.png'],
+  ['sign-two-way', 'R-11', 'Circulación en ambos sentidos', 'R-11.png'],
+  ['sign-no-lane-change', 'R-12', 'Prohibido cambiar de carril', 'R-12.png', 'prohibition'],
+  ['sign-mandatory-circulation', 'R-14', 'Circulación obligatoria', 'R-13.png', 'obligation'],
+  ['sign-one-way', 'R-14A', 'Tránsito en un sentido', 'R-14A.png', 'direction'],
+  ['sign-two-way-traffic-regulatory', 'R-14B', 'Tránsito en ambos sentidos', 'R-14B.png', 'direction'],
+  ['sign-no-overtake', 'R-16', 'Prohibido adelantar', 'R-16.png'],
+  ['sign-no-motor-vehicles', 'R-17', 'Prohibido circulación de vehículos automotores', 'R-17.png', 'prohibition'],
+  ['sign-heavy-vehicles-right', 'R-18', 'Vehículos pesados a la derecha', 'R-18.png', 'restriction'],
+  ['sign-no-trucks', 'R-19', 'Prohibido el ingreso de camiones', 'R-19.png', 'prohibition'],
+  ['sign-pedestrians-left', 'R-20', 'Peatones: transitar por la izquierda', 'R-20.png', 'prohibition'],
+  ['sign-no-pedestrians', 'R-21', 'Prohibido el tránsito de peatones', 'R-21.png', 'prohibition'],
+  ['sign-no-cyclists', 'R-22', 'Prohibido el tránsito de ciclistas', 'R-22.png', 'prohibition'],
+  ['sign-no-motorcycles', 'R-23', 'Prohibido el tránsito de motocicletas', 'R-23.png', 'prohibition'],
+  ['sign-no-agricultural-machinery', 'R-24', 'Prohibido el tránsito de maquinaria agrícola', 'R-24.png', 'prohibition'],
+  ['sign-no-animal-drawn-vehicles', 'R-25', 'Prohibido el tránsito de vehículos de tracción animal', 'R-25.png', 'prohibition'],
+  ['sign-parking-time-limit', 'R-26', 'Estacionamiento permitido por horario', 'R-26.png', 'authorization'],
+  ['sign-no-parking', 'R-27', 'Prohibido estacionar', 'R-27.png', 'prohibition'],
+  ['sign-no-parking-tow-zone', 'R-27A', 'Prohibido estacionar: zona de remolque', 'R-27-A.png', 'prohibition'],
+  ['sign-no-stopping', 'R-28', 'Prohibido detenerse', 'R-28.png', 'prohibition'],
+  ['sign-no-horn', 'R-29', 'Prohibido usar la bocina', 'R-29.png', 'prohibition'],
+  ['sign-speed-limit', 'R-30', 'Velocidad máxima (valor editable)', 'R-30.png', 'speed', 'speed-limit'],
+  ['sign-max-weight-per-axle', 'R-31', 'Peso máximo por eje (valor editable)', 'R-31.png', 'restriction', 'weight-per-axle', 'Peso máximo por eje (t)', '10'],
+  ['sign-max-weight', 'R-32', 'Peso bruto máximo por vehículo (valor editable)', 'R-32.png', 'restriction', 'weight-total'],
+  ['sign-max-length', 'R-33', 'Longitud máxima del vehículo (valor editable)', 'R-33.png', 'restriction', 'length-limit', 'Longitud máxima (m)', '10'],
+  ['sign-bus-only', 'R-34', 'Circulación exclusiva de buses', 'R-34.png', 'authorization'],
+  ['sign-max-height', 'R-35', 'Altura máxima permitida (valor editable)', 'R-35.png', 'restriction', 'height-limit-regulatory'],
+  ['sign-max-width', 'R-36', 'Ancho máximo permitido (valor editable)', 'R-36.png', 'restriction', 'width-limit-regulatory'],
+  ['sign-weight-control', 'R-37', 'Control', 'R-37.png', 'restriction'],
+  ['sign-low-beams-when-passing', 'R-40', 'Usar luces bajas al cruzarse con vehículos', 'R-40.png', 'restriction'],
+  ['sign-cycleway', 'R-42', 'Ciclovía', 'R-42.png', 'obligation'],
+  ['sign-use-chains', 'R-43', 'Uso obligatorio de cadenas', 'R-43.png', 'obligation'],
+  ['sign-no-bus-stop', 'R-44', 'Paradero prohibido', 'R-44.png', 'prohibition'],
+  ['sign-no-mototaxis', 'R-45', 'Prohibido el tránsito de mototaxis', 'R-45.png', 'prohibition']
+].map(([value, code, label, fileName, shape, overlay, valueLabel, defaultValue]) => {
+  const asset = roadsideImageAsset(
+    value,
+    code,
+    label,
+    'Señales Reguladoras',
+    fileName,
+    'regulatory',
+    shape
+  );
+  if (overlay) asset.faceImageOverlay = overlay;
+  if (valueLabel) asset.valueLabel = valueLabel;
+  if (defaultValue) asset.defaultValue = defaultValue;
+  return asset;
+});
+const mtc2024RegulatoryAssetValues = new Set(
+  mtc2024RegulatoryImages.map(item => item.value)
+);
+const noOfficialImageAssets = (rows, folder, family, defaultShape) =>
+  rows.map(([value, code, label, fileName, shape]) =>
+    roadsideImageAsset(
+      value,
+      code,
+      `NO OFICIAL — ${label}`,
+      folder,
+      fileName,
+      family,
+      shape || defaultShape
+    )
+  );
+const legacyRegulatoryImages = noOfficialImageAssets([
+  ['legacy-r-13', 'R-13', 'Circulación obligatoria (código local anterior)', 'R-13.png', 'obligation'],
+  ['legacy-r-15', 'R-15', 'Mantenga su derecha', 'R-15.png'],
+  ['legacy-r-18-1', 'R-18-1', 'Tránsito lento: mantenerse a la derecha', 'R-18-1.png'],
+  ['legacy-r-18-2', 'R-18-2', 'Camiones: usar carril derecho', 'R-18-2.png'],
+  ['legacy-r-30-1', 'R-30-1', 'Velocidad máxima y mínima', 'R-30-1.png'],
+  ['legacy-r-30-2', 'R-30-2', 'Velocidad máxima para camiones', 'R-30-2.png'],
+  ['legacy-r-30-3', 'R-30-3', 'Velocidad máxima nocturna', 'R-30-3.png'],
+  ['legacy-r-30-4', 'R-30-4', 'Reducir velocidad', 'R-30-4.png'],
+  ['legacy-r-38', 'R-38', 'No entre (código local no vigente)', 'R-38.png'],
+  ['legacy-r-39', 'R-39', 'No deje piedras en la pista', 'R-39.png'],
+  ['legacy-r-41', 'R-41', 'Use solo luces bajas', 'R-41.png'],
+  ['legacy-r-46', 'R-46', 'Control de peso (código local anterior)', 'R-46.png']
+], 'Señales Reguladoras', 'regulatory', 'restriction');
+const legacyRegulatoryEditableFields = new Map([
+  ['legacy-r-30-1', {
+    valueLabel: 'Velocidades máxima / mínima (km/h)',
+    defaultValue: '80 / 55',
+    faceImageOverlay: 'speed-range'
+  }],
+  ['legacy-r-30-2', {
+    valueLabel: 'Velocidad máxima para camiones (km/h)',
+    defaultValue: '35',
+    faceImageOverlay: 'speed-limit-truck'
+  }],
+  ['legacy-r-30-3', {
+    valueLabel: 'Velocidad máxima nocturna (km/h)',
+    defaultValue: '70',
+    faceImageOverlay: 'speed-limit-night'
+  }],
+  ['legacy-r-30-4', {
+    valueLabel: 'Velocidad para reducir (km/h)',
+    defaultValue: '55',
+    faceImageOverlay: 'speed-limit-reduce'
+  }]
 ]);
 legacyRegulatoryImages.forEach(asset => {
   Object.assign(asset, legacyRegulatoryEditableFields.get(asset.value));
@@ -5228,6 +5363,7 @@ function roadsideAssetOptionGroups(projectType = 'all', selectedFamily = 'all') 
     .sort(([, labelA], [, labelB]) => roadsideAssetLabelCollator.compare(labelA, labelB))
     .map(([family, label]) => {
       const items = roadsideAssetCatalog.filter(item =>
+        item.visibleInCatalog !== false &&
         item.family === family &&
         (selectedFamily === 'all' || item.family === selectedFamily) &&
         (projectType === 'all' || item.projectTypes.includes(projectType))
@@ -5301,6 +5437,7 @@ function updateRoadsideAssetHeight() {
   const isKilometerMarker = $('roadsideAssetType').value === 'sign-km-marker';
   const isRouteMarker = $('roadsideAssetType').value === 'sign-route-marker';
   const definition = roadsideSignDefinitions.get($('roadsideAssetType').value);
+  $('roadsideSupportZoneRow').hidden = !['regulatory', 'warning'].includes(definition?.family);
   const valueInput = $('roadsideAssetValue');
   $('roadsideAssetHeightCaption').textContent = isLight
     ? 'Altura total del poste (m)'
@@ -5321,8 +5458,52 @@ function updateRoadsideAssetHeight() {
     valueInput.dataset.userSet = 'false';
     valueInput.value = definition?.defaultValue || '';
   }
+  [2, 3, 4].forEach(index => {
+    const input = $(`roadsideAssetValue${index}`);
+    const label = definition?.[`valueLabel${index}`];
+    $(`roadsideAssetValue${index}Row`).hidden = !label;
+    $(`roadsideAssetValue${index}Caption`).textContent = label || '';
+    if (input.dataset.type !== $('roadsideAssetType').value) {
+      input.dataset.type = $('roadsideAssetType').value;
+      input.value = definition?.[`defaultValue${index}`] || '';
+    }
+  });
+  const routeNameInput = $('roadsideAssetRouteName');
+  $('roadsideAssetRouteNameRow').hidden = !definition?.routeNameLabel;
+  $('roadsideAssetRouteNameCaption').textContent = definition?.routeNameLabel || '';
+  if (routeNameInput.dataset.type !== $('roadsideAssetType').value) {
+    routeNameInput.dataset.type = $('roadsideAssetType').value;
+    routeNameInput.value = definition?.defaultRouteName || '';
+  }
   syncKilometerMarkerValue();
+  syncSelectedRoadsideAssetValueEditor(definition);
   updateRoadsideAssetZoneNote();
+}
+
+function syncSelectedRoadsideAssetValueEditor(definition, values = {}, force = false) {
+  const row = $('selectedRoadsideAssetValueRow');
+  if (!row) return;
+  const type = $('roadsideAssetType').value;
+  [1, 2, 3, 4].forEach(index => {
+    const field = index === 1 ? 'value' : `value${index}`;
+    const suffix = index === 1 ? '' : index;
+    const label = definition?.[`valueLabel${suffix}`];
+    const input = $(`selectedRoadsideAssetValue${suffix}`);
+    $(`selectedRoadsideAssetValue${suffix}Row`).hidden = !label;
+    $(`selectedRoadsideAssetValue${suffix}Caption`).textContent = label || '';
+    if (force || input.dataset.type !== type) {
+      const mainInput = $(`roadsideAssetValue${suffix}`);
+      input.value = values[field] ?? mainInput.value ?? definition?.[`defaultValue${suffix}`] ?? '';
+      input.dataset.type = type;
+    }
+  });
+  $('selectedRoadsideAssetRouteNameRow').hidden = !definition?.routeNameLabel;
+  $('selectedRoadsideAssetRouteNameCaption').textContent = definition?.routeNameLabel || '';
+  const routeNameInput = $('selectedRoadsideAssetRouteName');
+  if (force || routeNameInput.dataset.type !== type) {
+    routeNameInput.value = values.routeName ?? $('roadsideAssetRouteName').value ?? '';
+    routeNameInput.dataset.type = type;
+  }
 }
 
 function syncKilometerMarkerValue() {
@@ -7678,6 +7859,14 @@ function drawCatalogSign(group, definition, config, addMesh) {
     width = 0.78;
     height = 0.78;
     plateShape = roundedPolygonShape(signSchoolPentagon(0.39, 0.39), 0.022);
+  } else if (definition.shape === 'information-marker') {
+    width = 0.56;
+    height = 0.96;
+    plateShape = roundedRectShape(width, height, 0.025);
+  } else if (definition.shape === 'regulatory-square') {
+    width = 0.78;
+    height = 0.78;
+    plateShape = roundedRectShape(width, height, 0.036);
   } else if (definition.shape === 'chevron') {
     width = 0.56;
     height = 0.92;
@@ -7703,12 +7892,17 @@ function drawCatalogSign(group, definition, config, addMesh) {
     height = 0.90;
     plateShape = roundedPolygonShape([[-0.82, 0], [-0.48, 0.45], [0.82, 0.45], [0.82, -0.45], [-0.48, -0.45]], 0.025);
   } else {
-    width = ['direction', 'work-panel', 'emergency-green'].includes(definition.shape) ? 1.56 : 1.38;
-    height = ['direction', 'work-panel', 'emergency-green'].includes(definition.shape) ? 0.88 : 0.82;
+    width = ['direction', 'work-panel', 'emergency-green'].includes(definition.shape) ||
+      definition.faceImageAspectRatio ? 1.56 : 1.38;
+    height = definition.faceImageAspectRatio
+      ? width / definition.faceImageAspectRatio
+      : ['direction', 'work-panel', 'emergency-green'].includes(definition.shape) ? 0.88 : 0.82;
     plateShape = roundedRectShape(width, height, 0.04);
   }
 
-  addSignPlateExtrusion(group, plateShape, aluminumBackMaterial, y, signZ, plateThickness);
+  if (!definition.faceImageHasTransparentPanels) {
+    addSignPlateExtrusion(group, plateShape, aluminumBackMaterial, y, signZ, plateThickness);
+  }
 
   // Rieles U posteriores de aluminio (estilo 3ds Max / detalle constructivo real)
   const railSpan = Math.min(width * 0.72, 0.95);
@@ -7905,13 +8099,55 @@ function createRoadsideAsset(path, config, side, attachToScene = true) {
     const postZ = -0.048;
     const postHeight = config.height + 0.36;
     addAnchoredFooting(postZ, 0.18, 0.125);
-    addMesh(
-      new THREE.CylinderGeometry(0.038, 0.046, postHeight, 16),
-      poleMaterial,
-      0,
-      postHeight / 2,
-      postZ
-    );
+    const hasStripedSupport = ['regulatory', 'warning'].includes(definition.family);
+    if (hasStripedSupport) {
+      const supportBaseMaterial = new THREE.MeshStandardMaterial({
+        color: 0xf3f2eb,
+        roughness: 0.82,
+        metalness: 0.02
+      });
+      const supportStripeMaterial = new THREE.MeshStandardMaterial({
+        color: 0x17191a,
+        roughness: 0.82,
+        metalness: 0.02
+      });
+      const stripeHeight = config.supportZone === 'urban' ? 0.3 : 0.5;
+      const radiusAt = y => 0.046 + (0.038 - 0.046) * y / postHeight;
+      addMesh(
+        new THREE.CylinderGeometry(0.038, 0.046, postHeight, 16),
+        supportBaseMaterial,
+        0,
+        postHeight / 2,
+        postZ
+      );
+      for (let bandBottom = 0, bandIndex = 0;
+        bandBottom < postHeight;
+        bandIndex += 1, bandBottom += stripeHeight) {
+        if (bandIndex % 2 !== 0) continue;
+        const bandHeight = Math.min(stripeHeight, postHeight - bandBottom);
+        const bandTop = bandBottom + bandHeight;
+        addMesh(
+          new THREE.CylinderGeometry(
+            radiusAt(bandTop) + 0.0006,
+            radiusAt(bandBottom) + 0.0006,
+            bandHeight,
+            16
+          ),
+          supportStripeMaterial,
+          0,
+          bandBottom + bandHeight / 2,
+          postZ
+        );
+      }
+    } else {
+      addMesh(
+        new THREE.CylinderGeometry(0.038, 0.046, postHeight, 16),
+        poleMaterial,
+        0,
+        postHeight / 2,
+        postZ
+      );
+    }
     addMesh(new THREE.CylinderGeometry(0.044, 0.044, 0.022, 16), hardwareMaterial, 0, postHeight + 0.01, postZ);
     const clampOffset = definition.shape === 'warning' ? 0.24 : 0.22;
     [-clampOffset, clampOffset].forEach(dy => {
@@ -7971,6 +8207,7 @@ function clearRoadsideAssets() {
 function loadRoadsideAssetEditor(config) {
   selectRoadsideAssetType(config.type);
   updateRoadsideAssetHeight();
+  $('roadsideSupportZone').value = config.supportZone || 'rural';
   $('roadsideAssetStation').value = config.station.toFixed(2);
   $('roadsideAssetSide').value = config.side;
   $('roadsideAssetDirection').value = config.direction || 'vuelta';
@@ -7980,8 +8217,16 @@ function loadRoadsideAssetEditor(config) {
   $('roadsideAssetSpacing').value = '40';
   $('roadsideAssetOffsetHorizontal').value = config.horizontalOffset;
   $('roadsideAssetOffsetVertical').value = config.verticalOffset;
-  $('roadsideAssetValue').value = config.value || '';
+  $('roadsideAssetValue').value = config.value ||
+    roadsideSignDefinitions.get(config.type)?.defaultValue || '';
+  [2, 3, 4].forEach(index => {
+    $('roadsideAssetValue' + index).value = config['value' + index] ||
+      roadsideSignDefinitions.get(config.type)?.['defaultValue' + index] || '';
+  });
   $('roadsideAssetValue').dataset.userSet = config.automaticKilometerValue ? 'false' : 'true';
+  $('roadsideAssetRouteName').value = config.routeName ||
+    roadsideSignDefinitions.get(config.type)?.defaultRouteName || '';
+  syncKilometerMarkerValue();
   $('roadsideAssetRouteClass').value = config.routeClass || 'national';
   $('roadsideAssetRouteCode').value = config.routeCode || '';
   $('roadsideAssetTextScale').value = Math.round((config.textScale || 1) * 100);
@@ -8002,6 +8247,13 @@ function loadRoadsideAssetEditor(config) {
   $('selectedRoadsideAssetHeight').value = config.height;
   $('selectedRoadsideAssetOffsetHorizontal').value = config.horizontalOffset;
   $('selectedRoadsideAssetOffsetVertical').value = config.verticalOffset;
+  syncSelectedRoadsideAssetValueEditor(roadsideSignDefinitions.get(config.type), {
+    value: $('roadsideAssetValue').value,
+    value2: $('roadsideAssetValue2').value,
+    value3: $('roadsideAssetValue3').value,
+    value4: $('roadsideAssetValue4').value,
+    routeName: $('roadsideAssetRouteName').value
+  }, true);
 }
 
 function applySelectedRoadsideAssetProperties() {
@@ -8018,6 +8270,19 @@ function applySelectedRoadsideAssetProperties() {
   $('roadsideAssetHeight').value = $('selectedRoadsideAssetHeight').value;
   $('roadsideAssetOffsetHorizontal').value = $('selectedRoadsideAssetOffsetHorizontal').value;
   $('roadsideAssetOffsetVertical').value = $('selectedRoadsideAssetOffsetVertical').value;
+  [1, 2, 3, 4].forEach(index => {
+    const suffix = index === 1 ? '' : index;
+    if (!$(`selectedRoadsideAssetValue${suffix}Row`).hidden) {
+      $(`roadsideAssetValue${suffix}`).value =
+        $(`selectedRoadsideAssetValue${suffix}`).value.trim();
+    }
+  });
+  if (!$('selectedRoadsideAssetValueRow').hidden) {
+    $('roadsideAssetValue').dataset.userSet = 'true';
+  }
+  if (!$('selectedRoadsideAssetRouteNameRow').hidden) {
+    $('roadsideAssetRouteName').value = $('selectedRoadsideAssetRouteName').value.trim();
+  }
   $('roadsideAssetStation').dataset.userSet = 'true';
   $('roadsideAssetOffsetHorizontal').dataset.userSet = 'true';
   updateSelectedRoadsideAssetConfig();
@@ -8044,17 +8309,27 @@ function renderRoadsideAssetConfigList() {
       ? ''
       : `; sentido ${config.direction || 'vuelta'}`;
     const description = document.createElement('span');
+    const editableValues = [config.value, config.value2, config.value3, config.value4]
+      .filter(Boolean)
+      .join(' / ');
     const displayValue = config.type === 'sign-speed-limit' && config.value
       ? `${config.value} km/h`
-      : config.value;
+      : editableValues;
     const valueLabel = displayValue ? `; ${displayValue}` : '';
+    const definition = roadsideSignDefinitions.get(config.type);
+    const routeNameLabel = definition?.routeNameLabel && config.routeName
+      ? `; ${config.routeName}`
+      : '';
     const routeLabel = config.type === 'sign-km-marker' || config.type === 'sign-route-marker'
       ? `; red ${roadsideRouteClassLabels[config.routeClass] || roadsideRouteClassLabels.national}${config.routeCode ? `, ruta ${config.routeCode}` : ''}`
+      : '';
+    const supportStripeLabel = ['regulatory', 'warning'].includes(definition?.family)
+      ? `; franjas ${config.supportZone === 'urban' ? '0,30 m urbana' : '0,50 m rural'}`
       : '';
     const sizeLabel = config.type === 'light'
       ? ''
       : `; letras ${Math.round((config.textScale || 1) * 100)}%, símbolos ${Math.round((config.symbolScale || 1) * 100)}%`;
-    description.textContent = `${roadsideAssetDisplayLabel(config.type, config.routeClass)}${valueLabel}${routeLabel}; ${config.station.toFixed(2)} m; ${sideLabel}${directionLabel}; H ${config.horizontalOffset.toFixed(2)} m; V ${verticalOffset} m; altura ${config.height.toFixed(2)} m${sizeLabel}`;
+    description.textContent = `${roadsideAssetDisplayLabel(config.type, config.routeClass)}${routeNameLabel}${valueLabel}${routeLabel}${supportStripeLabel}; ${config.station.toFixed(2)} m; ${sideLabel}${directionLabel}; H ${config.horizontalOffset.toFixed(2)} m; V ${verticalOffset} m; altura ${config.height.toFixed(2)} m${sizeLabel}`;
     const actions = document.createElement('div');
     actions.className = 'roadside-asset-actions';
     const edit = document.createElement('button');
@@ -8178,8 +8453,15 @@ function saveRoadsideAssetConfig(configId = null) {
   const value = type === 'sign-km-marker' && valueInput.dataset.userSet !== 'true' && Number.isFinite(station)
     ? formatKilometerMarker(station)
     : valueInput.value.trim();
+  const extraValues = [2, 3, 4].map(index =>
+    $(`roadsideAssetValue${index}`).value.trim()
+  );
+  const routeName = definition?.routeNameLabel
+    ? $('roadsideAssetRouteName').value.trim()
+    : '';
   const routeClass = $('roadsideAssetRouteClass').value;
   const routeCode = $('roadsideAssetRouteCode').value.trim();
+  const supportZone = $('roadsideSupportZone').value;
   const count = isLight && configId === null
     ? Number.parseInt($('roadsideAssetCount').value, 10)
     : 1;
@@ -8211,12 +8493,38 @@ function saveRoadsideAssetConfig(configId = null) {
     setStatus('La progresiva y la cantidad deben quedar dentro del alineamiento cargado.');
     return;
   }
-  if (definition?.valueLabel && !value) {
-    setStatus(`Completa el campo "${definition.valueLabel}".`);
+  for (let index = 1; index <= 4; index += 1) {
+    const suffix = index === 1 ? '' : index;
+    const label = definition?.[`valueLabel${suffix}`];
+    const fieldValue = index === 1 ? value : extraValues[index - 2];
+    if (label && !fieldValue) {
+      setStatus(`Completa el campo "${label}".`);
+      return;
+    }
+  }
+  if (definition?.routeNameLabel && !routeName) {
+    setStatus(`Completa el campo "${definition.routeNameLabel}".`);
     return;
   }
   if (type === 'sign-speed-limit' && (!/^\d{1,3}$/.test(value) || Number(value) < 10 || Number(value) > 120 || Number(value) % 10 !== 0)) {
     setStatus('El límite de velocidad debe ser un múltiplo de 10 entre 10 y 120 km/h, según el Manual MTC.');
+    return;
+  }
+  if (['sign-speed-control-highway', 'sign-speed-control-segment'].includes(type) &&
+      (!/^\d{1,3}$/.test(value) || Number(value) < 1)) {
+    setStatus('Ingresa una velocidad numérica en km/h para el control del tramo.');
+    return;
+  }
+  if (type === 'legacy-r-30-1' && !/^\d{1,3}\s*[/;|]\s*\d{1,3}$/.test(value)) {
+    setStatus('Ingresa la velocidad máxima y mínima, separadas por “/”.');
+    return;
+  }
+  if ([
+    'legacy-r-30-2',
+    'legacy-r-30-3',
+    'legacy-r-30-4'
+  ].includes(type) && !/^\d{1,3}$/.test(value)) {
+    setStatus('Ingresa un valor numérico de velocidad en km/h.');
     return;
   }
   if (!Number.isFinite(height) || height < minimumHeight || height > maximumHeight) {
@@ -8243,9 +8551,14 @@ function saveRoadsideAssetConfig(configId = null) {
     side,
     direction: isLight ? null : $('roadsideAssetDirection').value,
     value: isKilometerMarker && automaticKilometerValue ? formatKilometerMarker(itemStation) : value,
+    value2: extraValues[0],
+    value3: extraValues[1],
+    value4: extraValues[2],
+    routeName,
     automaticKilometerValue,
     routeClass,
     routeCode,
+    supportZone,
     textScale: textScalePercent / 100,
     symbolScale: symbolScalePercent / 100
   }));

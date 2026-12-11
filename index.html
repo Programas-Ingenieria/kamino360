@@ -1227,6 +1227,15 @@
                     <select id="roadsideAssetType"></select>
                 </label>
                 <small id="roadsideAssetZoneNote" class="roadside-note"></small>
+                <div id="roadsideSupportZoneRow" hidden>
+                    <label>Zona de instalación del soporte:
+                        <select id="roadsideSupportZone">
+                            <option value="urban">Urbana — franjas de 0,30 m</option>
+                            <option value="rural" selected>Rural — franjas de 0,50 m</option>
+                        </select>
+                    </label>
+                    <small class="roadside-note">Aplicable a señales reglamentarias y preventivas según el Manual MTC.</small>
+                </div>
                 <div class="transform-row">
                     <label>Progresiva (m)
                         <input id="roadsideAssetStation" type="number" step="0.01" value="0" />
@@ -1261,6 +1270,22 @@
                 </div>
                 <label id="roadsideAssetValueRow" hidden><span id="roadsideAssetValueCaption"></span>
                     <input id="roadsideAssetValue" type="text" maxlength="18" />
+                </label>
+                <label id="roadsideAssetValue2Row" hidden>
+                    <span id="roadsideAssetValue2Caption"></span>
+                    <input id="roadsideAssetValue2" type="text" maxlength="18" />
+                </label>
+                <label id="roadsideAssetValue3Row" hidden>
+                    <span id="roadsideAssetValue3Caption"></span>
+                    <input id="roadsideAssetValue3" type="text" maxlength="18" />
+                </label>
+                <label id="roadsideAssetValue4Row" hidden>
+                    <span id="roadsideAssetValue4Caption"></span>
+                    <input id="roadsideAssetValue4" type="text" maxlength="18" />
+                </label>
+                <label id="roadsideAssetRouteNameRow" hidden>
+                    <span id="roadsideAssetRouteNameCaption"></span>
+                    <input id="roadsideAssetRouteName" type="text" maxlength="18" />
                 </label>
                 <div id="roadsideAssetRouteRow" hidden>
                     <label>Red vial:
@@ -1563,6 +1588,26 @@
                     <label>Elemento
                         <select id="selectedRoadsideAssetType"></select>
                     </label>
+                    <label id="selectedRoadsideAssetValueRow" hidden>
+                        <span id="selectedRoadsideAssetValueCaption"></span>
+                        <input id="selectedRoadsideAssetValue" type="text" maxlength="18" />
+                    </label>
+                    <label id="selectedRoadsideAssetValue2Row" hidden>
+                        <span id="selectedRoadsideAssetValue2Caption"></span>
+                        <input id="selectedRoadsideAssetValue2" type="text" maxlength="18" />
+                    </label>
+                    <label id="selectedRoadsideAssetValue3Row" hidden>
+                        <span id="selectedRoadsideAssetValue3Caption"></span>
+                        <input id="selectedRoadsideAssetValue3" type="text" maxlength="18" />
+                    </label>
+                    <label id="selectedRoadsideAssetValue4Row" hidden>
+                        <span id="selectedRoadsideAssetValue4Caption"></span>
+                        <input id="selectedRoadsideAssetValue4" type="text" maxlength="18" />
+                    </label>
+                    <label id="selectedRoadsideAssetRouteNameRow" hidden>
+                        <span id="selectedRoadsideAssetRouteNameCaption"></span>
+                        <input id="selectedRoadsideAssetRouteName" type="text" maxlength="18" />
+                    </label>
                     <div class="transform-row">
                         <label>Progresiva (m)
                             <input id="selectedRoadsideAssetStation" type="number" step="0.01" />
@@ -1689,7 +1734,7 @@
 		<a href="https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer" target="_blank"
 			rel="noopener noreferrer">Esri, Vantor, Earthstar Geographics y GIS User Community</a>
 	</div>
-	<script type="module" src="js/main.js?v=20261211-347"></script>
+	<script type="module" src="js/main.js?v=20261211-348"></script>
 </body>
 
 </html>
