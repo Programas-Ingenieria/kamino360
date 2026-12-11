@@ -999,7 +999,6 @@ const trafficVehicleSpecs = {
   krazMixer: { label: 'Camión mezclador KRAZ 250', color: 0x52775d, minimumSpacing: 12, dimensions: { width: 2.8, height: 3.5, length: 9.5 } },
   krazWaterTanker: { label: 'Camión cisterna de agua KRAZ 250', color: 0x456b7a, minimumSpacing: 12.5, dimensions: { width: 2.8, height: 3.5, length: 10.2 } },
   naftalTruck: { label: 'Camión cisterna Naftal', color: 0xd1a33a, minimumSpacing: 14, dimensions: { width: 2.55, height: 3.6, length: 12 } },
-  peterbiltTanker: { label: 'Tractocamión cisterna Peterbilt 579', color: 0x3b4146, minimumSpacing: 16, dimensions: { width: 2.6, height: 3.8, length: 14 } },
   ram2500PowerWagon: { label: 'RAM 2500 Power Wagon 2024', color: 0x56606a, minimumSpacing: 7.5, dimensions: { width: 2.15, height: 2, length: 5.9 } },
   scaniaP310: { label: 'Camión Scania P310', color: 0x3c6170, minimumSpacing: 11.5, dimensions: { width: 2.5, height: 3.2, length: 8.7 } },
   tatra815: { label: 'Camión volquete Tatra 815', color: 0xa39b73, minimumSpacing: 12, dimensions: { width: 2.5, height: 3.4, length: 9.3 } },
@@ -1007,14 +1006,12 @@ const trafficVehicleSpecs = {
   fordF150Raptor: { label: 'Ford F-150 Raptor R 2024', color: 0x62686c, minimumSpacing: 7.5, dimensions: { width: 2.2, height: 2, length: 5.9 } },
   bmwM3Touring: { label: 'BMW M3 CS Touring 2025', color: 0x38556b, minimumSpacing: 6, dimensions: { width: 1.95, height: 1.47, length: 4.8 } },
   fordTruck1917: { label: 'Camión Ford 1917', color: 0x75684c, minimumSpacing: 6.5, dimensions: { width: 1.9, height: 2.4, length: 4.3 } },
-  ram2500PowerWagonDetailed: { label: 'RAM 2500 Power Wagon 2024 (modelo validado)', color: 0x56606a, minimumSpacing: 7.5, dimensions: { width: 2.15, height: 2, length: 5.9 } },
   volvoL220h: { label: 'Cargador frontal Volvo L220H', color: 0xd5a62e, minimumSpacing: 12, dimensions: { width: 3.2, height: 4.5, length: 8.5 } },
   wheelLoader: { label: 'Cargador frontal con ruedas', color: 0xd5a62e, minimumSpacing: 11, dimensions: { width: 3, height: 3.8, length: 7.8 } },
   trackedExcavator: { label: 'Excavadora sobre orugas', color: 0xd5a62e, minimumSpacing: 12, dimensions: { width: 2.7, height: 3.8, length: 8 } },
   volvoFH12: { label: 'Tractocamión Volvo FH12', color: 0x5c6870, minimumSpacing: 15, dimensions: { width: 2.6, height: 3.8, length: 13.5 } },
   jcb3cx: { label: 'Retroexcavadora JCB 3CX', color: 0xd5a62e, minimumSpacing: 9, dimensions: { width: 2.4, height: 3.1, length: 6.3 } },
   compactTrackedExcavator: { label: 'Excavadora compacta sobre orugas', color: 0xd5a62e, minimumSpacing: 6, dimensions: { width: 1.6, height: 2.8, length: 4 } },
-  mototaxiHigh: { label: 'MotoTaxi de carrocería cerrada', color: 0xffc20a, minimumSpacing: 3.5, dimensions: { width: 1.35, height: 2.2, length: 2.8 } },
   thaiTukTuk: { label: 'Tuk-tuk de estilo tailandés', color: 0xd7b34b, minimumSpacing: 4, dimensions: { width: 1.4, height: 1.95, length: 3.05 } },
   jeepWrangler: { label: 'Jeep Wrangler', color: 0x5a6247, minimumSpacing: 6.5, dimensions: { width: 1.95, height: 1.9, length: 4.65 } }
 };
@@ -1175,12 +1172,6 @@ const trafficModelAssets = {
       Object_101: [0.986, 0, 0.165]
     }
   },
-  peterbiltTanker: {
-    sourcePath: '../Modelo Vehiculos/peterbilt_579_semi_truck_tanker.glb',
-    rotationY: Math.PI,
-    wheelMatcher: /^Object_(?:83|85|86|87|88|89|90|91|101|102|103|104|105|106|107|108|110|111|112|113|114)$/,
-    paintMaterialNames: ['body']
-  },
   ram2500PowerWagon: {
     sourcePath: '../Modelo Vehiculos/ram_2500_power_wagon_2024.glb',
     rotationY: Math.PI,
@@ -1260,16 +1251,6 @@ const trafficModelAssets = {
     },
     paintMaterialNames: ['Body_1', 'Body_2', 'Body_3']
   },
-  ram2500PowerWagonDetailed: {
-    sourcePath: '../Modelo Vehiculos/ram_2500_power_wagon_2024.glb',
-    rotationY: Math.PI,
-    wheelSplit: {
-      anchor: 'Object_136',
-      meshes: ['Wheel_70'],
-      wheelCount: 4
-    },
-    paintMaterialNames: ['bodypaint_A__tinted', 'lowerbodypaint__tinted', 'trunk_paint__tinted', 'doorpaint__tinted']
-  },
   volvoL220h: {
     sourcePath: '../Modelo Vehiculos/2014_volvo_l220h.glb',
     paintMaterialNames: ['Color_D04']
@@ -1319,12 +1300,6 @@ const trafficModelAssets = {
     sourcePath: '../Modelo Vehiculos/excavator_1.glb',
     wheelDetection: false,
     noWheelContacts: true
-  },
-  mototaxiHigh: {
-    sourcePath: '../Modelo Vehiculos/mototaxi_high.glb',
-    wheelDetection: false,
-    noWheelContacts: true,
-    paintMaterialNames: ['Material_27']
   },
   thaiTukTuk: {
     sourcePath: '../Modelo Vehiculos/thai_tuk-tuk_-_3d_model_pbr_real-time.glb',
@@ -2463,7 +2438,6 @@ const sceneModelCatalog = [
   { id: 'volvo-fh12-truck', label: 'Tractocamión Volvo FH12 (estático)', category: 'machinery', path: '../Modelo Vehiculos/volvo-fh12-_intercooler.glb', height: 3.8 },
   { id: 'jcb-3cx-backhoe', label: 'Retroexcavadora JCB 3CX', category: 'machinery', path: '../Modelo Vehiculos/jcb_backhoe_loader_3cx_tractor.glb', height: 3.1 },
   { id: 'compact-tracked-excavator', label: 'Excavadora compacta sobre orugas', category: 'machinery', path: '../Modelo Vehiculos/excavator_1.glb', height: 2.8 },
-  { id: 'mototaxi-high', label: 'MotoTaxi · carrocería cerrada (estático)', category: 'vehicles', path: '../Modelo Vehiculos/mototaxi_high.glb', height: 2.2 },
   { id: 'thai-tuk-tuk', label: 'Tuk-tuk · estilo tailandés (estático)', category: 'vehicles', path: '../Modelo Vehiculos/thai_tuk-tuk_-_3d_model_pbr_real-time.glb', height: 2.2 },
   { id: 'jeep-wrangler', label: 'Jeep Wrangler · todoterreno (estático)', category: 'vehicles', path: '../Modelo Vehiculos/jeep_wrangler_free.glb', height: 1.9 }
 ];
