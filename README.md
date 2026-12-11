@@ -40,6 +40,19 @@ Programa 2027/
    ```
    y abre `http://localhost:8080`.
 
+## Modelos de vehículos y Git LFS
+
+Los modelos `.glb` de `assets/models/` y `Modelo Vehiculos/` se almacenan con Git LFS para que los colaboradores puedan obtenerlos sin incluir los archivos binarios pesados directamente en Git.
+
+Instala Git LFS una vez en cada equipo y descarga los modelos del proyecto:
+
+```bash
+git lfs install
+git lfs pull
+```
+
+Al clonar el repositorio, instala Git LFS antes de clonar para que Git descargue los modelos automáticamente. Si no se descargan durante el clonado, ejecuta `git lfs pull` dentro del repositorio. Los cambios nuevos a modelos `.glb` se añadirán con el flujo normal de `git add`, `git commit` y `git push`.
+
 ## Orden de carga (según datos pedidos)
 
 | # | Dato | Formato | Cómo se usa |
