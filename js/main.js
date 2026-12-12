@@ -11344,8 +11344,9 @@ function renderSelectedObjectProperties(object) {
   $('selectedVehicleProperties').hidden = !vehicle;
   $('selectedObjectProperties').hidden = Boolean(vehicle);
   const materialSelect = $('selectedObjectMaterial');
+  const materialField = materialSelect?.closest('.netlify-select-field') || materialSelect?.closest('label');
   if (materialSelect && !vehicle) {
-    materialSelect.closest('label').hidden = false;
+    materialField.hidden = false;
     materialSelect.replaceChildren();
     const renderedKeys = new Set();
     const renderedLabels = new Set();
@@ -11377,7 +11378,7 @@ function renderSelectedObjectProperties(object) {
       : 'original';
     materialSelect.dataset.componentKey = component?.key || '';
   } else if (materialSelect) {
-    materialSelect.closest('label').hidden = true;
+    materialField.hidden = true;
   }
   if (vehicle) updateSelectedVehicleProperties(vehicle, true);
   const position = object.position;
@@ -11457,9 +11458,17 @@ let activeCameraView = 'Custom';
 function updateViewportViewLabel() {
   const label = $('viewportViewLabel');
   if (label) label.textContent = activeCameraView;
+  const currentView = Object.entries(standardCameraViews)
+    .find(([, view]) => view.label === activeCameraView)?.[0] || 'custom';
+  $('viewportViewCube')?.setAttribute('data-view', currentView);
   document.querySelectorAll('[data-camera-view]').forEach(button => {
     const view = standardCameraViews[button.dataset.cameraView];
     button.setAttribute('aria-checked', String(view?.label === activeCameraView));
+  });
+  document.querySelectorAll('#viewportViewCube [data-camera-view]').forEach(button => {
+    const view = standardCameraViews[button.dataset.cameraView];
+    button.classList.toggle('is-current', view?.label === activeCameraView);
+    button.setAttribute('aria-pressed', String(view?.label === activeCameraView));
   });
 }
 
@@ -13121,6 +13130,33 @@ function restoreObjectTransform(object, transform) {
 }
 
 // ---------- File loading ----------
+const ribbonLoadFileIds = ['fileLandXML', 'fileTerrain', 'fileAlign', 'fileProfile', 'fileCorridor', 'fileModel'];
+function validateRibbonLoadFiles() {
+  const selected = ribbonLoadFileIds
+    .map(id => ({ input: $(id), file: $(id)?.files?.[0] }))
+    .filter(({ file }) => file);
+  if (!selected.length) {
+    return { valid: false, message: 'Selecciona al menos un archivo antes de cargar los datos.' };
+  }
+
+  const errors = [];
+  selected.forEach(({ input, file }) => {
+    const allowedExtensions = (input.accept || '')
+      .split(',')
+      .map(value => value.trim().toLowerCase())
+      .filter(value => value.startsWith('.'));
+    const fileName = file.name.toLowerCase();
+    if (allowedExtensions.length && !allowedExtensions.some(extension => fileName.endsWith(extension))) {
+      errors.push(`${input.labels?.[0]?.textContent.trim() || input.id}: formato no admitido (${file.name}).`);
+    } else if (file.size === 0) {
+      errors.push(`${file.name} está vacío.`);
+    }
+  });
+
+  return errors.length
+    ? { valid: false, message: errors.join(' ') }
+    : { valid: true, message: '' };
+}
 async function handleLoad(options = null) {
   const overrides = options?.files && typeof options.files === 'object' ? options.files : null;
   const hasSelectedFiles = overrides
@@ -13743,6 +13779,7 @@ function applyProjectDisplaySettings(settings) {
 function setFileMenuStatus(message) {
   const status = $('fileMenuStatus');
   if (status) status.textContent = message;
+  showNoticeToast('Archivo', message);
 }
 
 function getCurrentProjectRecord() {
@@ -13819,6 +13856,13 @@ async function openRecentProject(id) {
 function closeFileMenu() {
   $('appFileMenu').hidden = true;
   $('appFileMenuButton').setAttribute('aria-expanded', 'false');
+  $('appFileMenuButton').classList.remove('is-current');
+}
+
+function setTitlebarCurrentButton(buttonId) {
+  document.querySelectorAll('#ribbon-titlebar .app-file-menu-button').forEach(button => {
+    button.classList.toggle('is-current', button.id === buttonId);
+  });
 }
 
 function downloadBlob(blob, filename) {
@@ -13922,12 +13966,25 @@ function exportViewportImage() {
 
 $('appFileMenuButton').addEventListener('click', () => {
   const menu = $('appFileMenu');
-  menu.hidden = !menu.hidden;
+  const isCurrent = $('appFileMenuButton').classList.contains('is-current');
+  if (!isCurrent) {
+    setCommandBarOpen(false);
+    setToolspaceOpen(false);
+  }
+  menu.hidden = isCurrent ? !menu.hidden : false;
   $('appFileMenuButton').setAttribute('aria-expanded', String(!menu.hidden));
+  setTitlebarCurrentButton(menu.hidden ? null : 'appFileMenuButton');
   if (!menu.hidden) refreshRecentProjects();
 });
 $('toolspaceToggle').addEventListener('click', () => {
-  setToolspaceOpen($('toolspacePanel').hidden);
+  const isCurrent = $('toolspaceToggle').classList.contains('is-current');
+  const open = isCurrent ? $('toolspacePanel').hidden : true;
+  if (open) {
+    closeFileMenu();
+    setCommandBarOpen(false);
+  }
+  setToolspaceOpen(open);
+  setTitlebarCurrentButton(open ? 'toolspaceToggle' : null);
 });
 $('toolspaceClose').addEventListener('click', () => setToolspaceOpen(false));
 $('toolspaceSearch').addEventListener('input', renderToolspace);
@@ -13960,11 +14017,91 @@ $('toolspaceSave').addEventListener('click', async () => {
   await saveProject();
   $('toolspaceProjectStatus').textContent = $('fileMenuStatus').textContent;
 });
+function showConfirmToast({ title, message, confirmLabel, onConfirm }) {
+  const region = $('toastRegion');
+  if (!region) return;
+  window.clearTimeout(noticeToastTimer);
+  region.replaceChildren();
+
+  const toast = document.createElement('section');
+  toast.className = 'app-toast';
+  toast.setAttribute('role', 'alertdialog');
+  toast.setAttribute('aria-modal', 'false');
+  toast.setAttribute('aria-labelledby', 'appToastTitle');
+  toast.setAttribute('aria-describedby', 'appToastMessage');
+
+  const heading = document.createElement('h2');
+  heading.className = 'app-toast-heading';
+  heading.id = 'appToastTitle';
+  const icon = document.createElement('span');
+  icon.className = 'app-toast-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = '↻';
+  heading.append(icon, document.createTextNode(title));
+
+  const description = document.createElement('p');
+  description.className = 'app-toast-message';
+  description.id = 'appToastMessage';
+  description.textContent = message;
+
+  const actions = document.createElement('div');
+  actions.className = 'app-toast-actions';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.textContent = 'Cancelar';
+  cancel.addEventListener('click', () => region.replaceChildren());
+  const confirm = document.createElement('button');
+  confirm.type = 'button';
+  confirm.className = 'app-toast-confirm';
+  confirm.textContent = confirmLabel;
+  confirm.addEventListener('click', onConfirm);
+  actions.append(cancel, confirm);
+  toast.append(heading, description, actions);
+  region.append(toast);
+  cancel.focus();
+  toast.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      region.replaceChildren();
+      $('fileMenuNew').focus();
+    }
+  });
+}
+let noticeToastTimer = 0;
+function showNoticeToast(title, message) {
+  const region = $('toastRegion');
+  if (!region) return;
+  window.clearTimeout(noticeToastTimer);
+  region.replaceChildren();
+  const toast = document.createElement('section');
+  toast.className = 'app-toast app-toast-notice';
+  toast.setAttribute('role', 'status');
+  const heading = document.createElement('h2');
+  heading.className = 'app-toast-heading';
+  const icon = document.createElement('span');
+  icon.className = 'app-toast-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = '✓';
+  heading.append(icon, document.createTextNode(title));
+  const description = document.createElement('p');
+  description.className = 'app-toast-message';
+  description.textContent = message;
+  toast.append(heading, description);
+  region.append(toast);
+  noticeToastTimer = window.setTimeout(() => {
+    if (region.firstElementChild === toast) region.replaceChildren();
+  }, 5000);
+}
 $('fileMenuNew').addEventListener('click', () => {
-  if (window.confirm('¿Crear un proyecto nuevo? Se reiniciará la vista actual.')) window.location.reload();
+  showConfirmToast({
+    title: 'Crear un proyecto nuevo',
+    message: 'La vista actual se reiniciará. Guarda los cambios que quieras conservar antes de continuar.',
+    confirmLabel: 'Crear proyecto',
+    onConfirm: () => window.location.reload()
+  });
 });
 $('fileMenuOpen').addEventListener('click', () => {
   closeFileMenu();
+  setFileMenuStatus('Selecciona un archivo de proyecto MIU para abrir.');
   $('fileOpenProject').click();
 });
 $('fileMenuSave').addEventListener('click', saveProject);
@@ -13978,9 +14115,10 @@ $('fileOpenProject').addEventListener('change', event => {
 });
 $('fileMenuImport').addEventListener('click', () => {
   closeFileMenu();
+  setFileMenuStatus('Selecciona los archivos de datos que quieres importar.');
   $('fileMenuImportInput').click();
 });
-$('fileMenuImportInput').addEventListener('change', event => {
+$('fileMenuImportInput').addEventListener('change', async event => {
   const file = event.target.files[0];
   event.target.value = '';
   if (!file) return;
@@ -13990,7 +14128,8 @@ $('fileMenuImportInput').addEventListener('change', event => {
     : /\.(?:csv|txt)$/.test(name)
       ? 'fileAlign'
       : 'fileLandXML';
-  handleLoad({ files: { [field]: file } });
+  await handleLoad({ files: { [field]: file } });
+  showNoticeToast('Importación', $('status').textContent || 'Datos importados.');
 });
 document.addEventListener('pointerdown', event => {
   if (!$('appFileMenu').hidden && !$('appFileMenu').contains(event.target) && event.target !== $('appFileMenuButton')) {
@@ -14012,9 +14151,19 @@ document.addEventListener('keydown', event => {
   }
 });
 setToolspaceOpen(true);
+setTitlebarCurrentButton('toolspaceToggle');
 refreshRecentProjects();
 
-$('btnLoad').addEventListener('click', handleLoad);
+$('btnLoad').addEventListener('click', async () => {
+  const validation = validateRibbonLoadFiles();
+  if (!validation.valid) {
+    setStatus(validation.message);
+    showNoticeToast('Revisa los archivos', validation.message);
+    return;
+  }
+  await handleLoad();
+  showNoticeToast('Carga de datos', $('status').textContent || 'Proceso de carga finalizado.');
+});
 $('btnAddTraffic').addEventListener('click', addTrafficConfig);
 $('btnAddGuardrail').addEventListener('click', addGuardrailConfig);
 $('btnAddRoadsideAsset').addEventListener('click', addRoadsideAssetConfig);
@@ -14092,6 +14241,228 @@ $('vehicleType').addEventListener('change', event => {
   const minimumSpacing = trafficVehicleSpecs[event.target.value]?.minimumSpacing || 1;
   $('vehicleSpacing').min = String(minimumSpacing);
 });
+
+function enhanceNetlifySelect(select) {
+  if (select.classList.contains('netlify-select-native')) return;
+  if (!select.id) select.id = `netlifySelect${document.querySelectorAll('.netlify-select').length + 1}`;
+  const label = select.closest('label');
+  const labelCopy = label?.cloneNode(true);
+  labelCopy?.querySelectorAll('select').forEach(control => control.remove());
+  const visibleLabelText = labelCopy?.textContent.trim() || '';
+  const labelText = select.getAttribute('aria-label') || visibleLabelText || select.id || 'Seleccionar';
+  const field = document.createElement('div');
+  field.className = 'netlify-select-field';
+  const wrapper = document.createElement('div');
+  wrapper.className = 'netlify-select';
+  if (label) {
+    label.htmlFor = select.id;
+    label.before(field);
+    field.append(label, wrapper);
+    field.hidden = label.hidden;
+    const labelObserver = new MutationObserver(() => { field.hidden = label.hidden; });
+    labelObserver.observe(label, { attributes: true, attributeFilter: ['hidden'] });
+  } else {
+    select.before(wrapper);
+  }
+  wrapper.append(select);
+  select.classList.add('netlify-select-native');
+  select.tabIndex = -1;
+  select.setAttribute('aria-hidden', 'true');
+
+  const trigger = document.createElement('button');
+  trigger.className = 'netlify-select-trigger';
+  trigger.type = 'button';
+  trigger.setAttribute('role', 'combobox');
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.setAttribute('aria-label', labelText);
+  wrapper.append(trigger);
+
+  const listbox = document.createElement('div');
+  listbox.className = 'netlify-select-listbox';
+  listbox.id = `${select.id}Options`;
+  listbox.setAttribute('role', 'listbox');
+  listbox.setAttribute('aria-label', labelText);
+  listbox.hidden = true;
+  document.body.append(listbox);
+  trigger.setAttribute('aria-controls', listbox.id);
+
+  const optionRows = [];
+  let activeIndex = Math.max(0, select.selectedIndex);
+  let typeahead = '';
+  let typeaheadTimer;
+
+  const syncSelection = () => {
+    const selected = select.options[select.selectedIndex];
+    trigger.textContent = selected?.textContent.trim() || 'Seleccionar vehículo';
+    optionRows.forEach(({ option, row }, index) => {
+      const isSelected = option.value === select.value;
+      row.setAttribute('aria-selected', String(isSelected));
+      row.classList.toggle('is-selected', isSelected);
+      if (isSelected) activeIndex = index;
+    });
+  };
+
+  const setActive = index => {
+    if (!optionRows.length) return;
+    activeIndex = (index + optionRows.length) % optionRows.length;
+    optionRows.forEach(({ row }, rowIndex) => row.classList.toggle('is-active', rowIndex === activeIndex));
+    const activeRow = optionRows[activeIndex]?.row;
+    if (activeRow) {
+      trigger.setAttribute('aria-activedescendant', activeRow.id);
+      activeRow.scrollIntoView({ block: 'nearest' });
+    }
+  };
+
+  const positionListbox = () => {
+    const bounds = trigger.getBoundingClientRect();
+    const roomBelow = window.innerHeight - bounds.bottom - 12;
+    const roomAbove = bounds.top - 12;
+    const openAbove = roomBelow < Math.min(220, roomAbove) && roomAbove > roomBelow;
+    const available = Math.max(120, Math.min(320, openAbove ? roomAbove : roomBelow));
+    listbox.style.left = `${Math.max(8, Math.min(bounds.left, window.innerWidth - bounds.width - 8))}px`;
+    listbox.style.width = `${bounds.width}px`;
+    listbox.style.maxHeight = `${available}px`;
+    listbox.style.top = openAbove ? 'auto' : `${bounds.bottom + 5}px`;
+    listbox.style.bottom = openAbove ? `${window.innerHeight - bounds.top + 5}px` : 'auto';
+  };
+
+  const close = (restoreFocus = false) => {
+    listbox.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.removeAttribute('aria-activedescendant');
+    wrapper.classList.remove('is-open');
+    if (restoreFocus) trigger.focus();
+  };
+
+  const open = () => {
+    if (!listbox.hidden) return;
+    listbox.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+    wrapper.classList.add('is-open');
+    syncSelection();
+    positionListbox();
+    setActive(activeIndex);
+  };
+
+  const choose = index => {
+    const item = optionRows[index];
+    if (!item || item.option.disabled || item.option.parentElement.disabled) return;
+    select.value = item.option.value;
+    select.dispatchEvent(new Event('input', { bubbles: true }));
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    syncSelection();
+    close(true);
+  };
+
+  let rowIndex = 0;
+  const appendOption = option => {
+    const row = document.createElement('div');
+    row.className = 'netlify-select-option';
+    row.id = `${listbox.id}-option-${rowIndex++}`;
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', 'false');
+    row.textContent = option.textContent.trim();
+    row.classList.toggle('is-disabled', option.disabled || option.parentElement.disabled);
+    row.addEventListener('pointerenter', () => {
+      const index = optionRows.findIndex(item => item.row === row);
+      if (index >= 0) setActive(index);
+    });
+    row.addEventListener('click', () => choose(optionRows.findIndex(item => item.row === row)));
+    listbox.append(row);
+    optionRows.push({ option, row });
+  };
+
+  const renderOptions = () => {
+    listbox.replaceChildren();
+    optionRows.length = 0;
+    rowIndex = 0;
+    Array.from(select.children).forEach(child => {
+      if (child instanceof HTMLOptGroupElement) {
+        const groupLabel = document.createElement('div');
+        groupLabel.className = 'netlify-select-group-label';
+        groupLabel.textContent = child.label;
+        listbox.append(groupLabel);
+        Array.from(child.children).forEach(appendOption);
+      } else if (child instanceof HTMLOptionElement) {
+        appendOption(child);
+      }
+    });
+    activeIndex = Math.max(0, select.selectedIndex);
+    syncSelection();
+    if (!listbox.hidden) setActive(activeIndex);
+  };
+
+  trigger.addEventListener('click', () => listbox.hidden ? open() : close());
+  trigger.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (listbox.hidden) open();
+      setActive(activeIndex + (event.key === 'ArrowDown' ? 1 : -1));
+    } else if (event.key === 'Home' && !listbox.hidden) {
+      event.preventDefault();
+      setActive(0);
+    } else if (event.key === 'End' && !listbox.hidden) {
+      event.preventDefault();
+      setActive(optionRows.length - 1);
+    } else if ((event.key === 'Enter' || event.key === ' ') && !listbox.hidden) {
+      event.preventDefault();
+      choose(activeIndex);
+    } else if (event.key === 'Escape' && !listbox.hidden) {
+      event.preventDefault();
+      close(true);
+    } else if (event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      typeahead += event.key.toLocaleLowerCase();
+      window.clearTimeout(typeaheadTimer);
+      typeaheadTimer = window.setTimeout(() => { typeahead = ''; }, 650);
+      const match = optionRows.findIndex(({ option }) => option.textContent.trim().toLocaleLowerCase().startsWith(typeahead));
+      if (match >= 0) {
+        if (listbox.hidden) open();
+        setActive(match);
+      }
+    }
+  });
+  select.addEventListener('change', syncSelection);
+  const optionObserver = new MutationObserver(renderOptions);
+  optionObserver.observe(select, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ['disabled', 'label', 'value', 'selected']
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!wrapper.contains(event.target) && !listbox.contains(event.target)) close();
+  });
+  window.addEventListener('resize', () => { if (!listbox.hidden) positionListbox(); });
+  window.addEventListener('scroll', event => {
+    if (listbox.hidden) return;
+    if (event.target === listbox) {
+      positionListbox();
+      return;
+    }
+    close();
+  }, true);
+  renderOptions();
+}
+
+const enhanceSelectsIn = root => {
+  root.querySelectorAll('select:not(.netlify-select-native)').forEach(enhanceNetlifySelect);
+};
+const observeSelectsIn = root => {
+  if (!root) return;
+  enhanceSelectsIn(root);
+  const observer = new MutationObserver(records => {
+    records.forEach(record => record.addedNodes.forEach(node => {
+      if (!(node instanceof Element)) return;
+      if (node.matches('select')) enhanceNetlifySelect(node);
+      enhanceSelectsIn(node);
+    }));
+  });
+  observer.observe(root, { childList: true, subtree: true });
+};
+observeSelectsIn($('panel'));
+observeSelectsIn($('ribbonToolsFlyout'));
 $('vehiclePlacement').addEventListener('change', event => {
   $('vehicleStationRow').hidden = event.target.value !== 'custom';
 });
@@ -14868,6 +15239,7 @@ function closeRibbonFlyouts() {
 function setToolspaceOpen(open) {
   $('toolspacePanel').hidden = !open;
   $('toolspaceToggle').setAttribute('aria-expanded', String(open));
+  if (!open) $('toolspaceToggle').classList.remove('is-current');
   document.body.classList.toggle('toolspace-open', open);
   if (open) renderToolspace();
   else $('toolspaceToggle').focus();
@@ -15672,6 +16044,9 @@ function renderToolspace() {
   applyToolspaceVisibilityOverrides(false);
 }
 
+function setToolSidebarIcon(iconId, symbolId) {
+  $(`${iconId}Icon`).setAttribute('href', `assets/icons/tabler-ribbon.svg?v=20261211-6#${symbolId}`);
+}
 function setToolSidebarOpen(open) {
   const sidebar = $('ribbonToolsFlyout');
   sidebar.hidden = !open;
@@ -15682,11 +16057,12 @@ function setToolSidebarOpen(open) {
   $('toolSidebarMinimize').setAttribute('aria-expanded', String(open));
   $('toolSidebarMinimize').setAttribute('aria-label', open ? 'Minimizar herramientas' : 'Mostrar herramientas');
   $('toolSidebarMinimize').title = open ? 'Minimizar' : 'Mostrar';
-  $('toolSidebarMinimize').textContent = open ? '−' : '□';
+  setToolSidebarIcon('toolSidebarMinimize', open ? 'tabler-minus' : 'tabler-layout-sidebar-left-expand');
   $('toolSidebarMaximize').setAttribute('aria-pressed', 'false');
   $('toolSidebarMaximize').setAttribute('aria-label', 'Ampliar panel de herramientas');
   $('toolSidebarMaximize').title = 'Ampliar';
-  $('toolSidebarMaximize').textContent = '□';
+  setToolSidebarIcon('toolSidebarMaximize', 'tabler-arrows-maximize');
+  syncCreateToolButtonStates();
 }
 function toggleToolSidebarMinimized() {
   const sidebar = $('ribbonToolsFlyout');
@@ -15701,7 +16077,7 @@ function toggleToolSidebarMinimized() {
   $('toolSidebarMinimize').setAttribute('aria-expanded', String(!minimized));
   $('toolSidebarMinimize').setAttribute('aria-label', minimized ? 'Mostrar herramientas' : 'Minimizar herramientas');
   $('toolSidebarMinimize').title = minimized ? 'Mostrar' : 'Minimizar';
-  $('toolSidebarMinimize').textContent = minimized ? '□' : '−';
+  setToolSidebarIcon('toolSidebarMinimize', minimized ? 'tabler-layout-sidebar-left-expand' : 'tabler-minus');
   $('toolSidebarMaximize').setAttribute('aria-pressed', 'false');
   $('toolSidebarMaximize').setAttribute('aria-label', 'Ampliar panel de herramientas');
   $('toolSidebarMaximize').title = 'Ampliar';
@@ -15717,11 +16093,11 @@ function toggleToolSidebarMaximized() {
   $('toolSidebarMinimize').setAttribute('aria-expanded', 'true');
   $('toolSidebarMinimize').setAttribute('aria-label', 'Minimizar herramientas');
   $('toolSidebarMinimize').title = 'Minimizar';
-  $('toolSidebarMinimize').textContent = '−';
+  setToolSidebarIcon('toolSidebarMinimize', 'tabler-minus');
   $('toolSidebarMaximize').setAttribute('aria-pressed', String(maximized));
   $('toolSidebarMaximize').setAttribute('aria-label', maximized ? 'Restaurar ancho del panel de herramientas' : 'Ampliar panel de herramientas');
   $('toolSidebarMaximize').title = maximized ? 'Restaurar ancho' : 'Ampliar';
-  $('toolSidebarMaximize').textContent = maximized ? '❐' : '□';
+  setToolSidebarIcon('toolSidebarMaximize', maximized ? 'tabler-arrows-minimize' : 'tabler-arrows-maximize');
 }
 function toggleRibbonFlyout(flyoutId, buttonId) {
   const shouldOpen = $(flyoutId).hidden;
@@ -15767,9 +16143,28 @@ const createToolDetailsByButton = {
   ribbonAddSubassemblyLink: 'subassemblyComposerDetails',
   ribbonAddSubassemblyShape: 'subassemblyComposerDetails'
 };
+let activeCreateToolButtonId = null;
+function syncCreateToolButtonStates() {
+  const sidebarOpen = !$('ribbonToolsFlyout').hidden;
+  const createTabActive = $('ribbonTabCreate').getAttribute('aria-selected') === 'true';
+  Object.keys(createToolDetailsByButton).forEach(buttonId => {
+    $(buttonId).setAttribute('aria-pressed', String(
+      sidebarOpen && createTabActive && activeCreateToolButtonId === buttonId
+    ));
+  });
+}
+Object.entries(createToolDetailsByButton).forEach(([buttonId, detailId]) => {
+  $(detailId).addEventListener('toggle', () => {
+    if (activeCreateToolButtonId === buttonId && !$(detailId).open) {
+      activeCreateToolButtonId = null;
+      syncCreateToolButtonStates();
+    }
+  });
+});
 function openCreateTool(buttonId, detailId) {
   const detail = $(detailId);
   if (!detail) throw new Error(`No se encontró la sección de creación "${detailId}".`);
+  activeCreateToolButtonId = buttonId;
   const corridorDetails = new Set(['subassemblyComposerDetails', 'corridorComponentDetails']);
   Object.values(createToolDetailsByButton).forEach(id => {
     if (corridorDetails.has(id) && corridorDetails.has(detailId)) {
@@ -15778,10 +16173,8 @@ function openCreateTool(buttonId, detailId) {
     }
     $(id).open = id === detailId;
   });
-  Object.keys(createToolDetailsByButton).forEach(id => {
-    $(id).setAttribute('aria-pressed', String(id === buttonId));
-  });
   setToolSidebarOpen(true);
+  syncCreateToolButtonStates();
   detail.scrollIntoView({ block: 'nearest' });
   detail.querySelector('summary')?.focus();
 }
@@ -15793,6 +16186,7 @@ function activateRibbonTab(activeTab, focus = false) {
     $(tab.getAttribute('aria-controls')).hidden = !active;
   });
   if (activeTab.id !== 'ribbonTabCreate') {
+    activeCreateToolButtonId = null;
     Object.keys(createToolDetailsByButton).forEach(id => {
       $(id).setAttribute('aria-pressed', 'false');
     });
@@ -15866,7 +16260,8 @@ Object.entries(createToolDetailsByButton).forEach(([buttonId, detailId]) => {
     }[buttonId];
     if (action) {
       action();
-      $(buttonId).setAttribute('aria-pressed', 'false');
+      if (activeCreateToolButtonId === buttonId) activeCreateToolButtonId = null;
+      syncCreateToolButtonStates();
     }
   });
 });
@@ -15958,9 +16353,7 @@ const syncRibbonFarAreasButton = () => {
 syncRibbonFarAreasButton();
 $('chkFarAreas').addEventListener('change', syncRibbonFarAreasButton);
 $('btnLoad').addEventListener('click', () => {
-  const hasFile = ['fileLandXML', 'fileTerrain', 'fileAlign', 'fileProfile', 'fileCorridor', 'fileModel']
-    .some(id => $(id).files[0]);
-  if (hasFile) closeRibbonFlyouts();
+  if (validateRibbonLoadFiles().valid) closeRibbonFlyouts();
 });
 document.querySelectorAll('.ribbon-flyout-close').forEach(button => {
   button.addEventListener('click', () => {
@@ -16219,6 +16612,7 @@ const commandAliases = {
   PLAY: 'btnPlay',
   REPRODUCIR: 'btnPlay',
   PAUSE: 'btnPause',
+  PAUSA: 'btnPause',
   PAUSAR: 'btnPause',
   STOP: 'btnStop',
   DETENER: 'btnStop',
@@ -16226,6 +16620,12 @@ const commandAliases = {
   ENFOCAR: 'btnFocus',
   FOCUSTERRAIN: 'btnFocusTerrain',
   ENFOCAR_TERRENO: 'btnFocusTerrain',
+  SECCION: 'btnToggleStationOverlay',
+  SECCIONPK: 'btnToggleStationOverlay',
+  CROSSSECTION: 'btnToggleStationOverlay',
+  PERFIL: 'btnOpenLongitudinalProfile',
+  PERFILLONGITUDINAL: 'btnOpenLongitudinalProfile',
+  LONGITUDINALPROFILE: 'btnOpenLongitudinalProfile',
   LOAD: 'hudLoad',
   CARGAR: 'hudLoad',
   OPEN: 'fileMenuOpen',
@@ -16266,6 +16666,14 @@ function openCommandAnalyzePanel(detailIds = [], focusId = null) {
   else target?.focus();
 }
 
+function activateCommandRibbonTab(tabId) {
+  const tab = $(tabId);
+  if (!tab) throw new Error(`No se encontró la pestaña "${tabId}".`);
+  closeRibbonFlyouts();
+  activateRibbonTab(tab);
+  setStatus(`Pestaña "${tab.textContent.trim()}" activada.`);
+}
+
 function openCommandCreatePanel(buttonId) {
   const detailId = createToolDetailsByButton[buttonId];
   if (!detailId) throw new Error(`No se encontró la herramienta "${buttonId}".`);
@@ -16273,7 +16681,19 @@ function openCommandCreatePanel(buttonId) {
   openCreateTool(buttonId, detailId);
 }
 
+function executeAddRoadMarkingsCommand() {
+  activateCommandRibbonTab('ribbonTabCreate');
+  clickCommandButton('ribbonAddMarkings');
+}
+
 const commandPanelActions = {
+  ADMINISTRAR: () => activateCommandRibbonTab('ribbonTabManage'),
+  MANAGE: () => activateCommandRibbonTab('ribbonTabManage'),
+  CREAR: () => activateCommandRibbonTab('ribbonTabCreate'),
+  CREATE: () => activateCommandRibbonTab('ribbonTabCreate'),
+  ENSAMBLAJES: () => activateCommandRibbonTab('ribbonTabAssemblies'),
+  ASSEMBLIES: () => activateCommandRibbonTab('ribbonTabAssemblies'),
+  CREARENSAMBLAJES: () => activateCommandRibbonTab('ribbonTabAssemblies'),
   SATELITE: () => openCommandAnalyzePanel(['satelliteImageryDetails']),
   MAPASATELITAL: () => openCommandAnalyzePanel(['satelliteImageryDetails']),
   IMAGENSATELITAL: () => openCommandAnalyzePanel(['satelliteImageryDetails']),
@@ -16297,19 +16717,28 @@ const commandPanelActions = {
   MODELO3D: () => openCommandCreatePanel('ribbonOpenModel'),
   MARCAS: () => openCommandCreatePanel('ribbonAddMarkings'),
   MARCASDEVIA: () => openCommandCreatePanel('ribbonAddMarkings'),
+  ANADIR: () => executeAddRoadMarkingsCommand(),
+  ANADIRMARCA: () => executeAddRoadMarkingsCommand(),
+  ANADIRMARCAR: () => executeAddRoadMarkingsCommand(),
+  ANADIRMARCAS: () => executeAddRoadMarkingsCommand(),
+  ADDMARKINGS: () => executeAddRoadMarkingsCommand(),
+  MARKINGS: () => executeAddRoadMarkingsCommand(),
   SUBENSAMBLAJE: () => openCommandCreatePanel('ribbonOpenSubassembly'),
   PRESENTAR: () => activateRibbonTab($('ribbonTabPresent')),
+  COMPARTIR: () => activateCommandRibbonTab('ribbonTabPresent'),
+  PRESENTARCOMPARTIR: () => activateCommandRibbonTab('ribbonTabPresent'),
   NAVEGACION: () => activateRibbonTab($('ribbonTabPresent'))
 };
 const commandHelp = [
-  'Comandos: ORBIT/WALK/DRIVE, ZOOM (Z) abre zoom por ventana; ZOOM WINDOW, EXTENTS/PREVIOUS/IN/OUT/OBJECT o ZOOM <escala>X, aliases ZE/ZP/ZI/ZO, PLAY/PAUSE/STOP, FOCUS, LOAD/OPEN/IMPORT, SAVE/SAVEAS, EXPORT/EXPORTIMAGE, UNDO/REDO.',
-  'SATÉLITE, CORREDOR, MATERIALES, ÁRBOLES, VEHÍCULOS, GUARDAVÍAS, POSTES, MODELO y MARCAS abren sus paneles de propiedades.',
+  'Pestañas: ADMINISTRAR, CREAR, CREAR ENSAMBLAJES, ANALIZAR y PRESENTAR/COMPARTIR. Administrar: ORBIT/WALK/DRIVE, SECCION/SECCIONPK, PERFIL/PERFILLONGITUDINAL, ZOOM (Z) abre zoom por ventana; ZOOM WINDOW, EXTENTS/PREVIOUS/IN/OUT/OBJECT o ZOOM <escala>X, aliases ZE/ZP/ZI/ZO, PLAY/PAUSE/STOP, FOCUS, LOAD/OPEN/IMPORT, SAVE/SAVEAS, EXPORT/EXPORTIMAGE, UNDO/REDO.',
+  'SATÉLITE, CORREDOR, MATERIALES, ÁRBOLES, VEHÍCULOS, GUARDAVÍAS, POSTES, MODELO y MARCAS abren sus paneles; AÑADIR MARCAS ejecuta la acción de añadir.',
   'También puedes usar aliases en español, CLICK <id> para botones, SET <id> <valor> y SHOW/HIDE/TOGGLE <id> para casillas.'
 ].join(' ');
 
 function setCommandBarOpen(open) {
   commandForm.hidden = !open;
   $('commandBarToggle').setAttribute('aria-expanded', String(open));
+  if (!open) $('commandBarToggle').classList.remove('is-current');
   if (open) {
     restoreCommandBarPosition();
     commandInput.focus();
@@ -16319,12 +16748,13 @@ function setCommandBarOpen(open) {
 function applyCommandBarPosition(left, top) {
   const barRect = commandForm.getBoundingClientRect();
   const hintWidth = commandBarHint.scrollWidth + 14;
-  const hintHeight = commandBarHint.offsetHeight + 3;
+  const hintHeight = commandBarHint.offsetHeight + 10;
   const rightExtent = Math.max(barRect.width, hintWidth);
   const maxLeft = Math.max(0, window.innerWidth - rightExtent);
-  const maxTop = Math.max(0, window.innerHeight - barRect.height - hintHeight);
+  const minTop = hintHeight;
+  const maxTop = Math.max(minTop, window.innerHeight - barRect.height - 8);
   const boundedLeft = Math.min(Math.max(0, left), maxLeft);
-  const boundedTop = Math.min(Math.max(0, top), maxTop);
+  const boundedTop = Math.min(Math.max(minTop, top), maxTop);
   commandForm.style.left = `${boundedLeft}px`;
   commandForm.style.top = `${boundedTop}px`;
   commandForm.style.right = 'auto';
@@ -16581,22 +17011,88 @@ function repeatLastCommand() {
   }
 }
 
-commandForm.addEventListener('submit', event => {
+let commandExecutionFeedbackTimer = 0;
+function triggerCommandPixelBurst() {
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  const button = $('commandExecuteButton');
+  const bounds = button.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return;
+
+  document.getElementById('commandPixelBurstLayer')?.remove();
+  const layer = document.createElement('div');
+  layer.id = 'commandPixelBurstLayer';
+  layer.setAttribute('aria-hidden', 'true');
+  const palette = ['#32e6e2', '#05bdba', '#014847', '#7cfff3'];
+  const particleCount = 64;
+  for (let index = 0; index < particleCount; index++) {
+    const particle = document.createElement('i');
+    particle.className = 'command-pixel';
+    const originX = bounds.left + bounds.width * (0.18 + Math.random() * 0.64);
+    const originY = bounds.top + bounds.height * (0.2 + Math.random() * 0.6);
+    const angle = Math.random() * Math.PI * 2;
+    const distance = 38 + Math.random() * 142;
+    const horizontal = Math.cos(angle) * distance * 1.15;
+    const vertical = Math.sin(angle) * distance * 0.8;
+    particle.style.left = `${originX}px`;
+    particle.style.top = `${originY}px`;
+    particle.style.setProperty('--pixel-x', `${horizontal.toFixed(1)}px`);
+    particle.style.setProperty('--pixel-y', `${vertical.toFixed(1)}px`);
+    particle.style.setProperty('--pixel-size', `${2 + Math.random() * 3}px`);
+    particle.style.setProperty('--pixel-duration', `${520 + Math.random() * 420}ms`);
+    particle.style.setProperty('--pixel-delay', `${Math.random() * 75}ms`);
+    particle.style.setProperty('--pixel-color', palette[Math.floor(Math.random() * palette.length)]);
+    layer.append(particle);
+  }
+  document.body.append(layer);
+  window.setTimeout(() => layer.remove(), 1100);
+}
+commandForm.addEventListener('submit', async event => {
   event.preventDefault();
   const command = commandInput.value.trim();
   if (!command) return;
   if (commandEntries[commandEntries.length - 1] !== command) commandEntries.push(command);
   commandEntryIndex = commandEntries.length;
+  const executeButton = $('commandExecuteButton');
+  triggerCommandPixelBurst();
+  executeButton.disabled = true;
+  executeButton.setAttribute('aria-busy', 'true');
+  commandForm.classList.remove('is-command-success', 'is-command-error');
+  commandForm.classList.add('is-command-running');
+  executeButton.classList.remove('is-command-success', 'is-command-error');
+  executeButton.classList.add('is-command-running');
+  await new Promise(resolve => window.requestAnimationFrame(() => window.setTimeout(resolve, 32)));
+  let succeeded = false;
   try {
     executeCommand(command);
     lastSuccessfulCommand = command;
+    succeeded = true;
   } catch (error) {
     setStatus(error.message);
   }
+  commandForm.classList.remove('is-command-running');
+  commandForm.classList.add(succeeded ? 'is-command-success' : 'is-command-error');
+  executeButton.classList.remove('is-command-running');
+  executeButton.classList.add(succeeded ? 'is-command-success' : 'is-command-error');
+  executeButton.disabled = false;
+  executeButton.removeAttribute('aria-busy');
+  window.clearTimeout(commandExecutionFeedbackTimer);
+  commandExecutionFeedbackTimer = window.setTimeout(() => {
+    commandForm.classList.remove('is-command-success', 'is-command-error');
+    executeButton.classList.remove('is-command-success', 'is-command-error');
+  }, 620);
   commandInput.value = '';
   commandInput.focus();
 });
-$('commandBarToggle').addEventListener('click', () => setCommandBarOpen(commandForm.hidden));
+$('commandBarToggle').addEventListener('click', () => {
+  const isCurrent = $('commandBarToggle').classList.contains('is-current');
+  const open = isCurrent ? commandForm.hidden : true;
+  if (open) {
+    closeFileMenu();
+    setToolspaceOpen(false);
+  }
+  setCommandBarOpen(open);
+  setTitlebarCurrentButton(open ? 'commandBarToggle' : null);
+});
 $('commandBarClose').addEventListener('click', () => setCommandBarOpen(false));
 commandInput.addEventListener('keydown', event => {
   if (event.key === 'ArrowUp') {

@@ -4,6 +4,7 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
     <title>Kamino 360°</title>
     <script type="importmap">
       {
@@ -13,27 +14,30 @@
         }
       }
     </script>
-    <link rel="stylesheet" href="css/tailwind.css?v=20261210-6" />
-    <link rel="stylesheet" href="css/style.css?v=20261210-8" />
+    <link rel="stylesheet" href="css/tailwind.css?v=20261211-15" />
+    <link rel="stylesheet" href="css/style.css?v=20261211-51" />
 </head>
 
 <body class="m-0 overflow-hidden bg-black font-sans">
     <div id="app-ribbon"
-        class="absolute inset-x-0 top-0 z-[30] h-[118px] border-b border-[#101720] bg-[#181a1c] text-slate-200 shadow-[0_8px_28px_rgba(0,0,0,0.48)]">
+        class="absolute inset-x-0 top-0 z-[30] h-[142px] border-b border-[#101720] bg-[#181a1c] text-slate-200 shadow-[0_8px_28px_rgba(0,0,0,0.48)]">
         <div id="ribbon-titlebar"
             class="box-border flex h-[33px] items-center gap-3 border-b border-[#101214] bg-gradient-to-b from-[#26292b] to-[#181a1c] px-3">
             <div class="brand flex h-8 shrink-0 items-center gap-2 px-1 text-sm font-bold tracking-wide text-slate-50">
-                <span class="inline-block h-5 w-5 shrink-0 rounded-full border-2 border-[#05bdbA] shadow-[inset_0_0_0_3px_#181a1c,0_0_11px_rgba(5,189,186,0.42)]"></span>
+                <svg class="inline-block h-5 w-5 shrink-0 text-[#05bdba] drop-shadow-[0_0_5px_rgba(5,189,186,0.55)]" role="img" aria-label="Civil 3D" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg#tabler-cube"></use></svg>
                 Kamino <b>360°</b>
             </div>
             <button id="appFileMenuButton" class="app-file-menu-button" type="button" aria-expanded="false" aria-controls="appFileMenu">
-                Archivo ▾
+                <svg class="titlebar-button-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-folder"></use></svg>
+                <span>Archivo</span><span class="titlebar-button-caret" aria-hidden="true">▾</span>
             </button>
             <button id="commandBarToggle" class="app-file-menu-button" type="button" aria-expanded="false" aria-controls="commandBar" title="Línea de comandos (Ctrl+9)">
-                Comandos
+                <svg class="titlebar-button-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-terminal-2"></use></svg>
+                <span>Comandos</span>
             </button>
             <button id="toolspaceToggle" class="app-file-menu-button" type="button" aria-expanded="true" aria-controls="toolspacePanel">
-                Toolspace
+                <svg class="titlebar-button-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-layout-sidebar-left"></use></svg>
+                <span>Toolspace</span>
             </button>
             <span class="ribbon-document-title ml-auto min-w-0 max-w-[34vw] truncate text-right text-[10px] tracking-wide text-slate-400">Visualizador de infraestructura</span>
         </div>
@@ -63,7 +67,7 @@
             </button>
         </div>
         <div id="max-toolbar"
-            class="box-border h-[60px] overflow-x-auto overflow-y-hidden bg-gradient-to-b from-[#272b2d] to-[#1b1d1f] px-[7px] pt-[2px] text-slate-100"
+            class="box-border h-[82px] overflow-x-auto overflow-y-hidden bg-gradient-to-b from-[#272b2d] to-[#1b1d1f] px-[7px] pt-[2px] text-slate-100"
             role="toolbar" aria-label="Herramientas de la pestaña activa">
             <section id="ribbonManage" class="ribbon-page flex h-full w-max min-w-full items-stretch" role="tabpanel"
                 aria-labelledby="ribbonTabManage">
@@ -315,25 +319,28 @@
         aria-labelledby="ribbonWorkspaceTitle">
         <div class="ribbon-flyout-header" tabindex="0" aria-label="Barra para mover el panel de herramientas"
             title="Arrastra para mover; usa las flechas para desplazar. Arrastra cualquier borde para cambiar el tamaño.">
-            <div>
-                <span class="tool-sidebar-kicker">ESPACIO DE TRABAJO</span>
-                <h2 id="ribbonWorkspaceTitle">Crear</h2>
-                <p id="ribbonWorkspaceDescription">
-                    Configura los elementos del recorrido.
-                </p>
+            <div class="tool-sidebar-heading">
+                <span class="tool-sidebar-heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-6#tabler-cube"></use></svg></span>
+                <div class="tool-sidebar-heading-copy">
+                    <span class="tool-sidebar-kicker">ESPACIO DE TRABAJO</span>
+                    <h2 id="ribbonWorkspaceTitle">Crear</h2>
+                    <p id="ribbonWorkspaceDescription">
+                        Configura los elementos del recorrido.
+                    </p>
+                </div>
             </div>
             <div class="tool-sidebar-window-controls" role="group" aria-label="Controles del panel de herramientas">
                 <button id="toolSidebarMinimize" type="button" aria-label="Minimizar herramientas"
                     aria-controls="toolWorkspacePages" aria-expanded="true" title="Minimizar">
-                    −
+                    <svg aria-hidden="true" viewBox="0 0 24 24"><use id="toolSidebarMinimizeIcon" href="assets/icons/tabler-ribbon.svg?v=20261211-6#tabler-minus"></use></svg>
                 </button>
                 <button id="toolSidebarMaximize" type="button" aria-label="Ampliar panel de herramientas"
                     aria-controls="toolWorkspacePages" aria-pressed="false" title="Ampliar">
-                    □
+                    <svg aria-hidden="true" viewBox="0 0 24 24"><use id="toolSidebarMaximizeIcon" href="assets/icons/tabler-ribbon.svg?v=20261211-6#tabler-arrows-maximize"></use></svg>
                 </button>
-                <button class="ribbon-flyout-close" type="button" aria-label="Cerrar herramientas de esta pestaña"
+                <button class="ribbon-flyout-close flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-solid border-[#454b4e] bg-[#242729] text-[18px] leading-none text-[#e6eaea] transition-colors hover:border-[#05bdba] hover:bg-[#303638] hover:text-[#32e6e2] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#32e6e2]" type="button" aria-label="Cerrar herramientas de esta pestaña"
                     title="Cerrar">
-                    ×
+                    <svg class="h-4 w-4 text-[#32e6e2]" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-6#tabler-x"></use></svg>
                 </button>
             </div>
         </div>
@@ -467,19 +474,19 @@
             </section>
         </div>
     </aside>
-    <form id="commandBar" aria-label="Línea de comandos" hidden>
-        <button id="commandBarDragHandle" class="command-bar-drag-handle" type="button"
+    <form id="commandBar" class="fixed right-[60px] bottom-[18px] z-40 flex w-[min(520px,calc(100vw-480px))] box-border items-center gap-[7px] rounded-[10px] border border-[rgba(5,189,186,0.48)] bg-[#181a1c] bg-gradient-to-br from-[#263032] to-[#181a1c] p-2 shadow-[0_10px_30px_rgba(0,0,0,0.45),0_0_20px_rgba(5,189,186,0.1)] backdrop-blur-[12px]" aria-label="Línea de comandos" hidden>
+        <button id="commandBarDragHandle" class="command-bar-drag-handle grid h-7 w-[25px] shrink-0 cursor-grab touch-none select-none place-items-center rounded-md border border-solid border-transparent bg-transparent p-0 text-[#32e6e2] transition-colors hover:border-[rgba(5,189,186,0.32)] hover:bg-[rgba(5,189,186,0.13)] hover:text-white" type="button"
             aria-label="Mover barra de comandos" title="Arrastra para mover; también puedes usar las flechas">
-            ⋮⋮
+            <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-3#tabler-grip-vertical"></use></svg>
         </button>
-        <label for="commandInput">MIU &gt;</label>
-        <input id="commandInput" type="text" autocomplete="off" spellcheck="false"
+        <label class="shrink-0 rounded-[5px] border border-[rgba(5,189,186,0.2)] bg-[rgba(5,189,186,0.07)] px-[7px] py-[5px] font-mono text-[11px] font-bold text-[#32e6e2]" for="commandInput">MIU &gt;</label>
+        <input class="min-w-0 flex-1 rounded-md border border-[rgba(105,127,128,0.32)] bg-[rgba(15,19,20,0.92)] px-[9px] py-[7px] font-mono text-xs text-[#e6eaea] transition-colors placeholder:text-[#788889] focus:border-[#05bdba] focus:outline-none focus:shadow-[0_0_0_2px_rgba(5,189,186,0.14)]" id="commandInput" type="text" autocomplete="off" spellcheck="false"
             placeholder="Escribe un comando o alias" />
-        <button type="submit">Ejecutar</button>
-        <button id="commandBarClose" type="button" aria-label="Cerrar línea de comandos">
-            ×
+        <button id="commandExecuteButton" class="relative min-h-[29px] cursor-pointer overflow-hidden rounded-md border border-[#05bdba] bg-[#05bdba] px-[10px] py-[5px] text-[10px] font-semibold text-[#062625] shadow-[0_0_12px_rgba(5,189,186,0.12)] transition-colors hover:border-[#32e6e2] hover:bg-[#32e6e2] hover:text-[#062625] hover:shadow-[0_0_16px_rgba(5,189,186,0.28)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#32e6e2]" type="submit"><svg class="mr-1 inline-block h-4 w-4 align-[-3px]" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-4#tabler-sparkles"></use></svg><span>Ejecutar</span></button>
+        <button class="grid h-[29px] w-[29px] shrink-0 cursor-pointer place-items-center rounded-md border border-[rgba(110,132,133,0.32)] bg-[rgba(41,49,50,0.9)] p-0 text-[#aebcbd] transition-colors hover:border-[rgba(5,189,186,0.55)] hover:bg-[rgba(5,189,186,0.13)] hover:text-[#f3ffff] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#32e6e2]" id="commandBarClose" type="button" aria-label="Cerrar línea de comandos" title="Cerrar">
+            <svg class="h-[15px] w-[15px]" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-2#tabler-x"></use></svg>
         </button>
-        <div id="commandBarHint">
+        <div class="absolute bottom-[calc(100%+7px)] left-2 rounded-md border border-[rgba(5,189,186,0.2)] bg-[rgba(24,26,28,0.96)] px-2 py-[5px] text-[9px] leading-[1.4] text-[#b4c1c1] shadow-[0_6px_18px_rgba(0,0,0,0.28)]" id="commandBarHint">
             F1: ayuda · Ctrl+Z/Y: deshacer/rehacer · Ctrl+9: comandos · F6/F7/F8:
             vistas
         </div>
@@ -487,28 +494,29 @@
     <section id="ribbonDataFlyout" class="ribbon-flyout" hidden aria-labelledby="hudLoad">
         <div class="ribbon-flyout-header">
             <div>
+                <span class="data-flyout-kicker">IMPORTAR A LA ESCENA</span>
                 <h2>Cargar datos del proyecto</h2>
                 <p>Selecciona los archivos que quieres incorporar a la escena.</p>
             </div>
-            <button class="ribbon-flyout-close" type="button" aria-label="Cerrar carga de datos">
-                ×
+            <button class="ribbon-flyout-close flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-solid border-[#454b4e] bg-[#242729] text-[18px] leading-none text-[#e6eaea] transition-colors hover:border-[#05bdba] hover:bg-[#303638] hover:text-[#32e6e2] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#32e6e2]" type="button" aria-label="Cerrar carga de datos">
+                <svg class="h-4 w-4 text-[#32e6e2]" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-2#tabler-x"></use></svg>
             </button>
         </div>
         <div class="ribbon-data-grid">
-            <label class="ribbon-file-field" for="fileTerrain"><span>Superficie TIN (LandXML)</span><input type="file"
+            <label class="ribbon-file-field" for="fileTerrain"><span class="ribbon-file-title"><svg class="ribbon-file-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-triangle"></use></svg>Superficie TIN (LandXML)</span><input type="file"
                     id="fileTerrain" accept=".xml,.landxml" /></label>
-            <label class="ribbon-file-field" for="fileAlign"><span>Alineamiento (XML/CSV)</span><input type="file"
+            <label class="ribbon-file-field" for="fileAlign"><span class="ribbon-file-title"><svg class="ribbon-file-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-ruler-measure"></use></svg>Alineamiento (XML/CSV)</span><input type="file"
                     id="fileAlign" accept=".xml,.landxml,.csv,.txt" /></label>
-            <label class="ribbon-file-field" for="fileProfile"><span>Perfil / Rasante (XML/CSV)</span><input type="file"
+            <label class="ribbon-file-field" for="fileProfile"><span class="ribbon-file-title"><svg class="ribbon-file-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-chart-line"></use></svg>Perfil / Rasante (XML/CSV)</span><input type="file"
                     id="fileProfile" accept=".xml,.landxml,.csv,.txt" /></label>
-            <label class="ribbon-file-field" for="fileCorridor"><span>Corredor (LandXML, opcional)</span><input
+            <label class="ribbon-file-field" for="fileCorridor"><span class="ribbon-file-title"><svg class="ribbon-file-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-road"></use></svg>Corredor (LandXML, opcional)</span><input
                     type="file" id="fileCorridor" accept=".xml,.landxml" /></label>
-            <label class="ribbon-file-field" for="fileLandXML"><span>Todo en uno (DWG/DXF/XML/JSON)</span><input
+            <label class="ribbon-file-field" for="fileLandXML"><span class="ribbon-file-title"><svg class="ribbon-file-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-file-export"></use></svg>Todo en uno (DWG/DXF/XML/JSON)</span><input
                     type="file" id="fileLandXML" accept=".dwg,.dxf,.xml,.landxml,.json" /></label>
         </div>
         <div class="ribbon-flyout-footer">
             <small>Los modelos BIM Revit deben exportarse a GLB/GLTF.</small>
-            <button id="btnLoad" type="button">Cargar archivos</button>
+            <button id="btnLoad" type="button"><svg class="ribbon-file-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-upload"></use></svg>Cargar archivos</button>
         </div>
     </section>
     <section id="ribbonRouteFlyout" class="ribbon-flyout ribbon-route-flyout" hidden aria-labelledby="hudRouteSettings">
@@ -517,8 +525,8 @@
                 <h2>Ajustes del recorrido</h2>
                 <p>Configura la cámara y el seguimiento del alineamiento.</p>
             </div>
-            <button class="ribbon-flyout-close" type="button" aria-label="Cerrar ajustes del recorrido">
-                ×
+            <button class="ribbon-flyout-close flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-solid border-[#454b4e] bg-[#242729] text-[18px] leading-none text-[#e6eaea] transition-colors hover:border-[#05bdba] hover:bg-[#303638] hover:text-[#32e6e2] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#32e6e2]" type="button" aria-label="Cerrar ajustes del recorrido">
+                <svg class="h-4 w-4 text-[#32e6e2]" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-2#tabler-x"></use></svg>
             </button>
         </div>
         <div class="route-settings-grid">
@@ -573,27 +581,36 @@
     </section>
     <aside id="toolspacePanel" class="toolspace-panel" aria-labelledby="toolspaceTitle">
         <header class="toolspace-header">
-            <div>
-                <span class="toolspace-kicker">PROSPECTOR DEL PROYECTO</span>
-                <h2 id="toolspaceTitle">Toolspace</h2>
-                <strong id="toolspaceDrawingName">Dibujo1</strong>
+            <div class="toolspace-heading">
+                <span class="toolspace-heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-5#tabler-layout-sidebar-left"></use></svg></span>
+                <div class="toolspace-heading-copy">
+                    <span class="toolspace-kicker">PROSPECTOR DEL PROYECTO</span>
+                    <h2 id="toolspaceTitle">Toolspace</h2>
+                    <strong id="toolspaceDrawingName">Dibujo1</strong>
+                </div>
             </div>
             <button id="toolspaceClose" type="button" aria-label="Cerrar Toolspace" title="Cerrar">
-                ×
+                <svg aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-5#tabler-x"></use></svg>
             </button>
         </header>
         <div class="toolspace-toolbar">
-            <input id="toolspaceSearch" type="search" placeholder="Buscar componentes..."
-                aria-label="Buscar en Toolspace" />
+            <label class="toolspace-search-box">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-5#tabler-search"></use></svg>
+                <input id="toolspaceSearch" type="search" placeholder="Buscar en el proyecto..."
+                    aria-label="Buscar en Toolspace" />
+            </label>
             <button id="toolspaceRefresh" type="button" aria-label="Actualizar árbol de componentes" title="Actualizar">
-                ↻
+                <svg aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-5#tabler-refresh"></use></svg>
             </button>
         </div>
         <nav id="toolspaceTree" class="toolspace-tree" aria-label="Componentes del dibujo"></nav>
         <footer class="toolspace-footer">
-            <span id="toolspaceProjectStatus" role="status">Carga datos para organizar el proyecto.</span>
+            <div class="toolspace-footer-copy">
+                <span class="toolspace-footer-kicker">ESTADO DEL PROYECTO</span>
+                <span id="toolspaceProjectStatus" role="status">Carga datos para organizar el proyecto.</span>
+            </div>
             <button id="toolspaceSave" type="button" title="Guardar los archivos y ajustes del proyecto en Recientes">
-                Guardar
+                <svg aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-5#tabler-file-export"></use></svg>Guardar
             </button>
         </footer>
     </aside>
@@ -994,6 +1011,19 @@
                 </button>
             </div>
         </div>
+    </div>
+    <div id="viewportViewCube" role="group" aria-label="Cubo de orientación de vista">
+        <div class="viewcube-stage" aria-label="Selecciona una cara para orientar la cámara">
+            <div class="viewcube-cube">
+                <button class="viewcube-side viewcube-front" type="button" data-camera-view="back" aria-label="Vista norte">N</button>
+                <button class="viewcube-side viewcube-back" type="button" data-camera-view="front" aria-label="Vista sur">S</button>
+                <button class="viewcube-side viewcube-right" type="button" data-camera-view="right" aria-label="Vista este">E</button>
+                <button class="viewcube-side viewcube-left" type="button" data-camera-view="left" aria-label="Vista oeste">W</button>
+                <button class="viewcube-side viewcube-top" type="button" data-camera-view="top" aria-label="Vista superior">TOP</button>
+                <button class="viewcube-side viewcube-bottom" type="button" data-camera-view="bottom" aria-label="Vista inferior">BOT</button>
+            </div>
+        </div>
+        <span class="viewcube-caption">WCS</span>
     </div>
     <div id="crosshair"></div>
     <div id="selectionPreview" role="status" aria-live="polite" hidden></div>
@@ -1734,7 +1764,8 @@
 		<a href="https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer" target="_blank"
 			rel="noopener noreferrer">Esri, Vantor, Earthstar Geographics y GIS User Community</a>
 	</div>
-	<script type="module" src="js/main.js?v=20261211-363"></script>
+	<div id="toastRegion" aria-live="polite" aria-atomic="false"></div>
+	<script type="module" src="js/main.js?v=20261211-380"></script>
 </body>
 
 </html>
