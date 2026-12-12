@@ -40,6 +40,19 @@ Programa 2027/
    ```
    y abre `http://localhost:8080`.
 
+## Desarrollo y validaciones
+
+El proyecto usa Node.js 24 LTS para ejecutar las pruebas y los scripts de desarrollo. Con Node.js y npm instalados:
+
+```bash
+npm ci
+npm run check
+npm test
+npm run build:css
+```
+
+`npm run check` valida la sintaxis de `js/main.js` y ejecuta las pruebas automatizadas. Node.js solo se necesita para desarrollo; la aplicación sigue ejecutándose en el navegador.
+
 ## Modelos de vehículos y Git LFS
 
 Los modelos `.glb` de `assets/models/` y `Modelo Vehiculos/` se almacenan con Git LFS para que los colaboradores puedan obtenerlos sin incluir los archivos binarios pesados directamente en Git.
