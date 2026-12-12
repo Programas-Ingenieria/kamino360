@@ -14,15 +14,18 @@ import { addMarkingRibbons, DEFAULT_EDGE_INSET, resolveRoadMarkingSpec } from '.
 import { parseDXF, dxfToSurfaces, dxfToAlignments } from './dxf.js';
 import { loadAlignmentCSV, loadGLTFFile, loadGLTFUrl } from './loaders.js?v=20261202-1';
 import {
+  applyWheelRoll,
   splitIrizarWheelMeshes,
   splitVehicleWheelMeshes,
   splitVehicleWheelMeshesBySpatialCenters
 } from './vehicle-wheels.js?v=20261211-15';
 import {
-  curvatureLimitedSpeed,
+  getTrafficCameraAdjustment,
+  getFollowedVehicleState,
   inferWheelAxleDirection,
-  signedCurvatureFromPoints
-} from './traffic-geometry.js?v=20261212-01';
+  signedCurvatureFromPoints,
+  speedWithDesignAndCurveLimit
+} from './traffic-geometry.js?v=20261212-04';
 import { DriveController } from './drive.js?v=20261206-186';
 import { RouteSectionView } from './route-section-view.js?v=20261208-19';
 import { LongitudinalProfileView } from './longitudinal-profile.js?v=20261208-26';
@@ -956,6 +959,8 @@ populateScene();
 // ---------- Vegetacion y trafico ----------
 let roadsideTrees = [];
 let trafficVehicles = [];
+let trafficCameraMode = 'none';
+let trafficCameraTargetId = '';
 let trafficConfigs = [];
 let trafficPaused = true;
 let treeModelPromise = null;
@@ -2870,10 +2875,15 @@ function getCarModel() {
   if (!carModelPromise) {
     carModelPromise = loadGLTFUrl(new URL('../assets/models/red-car.glb', import.meta.url).href)
       .then(model => {
-        splitVehicleWheelMeshes(model, {
-          anchor: 'Obj_000005',
-          meshes: ['Obj_000005'],
-          wheelCount: 4
+        splitVehicleWheelMeshesBySpatialCenters(model, {
+          meshes: ['Obj_000005', 'Obj_000006', 'Obj_000007'],
+          wheelCenters: [
+            { x: 1954.7, y: 384.9, z: -678.9 },
+            { x: 1954.7, y: 384.9, z: 803.4 },
+            { x: 4555.2, y: 384.9, z: -675.6 },
+            { x: 4555.2, y: 384.9, z: 800.2 }
+          ],
+          maxWheelDistance: 150
         });
         const normalizedModel = normalizeModel(
           model,
@@ -2925,12 +2935,20 @@ function markVehicleWheelContacts(model, matcher) {
   });
 }
 
+function isVehicleTireMesh(object) {
+  if (!object.isMesh || /(?:spare|extra)/i.test(object.name)) return false;
+  const materials = Array.isArray(object.material) ? object.material : [object.material];
+  const searchableNames = [object.name, ...materials.map(material => material?.name || '')].join(' ');
+  return /(?:tire|tyre|tread|neumatic|pneu)/i.test(searchableNames);
+}
+
 function collectTrafficWheelObjects(group, type) {
   const wheels = [];
   if (trafficModelAssets[type]?.wheelDetection === false) return wheels;
   const groupedWheelObjects = [];
   const candidates = [];
   const meshes = [];
+  const wheelComponentCenterTolerance = 0.45;
   group.updateMatrixWorld(true);
   const preparedPivots = [];
   group.traverse(object => {
@@ -2939,7 +2957,10 @@ function collectTrafficWheelObjects(group, type) {
   group.traverse(object => {
     if (!object.isMesh) return;
     meshes.push(object);
-    if (object.userData.trafficWheelContact === true) candidates.push(object);
+    if (object.userData.trafficWheelContact === true || isVehicleTireMesh(object)) {
+      object.userData.trafficWheelContact = true;
+      candidates.push(object);
+    }
   });
   const modelBounds = getObjectBounds(group);
   const modelSize = modelBounds.getSize(new THREE.Vector3());
@@ -2948,29 +2969,34 @@ function collectTrafficWheelObjects(group, type) {
     const centers = [];
     objects.forEach(object => {
       const center = getObjectBounds(object).getCenter(new THREE.Vector3());
-      if (!centers.some(existing => existing.distanceTo(center) < 0.22)) centers.push(center);
+      if (!centers.some(existing =>
+        existing.distanceTo(center) < wheelComponentCenterTolerance
+      )) centers.push(center);
     });
     return centers;
   };
-  if (uniqueWheelCenters(candidates).length < 4) {
-    const inferred = meshes.filter(object => {
-      if (candidates.includes(object)) return false;
-      const bounds = getObjectBounds(object);
-      if (bounds.isEmpty()) return false;
-      const size = bounds.getSize(new THREE.Vector3());
-      const center = bounds.getCenter(new THREE.Vector3());
-      const radialMin = Math.min(size.y, size.z);
-      const radialMax = Math.max(size.y, size.z);
-      const heightFraction = (center.y - modelBounds.min.y) / Math.max(modelSize.y, 0.001);
-      const lateralFraction = Math.abs(center.x - modelCenter.x) / Math.max(modelSize.x, 0.001);
-      return radialMin >= 0.35 &&
-        radialMin <= Math.min(modelSize.y * 0.7, 1.8) &&
-        radialMin / Math.max(radialMax, 0.001) >= 0.65 &&
-        size.x <= radialMin * 0.9 &&
-        heightFraction >= 0.12 &&
-        heightFraction <= 0.58 &&
-        lateralFraction >= 0.28;
-    });
+  const inferred = meshes.filter(object => {
+    if (candidates.includes(object)) return false;
+    const bounds = getObjectBounds(object);
+    if (bounds.isEmpty()) return false;
+    const size = bounds.getSize(new THREE.Vector3());
+    const center = bounds.getCenter(new THREE.Vector3());
+    const dimensions = [size.x, size.y, size.z].sort((first, second) => first - second);
+    const axleWidth = dimensions[0];
+    const radialMin = dimensions[1];
+    const radialMax = dimensions[2];
+    const heightFraction = (center.y - modelBounds.min.y) / Math.max(modelSize.y, 0.001);
+    const lateralFraction = Math.abs(center.x - modelCenter.x) / Math.max(modelSize.x, 0.001);
+    return radialMin >= 0.35 &&
+      radialMin <= Math.min(modelSize.y * 0.7, 1.8) &&
+      radialMin / Math.max(radialMax, 0.001) >= 0.65 &&
+      axleWidth <= radialMin * 0.9 &&
+      heightFraction >= 0.12 &&
+      heightFraction <= 0.58 &&
+      lateralFraction >= 0.28;
+  });
+  const existingWheelCenters = uniqueWheelCenters(candidates);
+  if (existingWheelCenters.length < 4) {
     const inferredCenters = uniqueWheelCenters([...candidates, ...inferred]);
     const spansBothSides = inferredCenters.some(center => center.x < modelCenter.x) &&
       inferredCenters.some(center => center.x > modelCenter.x);
@@ -2983,6 +3009,16 @@ function collectTrafficWheelObjects(group, type) {
       longitudinalSpan >= modelSize.z * 0.18) {
       candidates.push(...inferred);
     }
+  } else {
+    inferred.forEach(object => {
+      const center = getObjectBounds(object).getCenter(new THREE.Vector3());
+      if (existingWheelCenters.some(existing =>
+        existing.distanceTo(center) <= wheelComponentCenterTolerance
+      )) {
+        object.userData.trafficWheelContact = true;
+        candidates.push(object);
+      }
+    });
   }
   const createWheelState = (sourceMeshes, localCenter) => {
     const steeringPivot = new THREE.Group();
@@ -3129,6 +3165,7 @@ function collectTrafficWheelObjects(group, type) {
     const radius = Math.max(0.01, (wheelSize.y + wheelSize.z) / 4);
     return {
       object: rollingPivot,
+      baseQuaternion: rollingPivot.quaternion.clone(),
       steeringPivot,
       radius,
       contact: {
@@ -3140,6 +3177,84 @@ function collectTrafficWheelObjects(group, type) {
       }
     };
   };
+  if (preparedPivots.length) {
+    const preparedCenters = preparedPivots.map(pivot =>
+      pivot.getWorldPosition(new THREE.Vector3())
+    );
+    const isInPreparedPivot = object => {
+      let parent = object.parent;
+      while (parent) {
+        if (parent.userData.trafficWheelPivot === true) return true;
+        parent = parent.parent;
+      }
+      return false;
+    };
+    const tireComponents = new Set([
+      ...meshes.filter(isVehicleTireMesh),
+      ...inferred
+    ]);
+    tireComponents.forEach(tire => {
+      if (isInPreparedPivot(tire)) return;
+      const center = getObjectBounds(tire).getCenter(new THREE.Vector3());
+      let nearestIndex = 0;
+      let nearestDistance = center.distanceTo(preparedCenters[0]);
+      for (let index = 1; index < preparedCenters.length; index++) {
+        const distance = center.distanceTo(preparedCenters[index]);
+        if (distance < nearestDistance) {
+          nearestIndex = index;
+          nearestDistance = distance;
+        }
+      }
+      if (nearestDistance > wheelComponentCenterTolerance) return;
+      preparedPivots[nearestIndex].attach(tire);
+      tire.userData.trafficWheelContact = true;
+    });
+    group.updateMatrixWorld(true);
+  }
+  if (type === 'gt500' && preparedPivots.length === 4) {
+    const localCenters = preparedPivots.map(object =>
+      group.worldToLocal(object.getWorldPosition(new THREE.Vector3()))
+    );
+    return preparedPivots.map((object, index) => {
+      let tire = null;
+      object.traverse(child => {
+        if (child.userData.trafficWheelContact === true) tire = child;
+      });
+      if (!tire) {
+        throw new Error(`No se encontró el neumático del pivote GT500 "${object.name}".`);
+      }
+
+      const localCenter = localCenters[index];
+      const steeringPivot = new THREE.Group();
+      steeringPivot.position.copy(localCenter);
+      steeringPivot.rotation.order = 'YXZ';
+      group.add(steeringPivot);
+      const rollingPivot = new THREE.Group();
+      rollingPivot.rotation.order = 'XYZ';
+      steeringPivot.add(rollingPivot);
+      group.updateMatrixWorld(true);
+      rollingPivot.attach(object);
+      object.userData.trafficWheelPivot = false;
+      group.updateMatrixWorld(true);
+
+      const tireSize = getObjectBounds(tire).getSize(new THREE.Vector3());
+      const radius = Math.max(0.01, (tireSize.y + tireSize.z) / 4);
+      return {
+        object: rollingPivot,
+        baseQuaternion: rollingPivot.quaternion.clone(),
+        steeringPivot,
+        radius,
+        contact: {
+          x: localCenter.x,
+          y: localCenter.y,
+          centerY: localCenter.y,
+          z: localCenter.z,
+          radius
+        },
+        steerable: /WheelFt/.test(object.name)
+      };
+    });
+  }
   if (preparedPivots.length) {
     const localCenters = preparedPivots.map(object =>
       group.worldToLocal(object.getWorldPosition(new THREE.Vector3()))
@@ -3169,7 +3284,8 @@ function collectTrafficWheelObjects(group, type) {
       const { center } = meshCenters.get(tire);
       const wheelParts = meshes.filter(object =>
         !assigned.has(object) &&
-        meshCenters.get(object).center.distanceToSquared(center) < 0.05 ** 2
+        meshCenters.get(object).center.distanceToSquared(center) <
+          wheelComponentCenterTolerance ** 2
       );
       const localCenter = group.worldToLocal(center.clone());
       wheelParts.forEach(object => assigned.add(object));
@@ -3186,7 +3302,8 @@ function collectTrafficWheelObjects(group, type) {
     const center = bounds.getCenter(new THREE.Vector3());
     const localCenter = group.worldToLocal(center.clone());
     const duplicate = groupedWheelObjects.find(item =>
-      item.worldCenter.distanceToSquared(center) < 0.04
+      item.worldCenter.distanceToSquared(center) <
+      wheelComponentCenterTolerance ** 2
     );
     if (duplicate) {
       duplicate.objects.push(object);
@@ -3376,6 +3493,8 @@ function getTruckWheelModel() {
 }
 
 function prepareGT500WheelAssemblies(model) {
+  const body = model.getObjectByName('GT500Body');
+  if (!body) throw new Error('No se encontró la carrocería GT500.');
   const wheelAssemblyNames = [
     { name: 'GT500WheelFtL', axle: 'Ft', side: 'L' },
     { name: 'GT500WheelFtR', axle: 'Ft', side: 'R' },
@@ -3397,17 +3516,27 @@ function prepareGT500WheelAssemblies(model) {
     throw new Error(`No se encontraron las ruedas originales del GT500: ${missingParts.join(', ')}.`);
   }
 
-  const body = model.getObjectByName('GT500Body');
   const frontHub = model.getObjectByName('GT500HubFt');
   const rearHub = model.getObjectByName('GT500HubRr');
-  if (!body || !frontHub || !rearHub) {
+  if (!frontHub || !rearHub) {
     const missingReferences = [
-      ...(!body ? ['GT500Body'] : []),
       ...(!frontHub ? ['GT500HubFt'] : []),
       ...(!rearHub ? ['GT500HubRr'] : [])
     ];
     throw new Error(`Faltan referencias para ubicar las ruedas del GT500: ${missingReferences.join(', ')}.`);
   }
+
+  wheelAssemblies.forEach(({ assembly }) => model.attach(assembly));
+  model.updateMatrixWorld(true);
+  const rawFrontAxle = getObjectBounds(frontHub).getCenter(new THREE.Vector3());
+  const rawRearAxle = getObjectBounds(rearHub).getCenter(new THREE.Vector3());
+  const axisRotationX = Math.abs(rawFrontAxle.y - rawRearAxle.y) >
+    Math.abs(rawFrontAxle.z - rawRearAxle.z)
+    ? -Math.PI / 2
+    : 0;
+  model.rotation.x = axisRotationX;
+  model.updateMatrixWorld(true);
+
   const bodyBounds = getObjectBounds(body);
   const bodyHalfWidth = bodyBounds.getSize(new THREE.Vector3()).x / 2;
   const axles = {
@@ -3420,7 +3549,8 @@ function prepareGT500WheelAssemblies(model) {
     model.attach(assembly);
     model.updateMatrixWorld(true);
     const currentCenterLocal = model.worldToLocal(currentCenter);
-    assembly.position.add(target.clone().sub(currentCenterLocal));
+    const targetLocal = model.worldToLocal(target.clone());
+    assembly.position.add(targetLocal.sub(currentCenterLocal));
     model.updateMatrixWorld(true);
   };
 
@@ -3438,7 +3568,7 @@ function prepareGT500WheelAssemblies(model) {
 
     const pivot = new THREE.Group();
     pivot.name = `${name}-trafficPivot`;
-    pivot.position.copy(wheelCenter);
+    pivot.position.copy(model.worldToLocal(wheelCenter.clone()));
     pivot.userData.trafficWheelPivot = true;
     model.add(pivot);
     pivot.attach(assembly);
@@ -3447,18 +3577,7 @@ function prepareGT500WheelAssemblies(model) {
     if (!Number.isFinite(tireDiameter) || tireDiameter <= 0.01) {
       throw new Error(`La rueda ${name} del GT500 no tiene un diámetro válido.`);
     }
-    wheel.pivot = pivot;
-    wheel.tireDiameter = tireDiameter;
     tire.userData.trafficWheelContact = true;
-  });
-
-  const tireDiameters = wheelAssemblies
-    .map(wheel => wheel.tireDiameter)
-    .sort((first, second) => first - second);
-  const targetTireDiameter = (tireDiameters[1] + tireDiameters[2]) / 2;
-  wheelAssemblies.forEach(({ pivot, tireDiameter }) => {
-    const radialScale = targetTireDiameter / tireDiameter;
-    pivot.scale.set(1, radialScale, radialScale);
   });
 
   for (const wheel of wheelAssemblies) {
@@ -3475,6 +3594,7 @@ function prepareGT500WheelAssemblies(model) {
       wheelCenter.z
     ));
   }
+  return axisRotationX;
 }
 
 function getGT500Model() {
@@ -3483,12 +3603,12 @@ function getGT500Model() {
       .then(model => {
         const floor = model.getObjectByName('Plane');
         if (floor?.isMesh) floor.parent?.remove(floor);
-        prepareGT500WheelAssemblies(model);
+        const axisRotationX = prepareGT500WheelAssemblies(model);
         const bounds = getObjectBounds(model);
         const size = bounds.getSize(new THREE.Vector3());
         const targetHeight = size.y *
           trafficVehicleSpecs.gt500.dimensions.length / size.z;
-        const normalized = normalizeModel(model, targetHeight, Math.PI);
+        const normalized = normalizeModel(model, targetHeight, Math.PI, axisRotationX);
         const uniformScale = normalized.scale.x;
         // Keep wheel contacts and rolling radii in world-meter units.
         normalized.scale.setScalar(1);
@@ -3859,11 +3979,26 @@ function getPathSample(path, progress, requestedProbeDistance) {
   };
 }
 
+function getAlignmentDesignSpeedKmh() {
+  const alignmentSpeed = activeAlignment?.designSpeeds?.[0]?.speed;
+  if (Number.isFinite(alignmentSpeed) && alignmentSpeed >= 1) return alignmentSpeed;
+  const fallbackSpeed = activeAlignment?.designSpeed;
+  return Number.isFinite(fallbackSpeed) && fallbackSpeed >= 1 ? fallbackSpeed : 30;
+}
+
+function hasAlignmentDesignSpeed() {
+  const alignmentSpeed = activeAlignment?.designSpeeds?.[0]?.speed;
+  const fallbackSpeed = activeAlignment?.designSpeed;
+  return (Number.isFinite(alignmentSpeed) && alignmentSpeed >= 1) ||
+    (Number.isFinite(fallbackSpeed) && fallbackSpeed >= 1);
+}
+
 function trafficSpeedAtProgress(group, path, progress) {
   const designSpeed = group.userData.designSpeedMps;
   const sample = getPathSample(path, progress, group.userData.curvatureProbeDistance);
-  return curvatureLimitedSpeed(
+  return speedWithDesignAndCurveLimit(
     designSpeed,
+    group.userData.speedLimitMps,
     sample?.curvature || 0,
     group.userData.maximumLateralAcceleration || 2
   );
@@ -3960,7 +4095,16 @@ function renderTrafficConfigList() {
       ? 'colores personalizados por vehículo'
       : config.colorLabel;
     const directionDescription = config.placement === 'end' ? ' hacia el inicio' : '';
-    description.textContent = `${config.count} × ${config.typeLabel} desde ${config.station.toFixed(2)} m${directionDescription}; separación ${config.spacing.toFixed(1)} m; color ${colorDescription}`;
+    const designSpeed = getAlignmentDesignSpeedKmh();
+    const configuredSpeed = config.speedMode === 'custom' && Number.isFinite(config.speedKmh)
+      ? Math.min(designSpeed, config.speedKmh)
+      : designSpeed;
+    const designSpeedDescription =
+      `${hasAlignmentDesignSpeed() ? 'diseño' : 'base'} ${designSpeed.toFixed(0)} km/h`;
+    const speedDescription = config.speedMode === 'custom'
+      ? `límite ${configuredSpeed.toFixed(0)} km/h (${designSpeedDescription})`
+      : designSpeedDescription;
+    description.textContent = `${config.count} × ${config.typeLabel} desde ${config.station.toFixed(2)} m${directionDescription}; separación ${config.spacing.toFixed(1)} m; velocidad ${speedDescription}; color ${colorDescription}`;
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = 'Quitar';
@@ -3980,6 +4124,31 @@ function renderTrafficConfigList() {
   });
 }
 
+function updateTrafficSpeedControls() {
+  const designSpeed = getAlignmentDesignSpeedKmh();
+  const designSpeedOption = $('vehicleSpeedMode').querySelector('option[value="design"]');
+  const speedInput = $('vehicleSpeed');
+  const customMode = $('vehicleSpeedMode').value === 'custom';
+  const maxSpeed = Math.min(180, Math.max(1, designSpeed));
+  const defaultSpeed = Math.max(1, Math.floor(maxSpeed));
+  designSpeedOption.textContent = hasAlignmentDesignSpeed()
+    ? `Velocidad de diseño (${designSpeed.toFixed(0)} km/h)`
+    : `Base predeterminada (${designSpeed.toFixed(0)} km/h)`;
+  speedInput.max = String(maxSpeed);
+  if (!speedInput.dataset.userSet || !Number.isFinite(Number(speedInput.value)) ||
+    Number(speedInput.value) > maxSpeed) {
+    speedInput.value = String(defaultSpeed);
+  }
+  $('vehicleSpeedRow').hidden = !customMode;
+  $('vehicleSpeedHint').textContent = hasAlignmentDesignSpeed()
+    ? customMode
+      ? `El límite no puede superar ${maxSpeed.toFixed(0)} km/h ni la velocidad de diseño; en curvas puede reducirse.`
+      : `Por defecto usa ${designSpeed.toFixed(0)} km/h de diseño; la velocidad baja automáticamente en curvas.`
+    : customMode
+      ? `Sin velocidad de diseño: base ${designSpeed.toFixed(0)} km/h; límite manual máximo ${maxSpeed.toFixed(0)} km/h, reducible en curvas.`
+      : `Sin velocidad de diseño disponible; se usa una base de ${designSpeed.toFixed(0)} km/h.`;
+}
+
 function getPathStationRange(path) {
   if (!path || path.length < 2) return null;
   const hasStations = path.every(point => Number.isFinite(point.station));
@@ -3997,6 +4166,10 @@ function getPathStationRange(path) {
 function addTrafficConfig() {
   const type = $('vehicleType').value;
   const placement = $('vehiclePlacement').value;
+  const speedMode = $('vehicleSpeedMode').value;
+  const speedKmh = Number.parseFloat($('vehicleSpeed').value);
+  const designSpeedKmh = getAlignmentDesignSpeedKmh();
+  const maxConfiguredSpeedKmh = Math.min(180, designSpeedKmh);
   const selectedColor = $('vehicleColor').value;
   const selectedColorLabel = $('vehicleColor').selectedOptions[0]?.textContent;
   const count = Number.parseInt($('vehicleCount').value, 10);
@@ -4004,6 +4177,15 @@ function addTrafficConfig() {
   const spacing = Number.parseFloat($('vehicleSpacing').value);
   const color = selectedColor === 'default' ? null : Number.parseInt(selectedColor.slice(1), 16);
   const spec = trafficVehicleSpecs[type];
+  if (!['design', 'custom'].includes(speedMode)) {
+    setStatus('Selecciona una velocidad de diseño o un límite personalizado válido.');
+    return;
+  }
+  if (speedMode === 'custom' &&
+    (!Number.isFinite(speedKmh) || speedKmh < 1 || speedKmh > maxConfiguredSpeedKmh)) {
+    setStatus(`El límite manual debe estar entre 1 y ${maxConfiguredSpeedKmh.toFixed(0)} km/h.`);
+    return;
+  }
   if (!spec || !selectedColorLabel ||
     (selectedColor !== 'default' && !/^#[0-9a-f]{6}$/i.test(selectedColor)) ||
     !Number.isInteger(count) || count < 1 || count > 30 ||
@@ -4051,6 +4233,8 @@ function addTrafficConfig() {
     count,
     station,
     spacing,
+    speedMode,
+    speedKmh: speedMode === 'custom' ? speedKmh : null,
     color,
     colorLabel: selectedColorLabel
   });
@@ -4069,12 +4253,13 @@ async function createTraffic(path) {
     if (trafficVehicleSelectionFor(selectedObject)) clearSelection();
     trafficVehicles.forEach(({ group }) => scene.remove(group));
     trafficVehicles = [];
+    trafficCameraInitialized = false;
+    renderTrafficCameraTargets();
+    if (trafficCameraMode !== 'none') setTrafficCameraMode('none', false);
     return;
   }
 
-  const designSpeedKmh = activeAlignment?.designSpeeds?.[0]?.speed
-    || activeAlignment?.designSpeed
-    || 30;
+  const designSpeedKmh = getAlignmentDesignSpeedKmh();
   const nominalMetersPerSecond = designSpeedKmh / 3.6;
   let routeLength = 0;
   for (let i = 1; i < path.length; i++) routeLength += path[i].distanceTo(path[i - 1]);
@@ -4138,6 +4323,7 @@ async function createTraffic(path) {
   if (trafficVehicleSelectionFor(selectedObject)) clearSelection();
   trafficVehicles.forEach(({ group }) => scene.remove(group));
   trafficVehicles = [];
+  trafficCameraInitialized = false;
   const paintMaterialNamesByType = {
     pickup: ['body1'],
     toyotaHilux: ['Body'],
@@ -4162,6 +4348,11 @@ async function createTraffic(path) {
     const start = pathProgressAtStation(path, config.station);
     if (!spec || !start) return;
     if (config.type === 'gt500' && !gt500Template) return;
+    const configuredSpeedKmh = config.speedMode === 'custom' &&
+      Number.isFinite(config.speedKmh)
+      ? Math.min(designSpeedKmh, config.speedKmh)
+      : designSpeedKmh;
+    const configuredSpeedMps = configuredSpeedKmh / 3.6;
     const direction = config.placement === 'end' ? -1 : 1;
     for (let index = 0; index < config.count; index++) {
       const vehicleName = `${spec.label} ${index + 1}`;
@@ -4193,6 +4384,7 @@ async function createTraffic(path) {
       group.userData.trafficColor = vehicleColor;
       group.userData.trafficConfigIndex = trafficConfigs.indexOf(config);
       group.userData.trafficVehicleIndex = index;
+      group.userData.trafficCameraId = `${group.userData.trafficConfigIndex}:${index}`;
       group.userData.dimensions = { ...spec.dimensions };
       const steeringLookahead = trafficModelAssets[config.type]?.steeringLookaheadDistance;
       group.userData.curvatureProbeDistance =
@@ -4233,12 +4425,13 @@ async function createTraffic(path) {
       group.userData.configuredProgress = progress.progress;
       group.userData.direction = direction;
       group.userData.designSpeedMps = nominalMetersPerSecond;
+      group.userData.speedLimitMps = configuredSpeedMps;
       group.userData.maximumLateralAcceleration =
         spec.dimensions.length >= 8 ? 1.5 : 2;
       group.userData.speed = routeLength > 0
-        ? nominalMetersPerSecond / routeLength * direction
+        ? configuredSpeedMps / routeLength * direction
         : 0;
-      group.userData.realSpeedKmh = designSpeedKmh;
+      group.userData.realSpeedKmh = configuredSpeedKmh;
       group.userData.loop = config.placement !== 'end';
       group.userData.configuredStation = configuredStation;
       scene.add(group);
@@ -4249,10 +4442,14 @@ async function createTraffic(path) {
       }
     }
   });
+  renderTrafficCameraTargets();
   const originInfo = $('coordinateOrigin');
   if (originInfo) {
     const base = originInfo.textContent.split(' | Velocidad de diseño:')[0];
     originInfo.textContent = `${base} | Velocidad de diseño: ${designSpeedKmh.toFixed(1)} km/h`;
+  }
+  if (!trafficVehicles.length && trafficCameraMode !== 'none') {
+    setTrafficCameraMode('none', false);
   }
   setStatus(vehicleModelErrors.length
     ? `Tráfico actualizado con modelos alternativos. Fallaron: ${vehicleModelErrors.join('; ')}`
@@ -4282,7 +4479,7 @@ function getRoadSurfaceHeight(x, z, fallbackY) {
 
 function updateTraffic(delta) {
   if (trafficPaused || !trafficVehicles.length || activePath.length < 2) return;
-  trafficVehicles.forEach(({ group }, index) => {
+  trafficVehicles.forEach(({ group }) => {
     const previousProgress = group.userData.progress;
     const travelSpeed = trafficSpeedAtProgress(group, activePath, previousProgress);
     const signedTravelDistance = travelSpeed * delta * group.userData.direction;
@@ -4313,11 +4510,162 @@ function updateTraffic(delta) {
     for (const wheel of group.userData.trafficWheels || []) {
       if (!wheel.object || !Number.isFinite(wheel.radius) || wheel.radius <= 0.001) continue;
       wheel.rollAngle = (wheel.rollAngle || 0) + travelDistance / wheel.radius;
-      wheel.object.rotation.x = wheel.rollAngle % (Math.PI * 2);
+      applyWheelRoll(wheel, wheel.rollAngle % (Math.PI * 2));
     }
     updateTrafficVehiclePosition(group, delta);
-    if (index === 0) updateActiveVehicleInfo(group);
   });
+  const infoVehicle = trafficCameraMode !== 'none'
+    ? getTrafficCameraVehicle()
+    : trafficVehicles[0]?.group;
+  if (infoVehicle) updateActiveVehicleInfo(infoVehicle);
+}
+
+function getTrafficCameraVehicle() {
+  const targetId = $('vehicleCameraTarget')?.value || trafficCameraTargetId;
+  return trafficVehicles.find(({ group }) =>
+    group.userData.trafficCameraId === targetId
+  )?.group || trafficVehicles[0]?.group || null;
+}
+
+function syncDriveProgressToFollowedVehicle() {
+  if (trafficCameraMode === 'none') return;
+  const group = getTrafficCameraVehicle();
+  if (!group || !Number.isFinite(group.userData.progress)) return;
+  const state = getFollowedVehicleState(
+    group.userData.progress,
+    group.userData.realSpeedKmh,
+    group.userData.direction,
+    group.userData.loop
+  );
+  drive.t = state.progress;
+  group.userData.realSpeedKmh = state.speedKmh;
+  if (state.reachedEnd) {
+    group.userData.speed = 0;
+    updateActiveVehicleInfo(group);
+    if (drive.playing && !trafficPaused) {
+      trafficPaused = true;
+      drive.pause();
+      finishCameraHistoryAction();
+    }
+  }
+  updateFollowedVehicleSpeedDisplay();
+}
+
+function renderTrafficCameraTargets() {
+  const targetSelect = $('vehicleCameraTarget');
+  const modeSelect = $('vehicleCameraMode');
+  if (!targetSelect || !modeSelect) return;
+  const previousTargetId = trafficCameraTargetId || targetSelect.value;
+  targetSelect.replaceChildren();
+
+  if (!trafficVehicles.length) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'Sin vehículos';
+    targetSelect.append(option);
+    targetSelect.disabled = true;
+    modeSelect.disabled = true;
+    trafficCameraTargetId = '';
+    return;
+  }
+
+  trafficVehicles.forEach(({ group }) => {
+    const option = document.createElement('option');
+    option.value = group.userData.trafficCameraId;
+    option.textContent = `${group.name} · Grupo ${group.userData.trafficConfigIndex + 1}`;
+    targetSelect.append(option);
+  });
+  const hasPreviousTarget = trafficVehicles.some(({ group }) =>
+    group.userData.trafficCameraId === previousTargetId
+  );
+  targetSelect.value = hasPreviousTarget
+    ? previousTargetId
+    : trafficVehicles[0].group.userData.trafficCameraId;
+  targetSelect.disabled = false;
+  modeSelect.disabled = false;
+  if (targetSelect.value !== trafficCameraTargetId) trafficCameraInitialized = false;
+  trafficCameraTargetId = targetSelect.value;
+}
+
+function getTrafficCameraTargetId() {
+  return $('vehicleCameraTarget')?.value || trafficCameraTargetId;
+}
+
+function updateTrafficCamera(deltaSeconds) {
+  if (trafficCameraMode === 'none') return;
+  const group = getTrafficCameraVehicle();
+  if (!group) return;
+
+  group.updateMatrixWorld(true);
+  const dimensions = group.userData.dimensions || {};
+  const width = Math.max(dimensions.width || 1.8, 1);
+  const length = Math.max(dimensions.length || 4.5, 1);
+  const height = Math.max(dimensions.height || 1.5, 1);
+  const wheelContacts = group.userData.wheelContacts || [];
+  const frontWheel = wheelContacts.reduce((front, contact) =>
+    !front || contact.z < front.z ? contact : front, null);
+  const wheelZ = Number.isFinite(frontWheel?.z) ? frontWheel.z : -length * 0.28;
+  const wheelY = Number.isFinite(frontWheel?.centerY)
+    ? frontWheel.centerY
+    : Number.isFinite(frontWheel?.y) ? frontWheel.y : height * 0.25;
+  const wheelRadius = Number.isFinite(frontWheel?.radius) && frontWheel.radius > 0
+    ? frontWheel.radius
+    : height * 0.22;
+  const side = Math.sign(frontWheel?.x || 1);
+  let localTarget;
+  let localPosition;
+
+  if (trafficCameraMode === 'chase') {
+    localTarget = new THREE.Vector3(0, height * 0.42, 0);
+    localPosition = new THREE.Vector3(width * 1.15, height * 1.15, length * 1.55);
+  } else if (trafficCameraMode === 'side') {
+    localTarget = new THREE.Vector3(0, wheelY, 0);
+    localPosition = new THREE.Vector3(
+      side * Math.max(length * 1.1, width * 2.6),
+      Math.max(height * 0.38, 0.7),
+      length * 0.12
+    );
+  } else if (trafficCameraMode === 'wheel') {
+    localTarget = new THREE.Vector3(frontWheel?.x || side * width * 0.34, wheelY, wheelZ);
+    localPosition = localTarget.clone().add(new THREE.Vector3(
+      side * Math.max(wheelRadius * 3.8, 2),
+      wheelRadius * 1.1,
+      wheelRadius * 1.4
+    ));
+  } else {
+    return;
+  }
+
+  const desiredTarget = group.localToWorld(localTarget);
+  const desiredPosition = group.localToWorld(localPosition);
+  const adjustment = getTrafficCameraAdjustment({
+    eyeHeight: drive.eyeHeight,
+    lookAhead: drive.eyeLookAhead,
+    yaw: drive.eyeYaw,
+    lateralOffset: drive.eyeOffsetX
+  }, length);
+  const travelForward = group.getWorldDirection(new THREE.Vector3());
+  travelForward.y = 0;
+  if (travelForward.lengthSq() < 1e-8) travelForward.set(0, 0, -1);
+  travelForward.normalize();
+  const routeRight = new THREE.Vector3(travelForward.z, 0, -travelForward.x);
+  desiredPosition.sub(desiredTarget)
+    .applyAxisAngle(new THREE.Vector3(0, 1, 0), adjustment.yawRadians)
+    .add(desiredTarget)
+    .addScaledVector(travelForward, adjustment.leadDistance)
+    .addScaledVector(routeRight, adjustment.lateralOffset);
+  desiredPosition.y += adjustment.verticalOffset;
+  if (!trafficCameraInitialized) {
+    trafficCameraLookTarget.copy(desiredTarget);
+    camera.position.copy(desiredPosition);
+    trafficCameraInitialized = true;
+  } else {
+    const blend = 1 - Math.exp(-5 * Math.max(deltaSeconds, 0));
+    trafficCameraLookTarget.lerp(desiredTarget, blend);
+    camera.position.lerp(desiredPosition, blend);
+  }
+  camera.up.set(0, 1, 0);
+  camera.lookAt(trafficCameraLookTarget);
 }
 
 function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
@@ -4460,11 +4808,13 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
       -maximumSteeringAngle,
       maximumSteeringAngle
     );
-    group.userData.steeringAngle = THREE.MathUtils.lerp(
-      Number.isFinite(group.userData.steeringAngle) ? group.userData.steeringAngle : 0,
-      steeringTarget,
-      1 - Math.exp(-steeringResponse * Math.max(deltaSeconds, 0))
-    );
+    group.userData.steeringAngle = Number.isFinite(group.userData.steeringAngle)
+      ? THREE.MathUtils.lerp(
+        group.userData.steeringAngle,
+        steeringTarget,
+        1 - Math.exp(-steeringResponse * Math.max(deltaSeconds, 0))
+      )
+      : steeringTarget;
   }
   for (const wheel of group.userData.trafficWheels || []) {
     if (!wheel.steeringPivot) continue;
@@ -4510,13 +4860,16 @@ function updateActiveVehicleInfo(group) {
 }
 
 function resetTraffic() {
-  trafficVehicles.forEach(({ group }, index) => {
+  trafficVehicles.forEach(({ group }) => {
     const start = pathProgressAtStation(activePath, group.userData.configuredStation);
     if (!start) return;
     group.userData.progress = start.progress;
     if (!updateTrafficVehiclePosition(group)) return;
-    if (index === 0) updateActiveVehicleInfo(group);
   });
+  const infoVehicle = trafficCameraMode !== 'none'
+    ? getTrafficCameraVehicle()
+    : trafficVehicles[0]?.group;
+  if (infoVehicle) updateActiveVehicleInfo(infoVehicle);
 }
 
 function guardrailSampleAtStation(path, station) {
@@ -11233,6 +11586,7 @@ function buildAlignmentVisualization(alignment) {
 
   clearRoadsideTrees();
   activeAlignment = alignment;
+  updateTrafficSpeedControls();
   const path = alignmentToPoints(alignment, CONFIG.vertExag, origin);
   activePath = path;
   drive.setPoints(path);
@@ -11367,7 +11721,8 @@ let zoomInteraction = null;
 let zoomWindowOverlay = null;
 const zoomRaycaster = new THREE.Raycaster();
 function captureCameraHistoryState() {
-  const mode = orbitControls.enabled ? 'orbit'
+  const mode = trafficCameraMode !== 'none' ? 'vehicle'
+    : orbitControls.enabled ? 'orbit'
     : drive.follow || drive.playing ? 'drive'
       : 'walk';
   return {
@@ -11387,6 +11742,8 @@ function captureCameraHistoryState() {
     driveFollow: drive.follow,
     drivePlaying: drive.playing,
     driveProgress: drive.t,
+    vehicleCameraMode: trafficCameraMode,
+    vehicleCameraTargetId: getTrafficCameraTargetId(),
     mode
   };
 }
@@ -11405,6 +11762,8 @@ function cameraHistoryStateChanged(before, after) {
     before.orbitEnabled !== after.orbitEnabled ||
     before.driveFollow !== after.driveFollow ||
     before.drivePlaying !== after.drivePlaying ||
+    before.vehicleCameraMode !== after.vehicleCameraMode ||
+    before.vehicleCameraTargetId !== after.vehicleCameraTargetId ||
     Math.abs(before.driveProgress - after.driveProgress) > 1e-8;
 }
 
@@ -11418,6 +11777,11 @@ function restoreCameraHistoryState(state) {
   drive.follow = state.driveFollow;
   drive.playing = state.drivePlaying;
   drive.t = state.driveProgress;
+  trafficCameraMode = state.vehicleCameraMode || 'none';
+  $('vehicleCameraMode').value = trafficCameraMode;
+  trafficCameraTargetId = state.vehicleCameraTargetId || '';
+  renderTrafficCameraTargets();
+  trafficCameraInitialized = false;
   camera.position.copy(state.position);
   camera.quaternion.copy(state.quaternion);
   if (state.up) camera.up.copy(state.up);
@@ -11768,6 +12132,13 @@ function setCameraProjection(mode, recordHistory = true) {
 }
 
 let activeCameraView = 'Custom';
+let trafficCameraInitialized = false;
+const trafficCameraLookTarget = new THREE.Vector3();
+const trafficCameraLabels = {
+  chase: 'Trasera 3/4',
+  side: 'Lateral - ruedas',
+  wheel: 'Rueda delantera'
+};
 function updateViewportViewLabel() {
   const label = $('viewportViewLabel');
   if (label) label.textContent = activeCameraView;
@@ -11777,7 +12148,66 @@ function updateViewportViewLabel() {
   });
 }
 
+function setTrafficCameraMode(mode, recordHistory = true) {
+  if (!Object.prototype.hasOwnProperty.call(trafficCameraLabels, mode) && mode !== 'none') {
+    throw new Error(`Modo de cámara de vehículo desconocido: ${mode}`);
+  }
+  const previousMode = trafficCameraMode;
+  if (mode === previousMode) return;
+  if (mode !== 'none' && !trafficVehicles.length) {
+    $('vehicleCameraMode').value = 'none';
+    setStatus('Agrega un vehículo para activar sus cámaras de seguimiento.');
+    return;
+  }
+
+  finishCameraHistoryAction();
+  const before = recordHistory ? captureCameraHistoryState() : null;
+  trafficCameraMode = mode;
+  $('vehicleCameraMode').value = mode;
+  trafficCameraInitialized = false;
+
+  if (mode === 'none') {
+    if (previousMode !== 'none') {
+      if (manualControls.isLocked) manualControls.unlock();
+      orbitControls.enabled = true;
+      $('chkOrbit').checked = true;
+      orbitControls.target.copy(trafficCameraLookTarget);
+      orbitControls.update();
+      setActiveMode('orbit');
+      activeCameraView = 'Custom';
+    }
+    if (recordHistory && before) {
+      recordCameraHistoryAction('Cámara libre del vehículo', before);
+    }
+    updateViewportViewLabel();
+    return;
+  }
+
+  drive.pause();
+  drive.follow = false;
+  $('chkFollow').checked = false;
+  orbitControls.enabled = false;
+  $('chkOrbit').checked = false;
+  if (manualControls.isLocked) manualControls.unlock();
+  setActiveMode('vehicle');
+  activeCameraView = trafficCameraLabels[mode];
+  if (recordHistory && before) {
+    recordCameraHistoryAction(`Cámara ${trafficCameraLabels[mode]}`, before);
+  }
+  updateViewportViewLabel();
+  if (drive.totalLength() > 0) {
+    startDrivePlayback();
+  } else {
+    setStatus(`Cámara ${trafficCameraLabels[mode]}: siguiendo a ${getTrafficCameraVehicle().name}.`);
+  }
+}
+
 function setActiveMode(mode) {
+  if (mode !== 'vehicle' && trafficCameraMode !== 'none') {
+    trafficCameraMode = 'none';
+    $('vehicleCameraMode').value = 'none';
+    trafficCameraInitialized = false;
+  }
   if (mode !== 'orbit' && projectionMode !== 'perspective') {
     setCameraProjection('perspective', false);
   }
@@ -11787,6 +12217,42 @@ function setActiveMode(mode) {
   setToolbarButtonState('hudOrbit', mode === 'orbit');
   setToolbarButtonState('hudWalk', mode === 'walk');
   setToolbarButtonState('hudDrive', mode === 'drive');
+  syncDriveSpeedControl();
+}
+
+function syncDriveSpeedControl() {
+  const speedInput = $('speed');
+  const speedControl = speedInput.closest('.toolbar-speed-control');
+  const speedGroup = speedInput.closest('.toolbar-group');
+  const isVehicleTracking = trafficCameraMode !== 'none';
+  speedInput.disabled = isVehicleTracking;
+  $('speedLabel').textContent = isVehicleTracking ? 'Velocidad vehículo' : 'Velocidad Drive';
+  speedGroup.setAttribute(
+    'aria-label',
+    isVehicleTracking ? 'Velocidad del vehículo seguido' : 'Velocidad de Drive'
+  );
+  if (!isVehicleTracking) {
+    speedInput.value = String(drive.speed);
+    $('speedVal').textContent = drive.speed.toFixed(0);
+  } else {
+    updateFollowedVehicleSpeedDisplay();
+  }
+  const helpText = isVehicleTracking
+    ? 'Muestra la velocidad real del vehículo seguido; se controla en Tráfico.'
+    : 'Velocidad de avance de la vista Drive.';
+  speedInput.title = helpText;
+  speedControl.title = helpText;
+  speedControl.classList.toggle('is-locked', isVehicleTracking);
+}
+
+function updateFollowedVehicleSpeedDisplay() {
+  if (trafficCameraMode === 'none') return;
+  const group = getTrafficCameraVehicle();
+  const speedKmh = group?.userData.realSpeedKmh;
+  if (!Number.isFinite(speedKmh)) return;
+  const input = $('speed');
+  input.value = String(THREE.MathUtils.clamp(Math.round(speedKmh), 1, 180));
+  $('speedVal').textContent = speedKmh.toFixed(1);
 }
 
 function enableOrbitMode(enabled) {
@@ -13204,6 +13670,22 @@ function scheduleSceneSelectionPreview(event) {
 
 $('selectionCandidatesClose').addEventListener('click', () => closeSelectionCandidates(true));
 let lastEscapePressAt = 0;
+$('vehicleCameraTarget').addEventListener('change', event => {
+  finishCameraHistoryAction();
+  const before = captureCameraHistoryState();
+  trafficCameraTargetId = event.target.value;
+  trafficCameraInitialized = false;
+  const group = getTrafficCameraVehicle();
+  if (group) {
+    updateActiveVehicleInfo(group);
+    syncDriveProgressToFollowedVehicle();
+    setStatus(`Vehículo objetivo de cámara: ${group.name}.`);
+  }
+  recordCameraHistoryAction('seleccionar vehículo para cámara', before);
+});
+$('vehicleCameraMode').addEventListener('change', event => {
+  setTrafficCameraMode(event.target.value);
+});
 window.addEventListener('keydown', event => {
   if ((event.key === 'Delete' || event.key === 'Backspace') &&
     !event.repeat &&
@@ -13537,6 +14019,7 @@ async function handleLoad(options = null) {
         $('corridorComponentSearch').value = '';
         clearRoadsideTrees();
         activeAlignment = null;
+        updateTrafficSpeedControls();
         corridorBaselines = [];
         currentRoadwayName = '';
         importedCorridorProfiles = [];
@@ -13704,6 +14187,7 @@ async function handleLoad(options = null) {
            const a = alignments[0];
           clearRoadsideTrees();
           activeAlignment = null;
+          updateTrafficSpeedControls();
           corridorBaselines = [];
           currentRoadwayName = '';
           importedCorridorProfiles = [];
@@ -14409,9 +14893,15 @@ $('vehicleType').addEventListener('change', event => {
 $('vehiclePlacement').addEventListener('change', event => {
   $('vehicleStationRow').hidden = event.target.value !== 'custom';
 });
+$('vehicleSpeedMode').addEventListener('change', updateTrafficSpeedControls);
+$('vehicleSpeed').addEventListener('input', event => {
+  event.target.dataset.userSet = 'true';
+});
 $('vehicleStation').addEventListener('input', event => {
   event.target.dataset.userSet = 'true';
 });
+updateTrafficSpeedControls();
+renderTrafficCameraTargets();
 
 // ---------- Drive controls ----------
 $('btnPlay').addEventListener('click', () => {
@@ -14440,12 +14930,18 @@ function startDrivePlayback() {
   }
   finishCameraHistoryAction();
   const before = captureCameraHistoryState();
-  activateDriveView();
-  recordCameraHistoryAction('cambiar a Drive', before);
+  const keepVehicleCamera = trafficCameraMode !== 'none';
+  if (!keepVehicleCamera) activateDriveView();
+  recordCameraHistoryAction(
+    keepVehicleCamera ? 'reproducir recorrido con cámara vehicular' : 'cambiar a Drive',
+    before
+  );
   beginCameraHistoryAction('recorrido Drive');
   trafficPaused = false;
   drive.play();
-  setStatus(`Reproduciendo a ${drive.speed.toFixed(0)} km/h.`);
+  setStatus(keepVehicleCamera
+    ? 'Reproduciendo el tráfico; la cámara sigue al vehículo seleccionado.'
+    : `Reproduciendo a ${drive.speed.toFixed(0)} km/h.`);
 }
 
 function pauseDrivePlayback() {
@@ -16340,10 +16836,12 @@ bindToolbarButton('toolScale', () => {
 });
 
 $('speed').addEventListener('input', e => {
+  if (trafficCameraMode !== 'none') return;
   drive.speed = parseFloat(e.target.value);
   $('speedVal').textContent = drive.speed.toFixed(0);
 });
 function refreshDriveCamera() {
+  if (trafficCameraMode !== 'none') return;
   if (drive.totalLength() <= 0) {
     setStatus('Carga un alineamiento para ajustar la cámara del recorrido.');
     return;
@@ -17045,15 +17543,21 @@ function animate() {
 
   // Drive update
   const driveWasPlaying = drive.playing;
-  drive.update(delta);
-  if (driveWasPlaying && !drive.playing) finishCameraHistoryAction();
+  if (trafficCameraMode === 'none') {
+    drive.update(delta);
+    if (driveWasPlaying && !drive.playing) finishCameraHistoryAction();
+  }
   updateTraffic(delta);
+  syncDriveProgressToFollowedVehicle();
   updateCameraPath(delta);
+  updateTrafficCamera(delta);
 
   const hudMode = $('hudMode');
   if (hudMode) {
     const projectionLabel = projectionMode === 'parallel' ? 'PARALLEL' : 'PERSPECTIVE';
-    hudMode.textContent = orbitControls.enabled ? `ORBIT / ${projectionLabel}`
+    hudMode.textContent = trafficCameraMode !== 'none'
+      ? `VEHÍCULO / ${trafficCameraLabels[trafficCameraMode].toUpperCase()}`
+      : orbitControls.enabled ? `ORBIT / ${projectionLabel}`
       : drive.follow && drive.totalLength() > 0
         ? (drive.playing ? `DRIVE / ${projectionLabel}` : 'DRIVE / PAUSED')
       : manualControls.isLocked ? `WALK / ${projectionLabel}`
