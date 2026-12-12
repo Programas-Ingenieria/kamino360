@@ -1,13 +1,7 @@
-{
-  "name": "kamino360",
-  "version": "1.0.0",
-  "private": true,
   "scripts": {
     "build": "npm run build:css",
+    "test": "node --test",
+    "check": "node --check js/main.js && node --test",
     "build:css": "tailwindcss -i ./css/tailwind.input.css -o ./css/tailwind.css --minify",
     "watch:css": "tailwindcss -i ./css/tailwind.input.css -o ./css/tailwind.css --watch"
   },
-  "devDependencies": {
-    "tailwindcss": "3.4.17"
-  }
-}

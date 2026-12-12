@@ -383,7 +383,13 @@ export function splitVehicleWheelMeshes(
 
 export function splitVehicleWheelMeshesBySpatialCenters(
   model,
-  { meshes, wheelCenters: configuredWheelCenters, stationaryCenters = [] }
+  {
+    meshes,
+    wheelCenters: configuredWheelCenters,
+    stationaryCenters = [],
+    maxWheelDistance,
+    wheelCenterIndicesByMesh = {}
+  }
 ) {
   model.updateMatrixWorld(true);
   const meshNames = [...new Set(meshes || [])];
@@ -416,9 +422,26 @@ export function splitVehicleWheelMeshesBySpatialCenters(
   if (missingNames.length) {
     throw new Error(`No se encontraron las mallas de rueda esperadas: ${missingNames.join(', ')}.`);
   }
+  Object.entries(wheelCenterIndicesByMesh).forEach(([name, indices]) => {
+    if (!meshNames.includes(name) ||
+      !Array.isArray(indices) ||
+      !indices.length ||
+      indices.some(index =>
+        !Number.isInteger(index) || index < 0 || index >= wheelCenters.length
+      )) {
+      throw new Error(`Los centros permitidos para la malla ${name} no son válidos.`);
+    }
+  });
   const uniqueSourceMeshes = [...new Set(sourceMeshes)];
 
   const allCenters = [...wheelCenters, ...fixedCenters];
+  if (maxWheelDistance !== undefined &&
+    (!Number.isFinite(maxWheelDistance) || maxWheelDistance <= 0)) {
+    throw new Error('La distancia máxima de división de ruedas no es válida.');
+  }
+  const maxWheelDistanceSquared = maxWheelDistance === undefined
+    ? Infinity
+    : maxWheelDistance ** 2;
   const modelInverse = model.matrixWorld.clone().invert();
   const wheelPivots = wheelCenters.map((center, index) => {
     const pivot = new THREE.Group();
@@ -447,31 +470,59 @@ export function splitVehicleWheelMeshesBySpatialCenters(
     }
 
     const sourceToModel = modelInverse.clone().multiply(mesh.matrixWorld);
-    const components = allCenters.map(() => ({ indices: [], vertices: new Set() }));
-    for (let index = 0; index < indexCount; index += 3) {
-      const triangle = [0, 1, 2].map(offset =>
-        sourceIndices ? sourceIndices.getX(index + offset) : index + offset
-      );
-      const center = triangle.reduce((sum, vertexIndex) =>
-        sum.add(new THREE.Vector3(
-          positions.getX(vertexIndex),
-          positions.getY(vertexIndex),
-          positions.getZ(vertexIndex)
-        ).applyMatrix4(sourceToModel)), new THREE.Vector3()).multiplyScalar(1 / 3);
-      let nearestCenter = 0;
-      for (let centerIndex = 1; centerIndex < allCenters.length; centerIndex++) {
+    const allowedWheelCenterIndices = wheelCenterIndicesByMesh[mesh.name];
+    const candidateCenterIndices = allowedWheelCenterIndices
+      ? [
+        ...allowedWheelCenterIndices,
+        ...fixedCenters.map((_, index) => wheelCenters.length + index)
+      ]
+      : allCenters.map((_, index) => index);
+    const findNearestCenterIndex = center => {
+      let nearestCenter = candidateCenterIndices[0];
+      for (let index = 1; index < candidateCenterIndices.length; index++) {
+        const centerIndex = candidateCenterIndices[index];
         if (center.distanceToSquared(allCenters[centerIndex]) <
           center.distanceToSquared(allCenters[nearestCenter])) {
           nearestCenter = centerIndex;
         }
       }
-      const component = components[nearestCenter];
-      component.indices.push(...triangle);
-      triangle.forEach(vertexIndex => component.vertices.add(vertexIndex));
+      return nearestCenter;
+    };
+    const components = allCenters.map(() => ({ indices: [], vertices: new Set() }));
+    const remainingIndices = [];
+    if (maxWheelDistance !== undefined) {
+      connectedGeometryComponents(mesh, modelInverse).forEach(component => {
+        const nearestCenter = findNearestCenterIndex(component.center);
+        if (component.center.distanceToSquared(allCenters[nearestCenter]) > maxWheelDistanceSquared) {
+          remainingIndices.push(...component.indices);
+          return;
+        }
+        components[nearestCenter].indices.push(...component.indices);
+        component.vertices.forEach(vertexIndex =>
+          components[nearestCenter].vertices.add(vertexIndex)
+        );
+      });
+    } else {
+      for (let index = 0; index < indexCount; index += 3) {
+        const triangle = [0, 1, 2].map(offset =>
+          sourceIndices ? sourceIndices.getX(index + offset) : index + offset
+        );
+        const center = triangle.reduce((sum, vertexIndex) =>
+          sum.add(new THREE.Vector3(
+            positions.getX(vertexIndex),
+            positions.getY(vertexIndex),
+            positions.getZ(vertexIndex)
+          ).applyMatrix4(sourceToModel)), new THREE.Vector3()).multiplyScalar(1 / 3);
+        const nearestCenter = findNearestCenterIndex(center);
+        const component = components[nearestCenter];
+        component.indices.push(...triangle);
+        triangle.forEach(vertexIndex => component.vertices.add(vertexIndex));
+      }
     }
 
     components.forEach((component, centerIndex) => {
       if (!component.indices.length) {
+        if (maxWheelDistance !== undefined || !candidateCenterIndices.includes(centerIndex)) return;
         throw new Error(`No se encontraron triángulos para el centro ${centerIndex + 1} de ${mesh.name}.`);
       }
       const isWheel = centerIndex < wheelCenters.length;
@@ -490,9 +541,24 @@ export function splitVehicleWheelMeshesBySpatialCenters(
       part.renderOrder = mesh.renderOrder;
       pivot.add(part);
     });
-    mesh.parent?.remove(mesh);
+    if (remainingIndices.length) {
+      const remainder = new THREE.BufferGeometry();
+      Object.entries(geometry.attributes).forEach(([name, attribute]) => {
+        remainder.setAttribute(name, attribute.clone());
+      });
+      remainder.setIndex(remainingIndices);
+      if (!remainder.attributes.normal) remainder.computeVertexNormals();
+      remainder.computeBoundingBox();
+      remainder.computeBoundingSphere();
+      mesh.geometry = remainder;
+    } else {
+      mesh.parent?.remove(mesh);
+    }
   });
 
+  if (wheelPivots.some(pivot => pivot.children.length === 0)) {
+    throw new Error('No se pudieron asignar todas las mallas a las ruedas configuradas.');
+  }
   model.updateMatrixWorld(true);
   return wheelPivots;
 }
