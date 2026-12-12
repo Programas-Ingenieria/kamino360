@@ -15,7 +15,7 @@
       }
     </script>
     <link rel="stylesheet" href="css/tailwind.css?v=20261211-15" />
-    <link rel="stylesheet" href="css/style.css?v=20261212-64" />
+    <link rel="stylesheet" href="css/style.css?v=20261212-76" />
 </head>
 
 <body class="m-0 overflow-hidden bg-black font-sans">
@@ -1030,7 +1030,14 @@
         </select>
     </div>
     <div id="viewportViewCube" role="group" aria-label="Cubo de orientación de vista">
-        <div class="viewcube-stage" aria-label="Selecciona una cara para orientar la cámara">
+        <div class="viewcube-stage" aria-label="Compás y cubo de orientación de vista">
+            <div class="viewcube-compass" id="viewcubeCompass" aria-label="Compás de orientación 360 grados">
+                <span class="viewcube-compass-indicator" id="viewcubeCompassIndicator" aria-hidden="true"></span>
+                <button class="viewcube-cardinal viewcube-cardinal-north" type="button" data-camera-view="back" aria-label="Orientar al norte">N</button>
+                <button class="viewcube-cardinal viewcube-cardinal-east" type="button" data-camera-view="right" aria-label="Orientar al este">E</button>
+                <button class="viewcube-cardinal viewcube-cardinal-south" type="button" data-camera-view="front" aria-label="Orientar al sur">S</button>
+                <button class="viewcube-cardinal viewcube-cardinal-west" type="button" data-camera-view="left" aria-label="Orientar al oeste">W</button>
+            </div>
             <div class="viewcube-cube">
                 <button class="viewcube-side viewcube-front" type="button" data-camera-view="back" aria-label="Vista norte">N</button>
                 <button class="viewcube-side viewcube-back" type="button" data-camera-view="front" aria-label="Vista sur">S</button>
@@ -1779,8 +1786,7 @@
 			rel="noopener noreferrer">Esri, Vantor, Earthstar Geographics y GIS User Community</a>
 	</div>
 <div id="toastRegion" aria-live="polite" aria-atomic="false"></div>
-<script type="module" src="js/main.js?v=20261212-408"></script>
-<script type="module" src="js/main.js?v=20261212-425"></script>
+<script type="module" src="js/main.js?v=20261212-427"></script>
 </body>
 
 </html>

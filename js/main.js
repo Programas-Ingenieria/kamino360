@@ -12155,6 +12155,12 @@ function updateViewportViewLabel() {
     button.classList.toggle('is-current', view?.label === activeCameraView);
     button.setAttribute('aria-pressed', String(view?.label === activeCameraView));
   });
+  const compassIndicator = $('viewcubeCompassIndicator');
+  if (compassIndicator) {
+    const offset = camera.position.clone().sub(orbitControls.target);
+    const bearing = THREE.MathUtils.radToDeg(Math.atan2(offset.x, -offset.z));
+    compassIndicator.style.setProperty('--compass-bearing', `${bearing}deg`);
+  }
 }
 
 function setTrafficCameraMode(mode, recordHistory = true) {
@@ -12638,6 +12644,72 @@ document.querySelectorAll('[data-camera-view]').forEach(button => {
     closeViewportMenus();
   });
 });
+
+const viewcubeCompass = $('viewcubeCompass');
+if (viewcubeCompass) {
+  let compassDrag = null;
+  const pointerAngle = event => {
+    const bounds = viewcubeCompass.getBoundingClientRect();
+    return Math.atan2(
+      event.clientY - (bounds.top + bounds.height / 2),
+      event.clientX - (bounds.left + bounds.width / 2)
+    );
+  };
+  viewcubeCompass.addEventListener('pointerdown', event => {
+    if (event.target.closest('button')) return;
+    event.preventDefault();
+    finishCameraHistoryAction();
+    const before = captureCameraHistoryState();
+    const target = orbitControls.target.clone();
+    if (!orbitControls.enabled) {
+      enableOrbitMode(true);
+      orbitControls.target.copy(target);
+      orbitControls.update();
+    }
+    drive.pause();
+    drive.follow = false;
+    $('chkFollow').checked = false;
+    $('vehicleCameraMode').value = 'none';
+    trafficCameraMode = 'none';
+    compassDrag = {
+      pointerId: event.pointerId,
+      lastAngle: pointerAngle(event),
+      before
+    };
+    viewcubeCompass.classList.add('is-dragging');
+    viewcubeCompass.setPointerCapture(event.pointerId);
+  });
+  viewcubeCompass.addEventListener('pointermove', event => {
+    if (!compassDrag || compassDrag.pointerId !== event.pointerId) return;
+    const angle = pointerAngle(event);
+    let delta = angle - compassDrag.lastAngle;
+    if (delta > Math.PI) delta -= Math.PI * 2;
+    if (delta < -Math.PI) delta += Math.PI * 2;
+    compassDrag.lastAngle = angle;
+    const offset = camera.position.clone().sub(orbitControls.target);
+    const spherical = new THREE.Spherical().setFromVector3(offset);
+    spherical.theta -= delta;
+    camera.position.copy(new THREE.Vector3().setFromSpherical(spherical).add(orbitControls.target));
+    camera.lookAt(orbitControls.target);
+    orbitControls.update();
+    activeCameraView = 'Custom';
+    updateViewportViewLabel();
+  });
+  const finishCompassDrag = event => {
+    if (!compassDrag || (event && compassDrag.pointerId !== event.pointerId)) return;
+    const before = compassDrag.before;
+    compassDrag = null;
+    viewcubeCompass.classList.remove('is-dragging');
+    if (event && viewcubeCompass.hasPointerCapture(event.pointerId)) {
+      viewcubeCompass.releasePointerCapture(event.pointerId);
+    }
+    recordCameraHistoryAction('Giro de cámara 360°', before);
+  };
+  viewcubeCompass.addEventListener('pointerup', finishCompassDrag);
+  viewcubeCompass.addEventListener('pointercancel', finishCompassDrag);
+  viewcubeCompass.addEventListener('lostpointercapture', finishCompassDrag);
+}
+
 document.querySelectorAll('[data-camera-projection]').forEach(button => {
   button.addEventListener('click', () => {
     finishCameraHistoryAction();
@@ -15431,6 +15503,7 @@ const observeSelectsIn = root => {
 };
 observeSelectsIn($('panel'));
 observeSelectsIn($('ribbonToolsFlyout'));
+observeSelectsIn($('max-toolbar'));
 $('vehiclePlacement').addEventListener('change', event => {
   $('vehicleStationRow').hidden = event.target.value !== 'custom';
 });

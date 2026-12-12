@@ -42,9 +42,17 @@
 }
 
 #ribbon-titlebar .titlebar-button-caret {
-    color: #8d9a9b;
-    font-size: 9px;
-    transition: color .16s ease, transform .16s ease;
+    display: inline-block;
+    box-sizing: border-box;
+    width: 5px;
+    height: 5px;
+    flex: 0 0 5px;
+    border-right: 1px solid #32e6e2;
+    border-bottom: 1px solid #32e6e2;
+    color: transparent;
+    font-size: 0;
+    transform: translateY(-2px) rotate(45deg);
+    transition: transform .16s ease;
 }
 
 #ribbon-titlebar .app-file-menu-button:hover {
@@ -65,8 +73,7 @@
 }
 
 #ribbon-titlebar .app-file-menu-button.is-current .titlebar-button-caret {
-    color: var(--netlify-teal-200);
-    transform: rotate(180deg);
+    transform: translateY(1px) rotate(225deg);
 }
 
 #ribbon-titlebar .app-file-menu-button:focus-visible {
@@ -590,9 +597,18 @@
 }
 
 .toolspace-tree summary::before {
-    width: 11px;
-    color: #718a8a;
-    font-size: 11px;
+    display: inline-block;
+    box-sizing: border-box;
+    width: 5px;
+    height: 5px;
+    flex: 0 0 5px;
+    border-top: 1px solid #718a8a;
+    border-right: 1px solid #718a8a;
+    color: transparent;
+    font-size: 0;
+    content: '';
+    transform: rotate(45deg);
+    transition: transform .14s ease, border-color .14s ease;
 }
 
 .toolspace-tree details[open] > summary {
@@ -602,7 +618,10 @@
 }
 
 .toolspace-tree details[open] > summary::before {
-    color: var(--netlify-teal-200);
+    border-top: 0;
+    border-right: 1px solid var(--netlify-teal-200);
+    border-bottom: 1px solid var(--netlify-teal-200);
+    transform: translateY(-1px) rotate(45deg);
 }
 
 .toolspace-root > summary {
@@ -1276,21 +1295,41 @@ body.toolspace-open #viewport-hud {
 }
 
 #viewport-controls .vehicle-camera-select {
+    appearance: none;
     box-sizing: border-box;
     width: 142px;
-    height: 25px;
-    padding: 0 7px;
-    border: 1px solid #6f7881;
-    border-radius: 2px;
-    color: #17212b;
-    background: rgba(248, 250, 252, .94);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, .24);
+    height: 28px;
+    padding: 0 26px 0 9px;
+    border: 1px solid rgba(5, 189, 186, .48);
+    border-radius: 7px;
+    color: #e7f4f4;
+    background-color: rgba(18, 24, 25, .72);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2332e6e2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 7px center;
+    box-shadow: inset 0 1px rgba(255, 255, 255, .05), 0 4px 12px rgba(0, 0, 0, .14);
+    color-scheme: dark;
     font: 11px 'Segoe UI', sans-serif;
+    cursor: pointer;
+    transition: color .15s ease, background-color .15s ease, border-color .15s ease, box-shadow .15s ease;
+}
+
+#viewport-controls .vehicle-camera-select:hover,
+#viewport-controls .vehicle-camera-select:focus-visible {
+    color: #f3ffff;
+    background-color: #014847;
+    border-color: rgba(50, 230, 226, .78);
+    box-shadow: 0 0 14px rgba(5, 189, 186, .22), inset 0 1px rgba(255, 255, 255, .08);
 }
 
 #viewport-controls .vehicle-camera-select:focus-visible {
-    outline: 2px solid #2478ad;
+    outline: 2px solid #32e6e2;
     outline-offset: 1px;
+}
+
+#viewport-controls .vehicle-camera-select option {
+    color: #e6eeee;
+    background: #181d1e;
 }
 
 .ribbon-icon {
@@ -1378,6 +1417,73 @@ body.toolspace-open #viewport-hud {
 .surface-view-options select:focus-visible {
     outline: 2px solid var(--netlify-teal-200);
     outline-offset: 1px;
+}
+
+.surface-view-options .netlify-select-field {
+    display: grid;
+    grid-template-columns: 42px minmax(0, 1fr);
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    width: 194px;
+    margin: 0;
+}
+
+.surface-view-options .netlify-select-field > label {
+    min-width: 0;
+    margin: 0 !important;
+    color: #c8d0d0;
+    font-size: 9px;
+}
+
+#max-toolbar .surface-view-options .netlify-select-trigger {
+    display: flex;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 20px;
+    padding: 2px 5px;
+    border: 1px solid rgba(5, 189, 186, .48);
+    border-radius: 5px;
+    color: #e7f4f4;
+    background: linear-gradient(180deg, #202627, #171c1d);
+    font: 9px 'Segoe UI', sans-serif;
+    line-height: 1.2;
+    text-align: left;
+    white-space: nowrap;
+}
+
+#max-toolbar .surface-view-options .netlify-select-trigger::after {
+    width: 5px;
+    height: 5px;
+    flex: 0 0 5px;
+    border-right: 1px solid #32e6e2;
+    border-bottom: 1px solid #32e6e2;
+    content: '';
+    transform: translateY(-2px) rotate(45deg);
+    transition: transform .16s ease;
+}
+
+#max-toolbar .surface-view-options .netlify-select.is-open .netlify-select-trigger::after {
+    transform: translateY(1px) rotate(225deg);
+}
+
+#max-toolbar .surface-view-options .netlify-select-trigger:hover,
+#max-toolbar .surface-view-options .netlify-select.is-open .netlify-select-trigger {
+    color: #f3ffff;
+    background: #014847;
+    border-color: rgba(50, 230, 226, .78);
+    box-shadow: 0 0 10px rgba(5, 189, 186, .16);
+}
+
+#surfaceDisplayStyleOptions .netlify-select-option,
+#surfaceDetailLevelOptions .netlify-select-option {
+    min-height: 24px;
+    padding: 4px 7px;
+    font-size: 10px;
 }
 
 .ribbon-flyout {
@@ -1853,7 +1959,32 @@ body.toolspace-open #viewport-hud {
     font-size: 11px;
 }
 
-.ribbon-follow-toggle input { accent-color: #05bdba; }
+.ribbon-follow-toggle,
+#toolComponentsControl {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: #c4d0d0;
+    font-size: 11px;
+    line-height: 1.35;
+}
+
+.ribbon-follow-toggle input,
+#toolComponentsControl input {
+    box-sizing: border-box;
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+    margin: 0;
+    accent-color: #05bdba;
+}
+
+#ribbonRouteFlyout input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    accent-color: #05bdba;
+    vertical-align: middle;
+}
 
 .ribbon-flyout button:focus-visible,
 .ribbon-flyout input:focus-visible {
@@ -2658,16 +2789,74 @@ body.tool-sidebar-maximized #panel.maximized {
 }
 
 .viewcube-stage {
+    position: relative;
     display: grid;
-    width: 96px;
-    height: 96px;
+    width: 112px;
+    height: 112px;
     place-items: center;
     perspective: 190px;
     perspective-origin: 50% 48%;
 }
 
+.viewcube-compass {
+    position: absolute;
+    inset: 6px;
+    z-index: 0;
+    border: 1px solid rgba(124, 140, 150, .3);
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(83, 95, 105, .13) 0 40%, rgba(49, 57, 65, .16) 41% 62%, transparent 63%);
+    cursor: grab;
+    touch-action: none;
+}
+
+.viewcube-compass.is-dragging { cursor: grabbing; }
+
+.viewcube-compass-indicator {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 0;
+    height: 0;
+    border-right: 5px solid transparent;
+    border-bottom: 10px solid #32e6e2;
+    border-left: 5px solid transparent;
+    filter: drop-shadow(0 0 4px rgba(5, 189, 186, .55));
+    pointer-events: none;
+    transform: translate(-50%, -50%) rotate(var(--compass-bearing, 0deg)) translateY(-47px);
+    transform-origin: center;
+}
+
+.viewcube-cardinal {
+    position: absolute;
+    z-index: 2;
+    display: grid;
+    width: 18px;
+    height: 18px;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    color: #c6d0d2;
+    background: rgba(22, 27, 30, .88);
+    font: 700 9px 'Segoe UI', sans-serif;
+    cursor: pointer;
+}
+
+.viewcube-cardinal:hover,
+.viewcube-cardinal:focus-visible {
+    color: #062625;
+    background: #32e6e2;
+    outline: 1px solid rgba(50, 230, 226, .7);
+}
+
+.viewcube-cardinal-north { top: -3px; left: 50%; transform: translateX(-50%); }
+.viewcube-cardinal-east { top: 50%; right: -3px; transform: translateY(-50%); }
+.viewcube-cardinal-south { bottom: -3px; left: 50%; transform: translateX(-50%); }
+.viewcube-cardinal-west { top: 50%; left: -3px; transform: translateY(-50%); }
+
 .viewcube-cube {
     position: relative;
+    z-index: 1;
     width: 48px;
     height: 48px;
     transform: rotateX(-28deg) rotateY(35deg);
@@ -2766,7 +2955,22 @@ body.tool-sidebar-maximized #panel.maximized {
     box-shadow: 0 0 14px rgba(5, 189, 186, .22), inset 0 1px rgba(255, 255, 255, .08);
 }
 
-.viewport-control-button > span[aria-hidden="true"] { color: #32e6e2; }
+.viewport-control-button > span[aria-hidden="true"] {
+    box-sizing: border-box;
+    width: 5px;
+    height: 5px;
+    flex: 0 0 5px;
+    border-right: 1px solid #32e6e2;
+    border-bottom: 1px solid #32e6e2;
+    color: transparent;
+    font-size: 0;
+    transform: translateY(-2px) rotate(45deg);
+    transition: transform .16s ease;
+}
+
+.viewport-control-button[aria-expanded="true"] > span[aria-hidden="true"] {
+    transform: translateY(1px) rotate(225deg);
+}
 
 .viewport-control-button:focus-visible,
 .viewport-menu-item:focus-visible {
@@ -4593,6 +4797,41 @@ body.zoom-window-active canvas {
 
 #corridorComponentDetails>summary {
     padding: 2px 1px 5px;
+}
+
+#ribbonRouteFlyout #corridorComponentDetails > summary,
+#ribbonRouteFlyout #corridorMaterialLibraryDetails > summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    list-style: none;
+}
+
+#ribbonRouteFlyout #corridorComponentDetails > summary::-webkit-details-marker,
+#ribbonRouteFlyout #corridorMaterialLibraryDetails > summary::-webkit-details-marker {
+    display: none;
+}
+
+#ribbonRouteFlyout #corridorComponentDetails > summary::before,
+#ribbonRouteFlyout #corridorMaterialLibraryDetails > summary::before {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 5px;
+    height: 5px;
+    flex: 0 0 5px;
+    border-top: 1px solid #718a8a;
+    border-right: 1px solid #718a8a;
+    content: '';
+    transform: rotate(45deg);
+    transition: transform .14s ease, border-color .14s ease;
+}
+
+#ribbonRouteFlyout #corridorComponentDetails[open] > summary::before,
+#ribbonRouteFlyout #corridorMaterialLibraryDetails[open] > summary::before {
+    border-top: 0;
+    border-right: 1px solid var(--netlify-teal-200);
+    border-bottom: 1px solid var(--netlify-teal-200);
+    transform: translateY(-1px) rotate(45deg);
 }
 
 #corridorComponentDetails>summary::marker,
