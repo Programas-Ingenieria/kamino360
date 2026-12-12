@@ -1275,6 +1275,24 @@ body.toolspace-open #viewport-hud {
     outline-offset: 1px;
 }
 
+#viewport-controls .vehicle-camera-select {
+    box-sizing: border-box;
+    width: 142px;
+    height: 25px;
+    padding: 0 7px;
+    border: 1px solid #6f7881;
+    border-radius: 2px;
+    color: #17212b;
+    background: rgba(248, 250, 252, .94);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .24);
+    font: 11px 'Segoe UI', sans-serif;
+}
+
+#viewport-controls .vehicle-camera-select:focus-visible {
+    outline: 2px solid #2478ad;
+    outline-offset: 1px;
+}
+
 .ribbon-icon {
     display: block;
     width: 18px;
@@ -1319,6 +1337,14 @@ body.toolspace-open #viewport-hud {
     width: 100%;
     margin: 0;
     accent-color: var(--netlify-teal-400);
+}
+
+.toolbar-speed-control.is-locked {
+    opacity: 0.5;
+}
+
+.toolbar-speed-control.is-locked input[type="range"] {
+    cursor: not-allowed;
 }
 
 .surface-view-options {
@@ -5078,6 +5104,14 @@ body.zoom-window-active canvas {
     gap: 5px;
     padding: 4px 0;
     border-top: 1px solid rgba(255, 255, 255, .12);
+}
+
+.vehicle-speed-note {
+    display: block;
+    margin: -4px 0 7px;
+    color: #b4bcbc;
+    font-size: 10px;
+    line-height: 1.4;
 }
 
 .traffic-config-row button {
