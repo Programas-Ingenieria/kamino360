@@ -13927,6 +13927,174 @@ function restoreObjectTransform(object, transform) {
 
 // ---------- File loading ----------
 const ribbonLoadFileIds = ['fileLandXML', 'fileTerrain', 'fileAlign', 'fileProfile', 'fileCorridor', 'fileModel'];
+const ribbonUploadCategories = [
+  ['fileLandXML', 'Proyecto completo / DWG, DXF, JSON'],
+  ['fileTerrain', 'Superficie TIN'],
+  ['fileAlign', 'Alineamiento'],
+  ['fileProfile', 'Perfil / rasante'],
+  ['fileCorridor', 'Corredor'],
+  ['fileModel', 'Modelo 3D GLB/GLTF']
+];
+const ribbonUploadFiles = [];
+const ribbonMultiFilePicker = $('ribbonMultiFilePicker');
+const ribbonUploadZone = $('ribbonUploadZone');
+const ribbonUploadList = $('ribbonUploadList');
+
+async function categoryForUploadFile(file) {
+  const name = file.name.toLowerCase();
+  const extension = name.split('.').pop();
+  if (['dwg', 'dxf', 'json'].includes(extension)) return 'fileLandXML';
+  if (['glb', 'gltf'].includes(extension)) return 'fileModel';
+  if (/perfil|rasante|profile|vertical/i.test(name)) return 'fileProfile';
+  if (/alineamiento|alignment|eje|axis/i.test(name)) return 'fileAlign';
+  if (/superficie|surface|terreno|terrain|tin/i.test(name)) return 'fileTerrain';
+  if (/corredor|corridor/i.test(name)) return 'fileCorridor';
+  if (extension === 'xml' || extension === 'landxml') {
+    const xml = await file.text();
+    const hasSurface = /<\s*(?:[\w.-]+:)?Surface\b/i.test(xml);
+    const hasAlignment = /<\s*(?:[\w.-]+:)?Alignment\b/i.test(xml);
+    const hasProfile = /<\s*(?:[\w.-]+:)?Profile\b/i.test(xml);
+    const hasCorridor = /<\s*(?:[\w.-]+:)?Corridor\b/i.test(xml);
+    const detected = [
+      [hasSurface, 'fileTerrain'],
+      [hasAlignment, 'fileAlign'],
+      [hasProfile, 'fileProfile'],
+      [hasCorridor, 'fileCorridor']
+    ].filter(([found]) => found).map(([, category]) => category);
+    if (detected.length === 1) return detected[0];
+    return 'fileLandXML';
+  }
+  if (extension === 'csv' || extension === 'txt') {
+    const sample = (await file.slice(0, 4096).text()).toLowerCase();
+    if (/perfil|rasante|profile|vertical|elevaci[oó]n\s*(?:de\s*)?dise[nñ]o/.test(sample)) return 'fileProfile';
+    return 'fileAlign';
+  }
+  return '';
+}
+
+function syncRibbonUploadInputs() {
+  ribbonLoadFileIds.forEach(id => {
+    const input = $(id);
+    if (!input) return;
+    const assigned = ribbonUploadFiles.filter(item => item.category === id);
+    const transfer = new DataTransfer();
+    if (assigned.length === 1) transfer.items.add(assigned[0].file);
+    input.files = transfer.files;
+  });
+}
+
+function renderRibbonUploadFiles() {
+  if (!ribbonUploadList) return;
+  ribbonUploadList.replaceChildren();
+  ribbonUploadFiles.forEach((item, index) => {
+    const row = document.createElement('div');
+    row.className = 'ribbon-upload-row';
+    const name = document.createElement('span');
+    name.className = 'ribbon-upload-file-name';
+    name.textContent = item.file.name;
+    name.title = item.file.name;
+    const picker = document.createElement('div');
+    picker.className = 'ribbon-category-picker';
+    const selectedLabel = ribbonUploadCategories.find(([value]) => value === item.category)?.[1] || 'Elegir categoría…';
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'ribbon-upload-category';
+    trigger.setAttribute('aria-label', `Categoría para ${item.file.name}`);
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.textContent = selectedLabel;
+    const menu = document.createElement('div');
+    menu.className = 'ribbon-category-menu';
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
+    trigger.addEventListener('click', () => {
+      menu.hidden = !menu.hidden;
+      trigger.setAttribute('aria-expanded', String(!menu.hidden));
+      row.classList.toggle('is-category-open', !menu.hidden);
+    });
+    trigger.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        menu.hidden = true;
+        trigger.setAttribute('aria-expanded', 'false');
+        row.classList.remove('is-category-open');
+      }
+    });
+    const unsetOption = document.createElement('button');
+    unsetOption.type = 'button';
+    unsetOption.className = 'ribbon-category-option';
+    unsetOption.setAttribute('role', 'option');
+    unsetOption.setAttribute('aria-selected', String(!item.category));
+    unsetOption.textContent = 'Elegir categoría…';
+    unsetOption.addEventListener('click', () => {
+      item.category = '';
+      syncRibbonUploadInputs();
+      renderRibbonUploadFiles();
+    });
+    menu.append(unsetOption);
+    ribbonUploadCategories.forEach(([value, label]) => {
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.className = 'ribbon-category-option';
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', String(item.category === value));
+      option.textContent = label;
+      option.disabled = ribbonUploadFiles.some((other, otherIndex) =>
+        otherIndex !== index && other.category === value
+      );
+      option.addEventListener('click', () => {
+        item.category = value;
+        syncRibbonUploadInputs();
+        renderRibbonUploadFiles();
+      });
+      menu.append(option);
+    });
+    picker.append(trigger, menu);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'ribbon-upload-remove';
+    remove.setAttribute('aria-label', `Quitar ${item.file.name}`);
+    remove.textContent = '×';
+    remove.addEventListener('click', () => {
+      ribbonUploadFiles.splice(index, 1);
+      syncRibbonUploadInputs();
+      renderRibbonUploadFiles();
+    });
+    row.append(name, picker, remove);
+    ribbonUploadList.append(row);
+  });
+  syncRibbonUploadInputs();
+}
+
+async function addRibbonUploadFiles(files) {
+  const incoming = Array.from(files).filter(file =>
+    !ribbonUploadFiles.some(item => item.file.name === file.name && item.file.size === file.size)
+  );
+  const detected = await Promise.all(incoming.map(async file => ({
+    file,
+    category: await categoryForUploadFile(file)
+  })));
+  ribbonUploadFiles.push(...detected);
+  renderRibbonUploadFiles();
+}
+
+if (ribbonMultiFilePicker) {
+  ribbonMultiFilePicker.addEventListener('change', () => {
+    void addRibbonUploadFiles(ribbonMultiFilePicker.files || []);
+    ribbonMultiFilePicker.value = '';
+  });
+}
+if (ribbonUploadZone) {
+  ['dragenter', 'dragover'].forEach(type => ribbonUploadZone.addEventListener(type, event => {
+    event.preventDefault();
+    ribbonUploadZone.classList.add('is-dragging');
+  }));
+  ['dragleave', 'drop'].forEach(type => ribbonUploadZone.addEventListener(type, event => {
+    event.preventDefault();
+    ribbonUploadZone.classList.remove('is-dragging');
+  }));
+  ribbonUploadZone.addEventListener('drop', event => void addRibbonUploadFiles(event.dataTransfer?.files || []));
+}
+
 function validateRibbonLoadFiles() {
   const selected = ribbonLoadFileIds
     .map(id => ({ input: $(id), file: $(id)?.files?.[0] }))
@@ -15052,6 +15220,7 @@ function enhanceNetlifySelect(select) {
   field.className = 'netlify-select-field';
   const wrapper = document.createElement('div');
   wrapper.className = 'netlify-select';
+  if (select.id === 'vehicleType') wrapper.classList.add('netlify-select-vehicle-type');
   if (label) {
     label.htmlFor = select.id;
     label.before(field);
@@ -15078,6 +15247,7 @@ function enhanceNetlifySelect(select) {
 
   const listbox = document.createElement('div');
   listbox.className = 'netlify-select-listbox';
+  if (select.id === 'vehicleType') listbox.classList.add('netlify-select-vehicle-options');
   listbox.id = `${select.id}Options`;
   listbox.setAttribute('role', 'listbox');
   listbox.setAttribute('aria-label', labelText);
