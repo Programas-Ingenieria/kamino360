@@ -160,6 +160,15 @@ function createWheelPartGeometry(mesh, components, wheelCenter, modelInverse) {
   return geometry;
 }
 
+export function applyWheelRoll(wheel, angle) {
+  if (!wheel?.object?.isObject3D || !wheel.baseQuaternion?.isQuaternion ||
+    !Number.isFinite(angle)) {
+    throw new TypeError('El pivote y la orientación base de la rueda deben ser válidos.');
+  }
+  wheel.object.quaternion.copy(wheel.baseQuaternion);
+  wheel.object.rotateX(angle);
+}
+
 export function splitIrizarWheelMeshes(model) {
   model.updateMatrixWorld(true);
   const meshes = IRIZAR_WHEEL_MESH_NAMES.map(name => model.getObjectByName(name));

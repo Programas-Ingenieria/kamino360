@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Group, Quaternion, Vector3 } from 'three';
+import { applyWheelRoll } from '../js/vehicle-wheels.js';
 import {
   curvatureLimitedSpeed,
+  getTrafficCameraAdjustment,
+  getFollowedVehicleState,
   inferWheelAxleDirection,
-  signedCurvatureFromPoints
+  signedCurvatureFromPoints,
+  speedWithDesignAndCurveLimit
 } from '../js/traffic-geometry.js';
 
 function pointOnCurve(radius, distance) {
@@ -48,6 +53,77 @@ test('limits speed in curves while preserving design speed on straights', () => 
   assert.equal(curvatureLimitedSpeed(10, 0, 2), 10);
   assert.ok(Math.abs(curvatureLimitedSpeed(10, 0.05, 2) - Math.sqrt(40)) < 1e-10);
   assert.equal(curvatureLimitedSpeed(2, 0.05, 2), 2);
+});
+
+test('uses design speed by default and caps configured speed before curve limits', () => {
+  assert.equal(speedWithDesignAndCurveLimit(20, undefined, 0, 2), 20);
+  assert.equal(speedWithDesignAndCurveLimit(20, 10, 0, 2), 10);
+  assert.equal(speedWithDesignAndCurveLimit(20, 30, 0, 2), 20);
+  assert.ok(Math.abs(speedWithDesignAndCurveLimit(20, 10, 0.05, 2) - Math.sqrt(40)) < 1e-10);
+});
+
+test('maps route camera settings to bounded vehicle camera adjustments', () => {
+  assert.deepEqual(getTrafficCameraAdjustment({
+    eyeHeight: 1.6,
+    lookAhead: 40,
+    yaw: 0,
+    lateralOffset: 0
+  }, 4.8), {
+    verticalOffset: 0,
+    leadDistance: 0,
+    yawRadians: 0,
+    lateralOffset: 0
+  });
+
+  const adjustment = getTrafficCameraAdjustment({
+    eyeHeight: 2.1,
+    lookAhead: 200,
+    yaw: 90,
+    lateralOffset: 3
+  }, 5);
+  assert.equal(adjustment.verticalOffset, 0.5);
+  assert.equal(adjustment.leadDistance, 1);
+  assert.equal(adjustment.yawRadians, Math.PI / 2);
+  assert.equal(adjustment.lateralOffset, 3);
+});
+
+test('keeps follow progress and speed synchronized, including reverse endpoints', () => {
+  assert.deepEqual(getFollowedVehicleState(0.42, 18, 1, true), {
+    progress: 0.42,
+    speedKmh: 18,
+    reachedEnd: false
+  });
+  assert.deepEqual(getFollowedVehicleState(0.42, 12, -1, false), {
+    progress: 0.42,
+    speedKmh: 12,
+    reachedEnd: false
+  });
+  assert.deepEqual(getFollowedVehicleState(-0.2, 12, -1, false), {
+    progress: 0,
+    speedKmh: 0,
+    reachedEnd: true
+  });
+});
+
+test('preserves the wheel axle orientation while applying roll', () => {
+  const wheel = {
+    object: new Group(),
+    baseQuaternion: new Quaternion().setFromUnitVectors(
+      new Vector3(1, 0, 0),
+      new Vector3(0, 0, 1)
+    )
+  };
+  const angle = 1.2;
+  applyWheelRoll(wheel, angle);
+
+  const axle = new Vector3(1, 0, 0).applyQuaternion(wheel.object.quaternion);
+  assert.ok(axle.distanceTo(new Vector3(0, 0, 1)) < 1e-10);
+
+  applyWheelRoll(wheel, 2.4);
+  const expected = wheel.baseQuaternion.clone().multiply(
+    new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), 2.4)
+  );
+  assert.ok(Math.abs(wheel.object.quaternion.dot(expected) - 1) < 1e-10);
 });
 
 test('infers the wheel axle from the thinnest dimension of its assembly', () => {

@@ -25,6 +25,50 @@ export function curvatureLimitedSpeed(designSpeedMps, curvature, lateralAccelera
   return Math.min(designSpeedMps, Math.sqrt(lateralAcceleration / Math.abs(curvature)));
 }
 
+export function speedWithDesignAndCurveLimit(
+  designSpeedMps,
+  configuredMaxSpeedMps,
+  curvature,
+  lateralAcceleration
+) {
+  const configuredSpeed = Number.isFinite(configuredMaxSpeedMps)
+    ? Math.min(designSpeedMps, configuredMaxSpeedMps)
+    : designSpeedMps;
+  return curvatureLimitedSpeed(configuredSpeed, curvature, lateralAcceleration);
+}
+
+export function getTrafficCameraAdjustment(settings, vehicleLength) {
+  const { eyeHeight, lookAhead, yaw, lateralOffset } = settings;
+  if (![eyeHeight, lookAhead, yaw, lateralOffset, vehicleLength].every(Number.isFinite) ||
+    vehicleLength < 0) {
+    throw new RangeError('Los ajustes de cámara y la longitud del vehículo deben ser finitos.');
+  }
+  const boundedLeadFraction = Math.min(
+    0.2,
+    Math.max(-0.1, (lookAhead - 40) / 160)
+  );
+  return {
+    verticalOffset: eyeHeight - 1.6,
+    leadDistance: boundedLeadFraction * vehicleLength,
+    yawRadians: yaw * Math.PI / 180,
+    lateralOffset
+  };
+}
+
+export function getFollowedVehicleState(progress, speedKmh, direction, loop) {
+  if (![progress, speedKmh, direction].every(Number.isFinite) ||
+    speedKmh < 0 || direction === 0 || typeof loop !== 'boolean') {
+    throw new RangeError('El estado del vehículo seguido debe ser finito y válido.');
+  }
+  const boundedProgress = Math.min(1, Math.max(0, progress));
+  const reachedEnd = !loop && (direction < 0 ? boundedProgress <= 0 : boundedProgress >= 1);
+  return {
+    progress: boundedProgress,
+    speedKmh: reachedEnd ? 0 : speedKmh,
+    reachedEnd
+  };
+}
+
 export function inferWheelAxleDirection(size) {
   const axes = ['x', 'y', 'z'];
   const axle = axes.reduce((smallest, axis) =>
