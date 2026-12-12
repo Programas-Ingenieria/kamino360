@@ -18,6 +18,11 @@ import {
   splitVehicleWheelMeshes,
   splitVehicleWheelMeshesBySpatialCenters
 } from './vehicle-wheels.js?v=20261211-15';
+import {
+  curvatureLimitedSpeed,
+  inferWheelAxleDirection,
+  signedCurvatureFromPoints
+} from './traffic-geometry.js?v=20261212-01';
 import { DriveController } from './drive.js?v=20261206-186';
 import { RouteSectionView } from './route-section-view.js?v=20261208-19';
 import { LongitudinalProfileView } from './longitudinal-profile.js?v=20261208-26';
@@ -1066,7 +1071,7 @@ const trafficModelAssets = {
   audiA7: {
     file: 'audi-a7-55-tfsi.glb',
     rotationY: Math.PI,
-    wheelMatcher: /^audi-wheel(?:Ft|Bk)[LR]tyre$/i
+    wheelMatcher: /^audi-wheel\.(?:Ft|Bk)\.[LR]\.(?:tyre|rim)$/i
   },
   audiR8: {
     file: 'audi-r8-lms.glb',
@@ -2991,6 +2996,17 @@ function collectTrafficWheelObjects(group, type) {
     steeringPivot.add(rollingPivot);
     group.updateMatrixWorld(true);
     const groupInverse = group.matrixWorld.clone().invert();
+    const sourceWheelBounds = new THREE.Box3();
+    sourceMeshes.forEach(object => {
+      object.updateWorldMatrix(true, false);
+      if (!object.geometry.boundingBox) object.geometry.computeBoundingBox();
+      if (!object.geometry.boundingBox) return;
+      sourceWheelBounds.union(
+        object.geometry.boundingBox.clone().applyMatrix4(
+          groupInverse.clone().multiply(object.matrixWorld)
+        )
+      );
+    });
     const pivotOffset = new THREE.Matrix4().makeTranslation(
       -localCenter.x,
       -localCenter.y,
@@ -3007,6 +3023,18 @@ function collectTrafficWheelObjects(group, type) {
         )
       );
       pivotOffset.premultiply(alignAxle);
+    } else {
+      const axleDirection = inferWheelAxleDirection(
+        sourceWheelBounds.getSize(new THREE.Vector3())
+      );
+      const rollingOrientation = new THREE.Quaternion().setFromUnitVectors(
+        new THREE.Vector3(1, 0, 0),
+        axleDirection
+      );
+      pivotOffset.premultiply(new THREE.Matrix4().makeRotationFromQuaternion(
+        rollingOrientation.clone().invert()
+      ));
+      rollingPivot.quaternion.copy(rollingOrientation);
     }
     const transforms = sourceMeshes.map(object => {
       if (object.isSkinnedMesh) object.skeleton.update();
@@ -3056,7 +3084,20 @@ function collectTrafficWheelObjects(group, type) {
       rollingPivot.add(wheelMesh);
     });
     group.updateMatrixWorld(true);
-    const wheelBounds = new THREE.Box3().setFromObject(rollingPivot);
+    const getRollingBounds = () => {
+      const bounds = new THREE.Box3();
+      const rollingPivotInverse = rollingPivot.matrixWorld.clone().invert();
+      rollingPivot.traverse(object => {
+        if (!object.isMesh) return;
+        if (!object.geometry.boundingBox) object.geometry.computeBoundingBox();
+        if (!object.geometry.boundingBox) return;
+        bounds.union(object.geometry.boundingBox.clone().applyMatrix4(
+          rollingPivotInverse.clone().multiply(object.matrixWorld)
+        ));
+      });
+      return bounds;
+    };
+    const wheelBounds = getRollingBounds();
     const wheelSize = wheelBounds.getSize(new THREE.Vector3());
     const targetWheelRadius = trafficModelAssets[type]?.wheelRadius;
     const hasTargetWheelRadius = Number.isFinite(targetWheelRadius) && targetWheelRadius > 0;
@@ -3081,7 +3122,7 @@ function collectTrafficWheelObjects(group, type) {
           child.geometry.applyMatrix4(radialCorrection);
         });
         group.updateMatrixWorld(true);
-        wheelBounds.setFromObject(rollingPivot);
+        wheelBounds.copy(getRollingBounds());
         wheelBounds.getSize(wheelSize);
       }
     }
@@ -3334,93 +3375,106 @@ function getTruckWheelModel() {
   return truckWheelModelPromise;
 }
 
-function addGT500Wheels(model, bounds) {
-  const size = bounds.getSize(new THREE.Vector3());
-  const wheelRadius = Math.min(size.y * 0.27, size.x * 0.18);
-  const tireWidth = size.x * 0.12;
-  const wheelTrack = size.x * 0.4;
-  const wheelCenterY = bounds.min.y + wheelRadius;
-  const axles = [
-    bounds.max.z - size.z * 0.22,
-    bounds.min.z + size.z * 0.22
+function prepareGT500WheelAssemblies(model) {
+  const wheelAssemblyNames = [
+    { name: 'GT500WheelFtL', axle: 'Ft', side: 'L' },
+    { name: 'GT500WheelFtR', axle: 'Ft', side: 'R' },
+    { name: 'GT500WheelBkL', axle: 'Bk', side: 'L' },
+    { name: 'GT500WheelBkR', axle: 'Bk', side: 'R' }
   ];
-  const tireMaterial = new THREE.MeshStandardMaterial({ color: 0x111214, roughness: 0.86 });
-  const rimMaterial = new THREE.MeshStandardMaterial({ color: 0xbfc6cc, roughness: 0.28, metalness: 0.82 });
-  const ringMaterial = new THREE.MeshStandardMaterial({ color: 0xe0e4e6, roughness: 0.22, metalness: 0.9 });
-  const wheelMeshes = new THREE.Group();
-  const rimDisks = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(wheelRadius * 0.58, wheelRadius * 0.58, tireWidth * 0.12, 24),
-    rimMaterial,
-    8
-  );
-  const rimRings = new THREE.InstancedMesh(
-    new THREE.TorusGeometry(wheelRadius * 0.49, wheelRadius * 0.025, 8, 28),
-    ringMaterial,
-    8
-  );
-  const hubCaps = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(wheelRadius * 0.14, wheelRadius * 0.14, tireWidth * 0.1, 20),
-    ringMaterial,
-    8
-  );
-  const spokes = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(tireWidth * 0.07, wheelRadius * 0.54, wheelRadius * 0.07),
-    rimMaterial,
-    64
-  );
-  const dummy = new THREE.Object3D();
-  const setInstance = (mesh, index, x, y, z, rotationX = 0, rotationY = 0, rotationZ = 0) => {
-    dummy.position.set(x, y, z);
-    dummy.rotation.set(rotationX, rotationY, rotationZ);
-    dummy.updateMatrix();
-    mesh.setMatrixAt(index, dummy.matrix);
+  const wheelAssemblies = wheelAssemblyNames.map(({ name, axle, side }) => ({
+    name,
+    axle,
+    side,
+    assembly: model.getObjectByName(name),
+    tire: model.getObjectByName(`${name}_tire_0`)
+  }));
+  const missingParts = wheelAssemblies.flatMap(({ assembly, tire }, index) => [
+    ...(!assembly ? [wheelAssemblyNames[index].name] : []),
+    ...(!tire?.isMesh ? [`${wheelAssemblyNames[index].name}_tire_0`] : [])
+  ]);
+  if (missingParts.length) {
+    throw new Error(`No se encontraron las ruedas originales del GT500: ${missingParts.join(', ')}.`);
+  }
+
+  const body = model.getObjectByName('GT500Body');
+  const frontHub = model.getObjectByName('GT500HubFt');
+  const rearHub = model.getObjectByName('GT500HubRr');
+  if (!body || !frontHub || !rearHub) {
+    const missingReferences = [
+      ...(!body ? ['GT500Body'] : []),
+      ...(!frontHub ? ['GT500HubFt'] : []),
+      ...(!rearHub ? ['GT500HubRr'] : [])
+    ];
+    throw new Error(`Faltan referencias para ubicar las ruedas del GT500: ${missingReferences.join(', ')}.`);
+  }
+  const bodyBounds = getObjectBounds(body);
+  const bodyHalfWidth = bodyBounds.getSize(new THREE.Vector3()).x / 2;
+  const axles = {
+    Ft: getObjectBounds(frontHub).getCenter(new THREE.Vector3()),
+    Bk: getObjectBounds(rearHub).getCenter(new THREE.Vector3())
   };
-  let rimIndex = 0;
-  let ringIndex = 0;
-  let capIndex = 0;
-  let spokeIndex = 0;
+  const moveAssemblyTo = (assembly, target) => {
+    model.updateMatrixWorld(true);
+    const currentCenter = getObjectBounds(assembly).getCenter(new THREE.Vector3());
+    model.attach(assembly);
+    model.updateMatrixWorld(true);
+    const currentCenterLocal = model.worldToLocal(currentCenter);
+    assembly.position.add(target.clone().sub(currentCenterLocal));
+    model.updateMatrixWorld(true);
+  };
 
-  for (const x of [-wheelTrack, wheelTrack]) {
-    for (const z of axles) {
-      const tire = new THREE.Mesh(
-        new THREE.CylinderGeometry(wheelRadius, wheelRadius, tireWidth, 32),
-        tireMaterial
-      );
-      tire.name = 'GT500 traffic tire';
-      tire.userData.trafficWheelContact = true;
-      tire.rotation.z = Math.PI / 2;
-      tire.position.set(x, wheelCenterY, z);
-      tire.castShadow = true;
-      tire.receiveShadow = true;
-      wheelMeshes.add(tire);
+  wheelAssemblies.forEach(wheel => {
+    const { name, axle, side, assembly, tire } = wheel;
+    const axleCenter = axles[axle];
+    const sideSign = side === 'L' ? 1 : -1;
+    const tireWidth = getObjectBounds(tire).getSize(new THREE.Vector3()).x;
+    const wheelCenter = new THREE.Vector3(
+      sideSign * (bodyHalfWidth - tireWidth / 2),
+      axleCenter.y,
+      axleCenter.z
+    );
+    moveAssemblyTo(assembly, wheelCenter);
 
-      for (const side of [-1, 1]) {
-        const faceX = x + side * tireWidth * 0.43;
-        setInstance(rimDisks, rimIndex++, faceX, wheelCenterY, z, 0, 0, Math.PI / 2);
-        setInstance(rimRings, ringIndex++, x + side * tireWidth * 0.49, wheelCenterY, z, 0, Math.PI / 2);
-        setInstance(hubCaps, capIndex++, x + side * tireWidth * 0.5, wheelCenterY, z, 0, 0, Math.PI / 2);
-        for (let spoke = 0; spoke < 8; spoke++) {
-          const angle = spoke * Math.PI / 4;
-          setInstance(
-            spokes,
-            spokeIndex++,
-            x + side * tireWidth * 0.49,
-            wheelCenterY + Math.sin(angle) * wheelRadius * 0.32,
-            z + Math.cos(angle) * wheelRadius * 0.32,
-            angle
-          );
-        }
-      }
+    const pivot = new THREE.Group();
+    pivot.name = `${name}-trafficPivot`;
+    pivot.position.copy(wheelCenter);
+    pivot.userData.trafficWheelPivot = true;
+    model.add(pivot);
+    pivot.attach(assembly);
+    const tireSize = getObjectBounds(tire).getSize(new THREE.Vector3());
+    const tireDiameter = (tireSize.y + tireSize.z) / 2;
+    if (!Number.isFinite(tireDiameter) || tireDiameter <= 0.01) {
+      throw new Error(`La rueda ${name} del GT500 no tiene un diámetro válido.`);
     }
-  }
+    wheel.pivot = pivot;
+    wheel.tireDiameter = tireDiameter;
+    tire.userData.trafficWheelContact = true;
+  });
 
-  for (const mesh of [rimDisks, rimRings, hubCaps, spokes]) {
-    mesh.instanceMatrix.needsUpdate = true;
-    mesh.castShadow = false;
-    mesh.receiveShadow = true;
-    wheelMeshes.add(mesh);
+  const tireDiameters = wheelAssemblies
+    .map(wheel => wheel.tireDiameter)
+    .sort((first, second) => first - second);
+  const targetTireDiameter = (tireDiameters[1] + tireDiameters[2]) / 2;
+  wheelAssemblies.forEach(({ pivot, tireDiameter }) => {
+    const radialScale = targetTireDiameter / tireDiameter;
+    pivot.scale.set(1, radialScale, radialScale);
+  });
+
+  for (const wheel of wheelAssemblies) {
+    const brakeAssembly = model.getObjectByName(
+      `GT500WheelBrake${wheel.axle}${wheel.side}`
+    );
+    if (!brakeAssembly) continue;
+    const wheelCenter = getObjectBounds(wheel.assembly).getCenter(new THREE.Vector3());
+    const side = wheel.side === 'L' ? 1 : -1;
+    const tireWidth = getObjectBounds(wheel.tire).getSize(new THREE.Vector3()).x;
+    moveAssemblyTo(brakeAssembly, new THREE.Vector3(
+      wheelCenter.x - side * tireWidth * 0.3,
+      wheelCenter.y,
+      wheelCenter.z
+    ));
   }
-  model.add(wheelMeshes);
 }
 
 function getGT500Model() {
@@ -3429,18 +3483,19 @@ function getGT500Model() {
       .then(model => {
         const floor = model.getObjectByName('Plane');
         if (floor?.isMesh) floor.parent?.remove(floor);
-
-        const brokenWheelParts = [];
-        model.traverse(object => {
-          if (object.isMesh && /^(GT500Wheel(?:Ft|Bk)[LR]_|GT500WheelBrake|GT500Hub(?:Ft|Rr)_)/i.test(object.name)) {
-            brokenWheelParts.push(object);
-          }
-        });
-        brokenWheelParts.forEach(object => object.parent?.remove(object));
-
-        const vehicleBounds = new THREE.Box3().setFromObject(model);
-        addGT500Wheels(model, vehicleBounds);
-        return normalizeModel(model, trafficVehicleSpecs.gt500.dimensions.height, Math.PI);
+        prepareGT500WheelAssemblies(model);
+        const bounds = getObjectBounds(model);
+        const size = bounds.getSize(new THREE.Vector3());
+        const targetHeight = size.y *
+          trafficVehicleSpecs.gt500.dimensions.length / size.z;
+        const normalized = normalizeModel(model, targetHeight, Math.PI);
+        const uniformScale = normalized.scale.x;
+        // Keep wheel contacts and rolling radii in world-meter units.
+        normalized.scale.setScalar(1);
+        model.position.multiplyScalar(uniformScale);
+        model.scale.multiplyScalar(uniformScale);
+        normalized.updateMatrixWorld(true);
+        return normalized;
       })
       .catch(error => {
         gt500ModelPromise = null;
@@ -3733,7 +3788,42 @@ function getNaturalGroundHeight(x, z) {
     .sort((a, b) => b - a)[0] ?? null;
 }
 
-function getPathSample(path, progress) {
+function getPathPositionAtDistance(path, pathData, distance) {
+  const { cumulative, total } = pathData;
+  const target = THREE.MathUtils.clamp(distance, 0, total);
+  let low = 1;
+  let high = cumulative.length - 1;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (cumulative[middle] < target) low = middle + 1;
+    else high = middle;
+  }
+  let index = low;
+  while (index < path.length - 1 &&
+    cumulative[index] - cumulative[index - 1] <= 1e-8) index++;
+  if (cumulative[index] - cumulative[index - 1] <= 1e-8) {
+    index = path.length - 1;
+    while (index > 0 && cumulative[index] - cumulative[index - 1] <= 1e-8) index--;
+  }
+  const segmentStart = cumulative[index - 1];
+  const segmentLength = cumulative[index] - segmentStart;
+  const segmentT = segmentLength > 0
+    ? THREE.MathUtils.clamp((target - segmentStart) / segmentLength, 0, 1)
+    : 0;
+  const start = path[index - 1];
+  const end = path[index];
+  return {
+    position: start.clone().lerp(end, segmentT),
+    tangent: segmentLength > 0
+      ? end.clone().sub(start).normalize()
+      : new THREE.Vector3(0, 0, -1),
+    station: Number.isFinite(start.station) && Number.isFinite(end.station)
+      ? THREE.MathUtils.lerp(start.station, end.station, segmentT)
+      : null
+  };
+}
+
+function getPathSample(path, progress, requestedProbeDistance) {
   if (!path || path.length < 2) return null;
   let pathData = pathSamplingCache.get(path);
   if (!pathData || pathData.length !== path.length) {
@@ -3744,22 +3834,39 @@ function getPathSample(path, progress) {
     pathData = { cumulative, total: cumulative[cumulative.length - 1], length: path.length };
     pathSamplingCache.set(path, pathData);
   }
-  const { cumulative, total } = pathData;
-  if (total <= 0) return null;
-  const distance = THREE.MathUtils.clamp(progress, 0, 1) * total;
-  let index = 1;
-  while (index < cumulative.length && cumulative[index] < distance) index++;
-  const previous = cumulative[index - 1];
-  const segmentLength = cumulative[index] - previous;
-  const segmentT = segmentLength > 0 ? (distance - previous) / segmentLength : 0;
-  const a = path[index - 1];
-  const b = path[index];
-  const position = a.clone().lerp(b, segmentT);
-  const tangent = b.clone().sub(a).normalize();
-  const station = Number.isFinite(a.station) && Number.isFinite(b.station)
-    ? THREE.MathUtils.lerp(a.station, b.station, segmentT)
-    : null;
-  return { position, tangent, station };
+  if (pathData.total <= 0) return null;
+  const distance = THREE.MathUtils.clamp(progress, 0, 1) * pathData.total;
+  const center = getPathPositionAtDistance(path, pathData, distance);
+  const probeDistance = Number.isFinite(requestedProbeDistance) && requestedProbeDistance > 0
+    ? requestedProbeDistance
+    : THREE.MathUtils.clamp(pathData.total * 0.003, 2, 8);
+  const before = getPathPositionAtDistance(path, pathData, distance - probeDistance);
+  const after = getPathPositionAtDistance(path, pathData, distance + probeDistance);
+  const tangent = after.position.clone().sub(before.position);
+  if (tangent.lengthSq() > 1e-8) tangent.normalize();
+  else tangent.copy(center.tangent);
+
+  const curvature = signedCurvatureFromPoints(
+    before.position,
+    center.position,
+    after.position
+  );
+  return {
+    position: center.position,
+    tangent,
+    station: center.station,
+    curvature: Number.isFinite(curvature) ? curvature : 0
+  };
+}
+
+function trafficSpeedAtProgress(group, path, progress) {
+  const designSpeed = group.userData.designSpeedMps;
+  const sample = getPathSample(path, progress, group.userData.curvatureProbeDistance);
+  return curvatureLimitedSpeed(
+    designSpeed,
+    sample?.curvature || 0,
+    group.userData.maximumLateralAcceleration || 2
+  );
 }
 
 function getTrafficRoadBoundsAtStation(station) {
@@ -3971,7 +4078,6 @@ async function createTraffic(path) {
   const nominalMetersPerSecond = designSpeedKmh / 3.6;
   let routeLength = 0;
   for (let i = 1; i < path.length; i++) routeLength += path[i].distanceTo(path[i - 1]);
-  const nominalProgressPerSecond = routeLength > 0 ? nominalMetersPerSecond / routeLength : 0;
   const stationInput = $('vehicleStation');
   if (stationInput && stationInput.dataset.userSet !== 'true') {
     stationInput.value = Number.isFinite(path[0].station) ? path[0].station.toFixed(2) : '0';
@@ -4055,6 +4161,7 @@ async function createTraffic(path) {
     const spec = trafficVehicleSpecs[config.type];
     const start = pathProgressAtStation(path, config.station);
     if (!spec || !start) return;
+    if (config.type === 'gt500' && !gt500Template) return;
     const direction = config.placement === 'end' ? -1 : 1;
     for (let index = 0; index < config.count; index++) {
       const vehicleName = `${spec.label} ${index + 1}`;
@@ -4069,13 +4176,15 @@ async function createTraffic(path) {
       const group = config.type === 'car'
         ? (carTemplate ? carTemplate.clone(true) : createVehicle(vehicleColor, 'car'))
         : config.type === 'gt500'
-          ? (gt500Template ? gt500Template.clone(true) : createVehicle(vehicleColor, 'car'))
+          ? gt500Template.clone(true)
           : vehicleModelTemplate
             ? cloneVehicleTemplate(vehicleModelTemplate)
             : createVehicle(vehicleColor, config.type, {
               truck: truckWheelTemplate
             });
-      fitVehicleToDimensions(group, spec.dimensions);
+      if (config.type !== 'gt500') {
+        fitVehicleToDimensions(group, spec.dimensions);
+      }
       group.updateMatrixWorld(true);
       group.name = vehicleName;
       group.userData.trafficVehicle = true;
@@ -4085,6 +4194,11 @@ async function createTraffic(path) {
       group.userData.trafficConfigIndex = trafficConfigs.indexOf(config);
       group.userData.trafficVehicleIndex = index;
       group.userData.dimensions = { ...spec.dimensions };
+      const steeringLookahead = trafficModelAssets[config.type]?.steeringLookaheadDistance;
+      group.userData.curvatureProbeDistance =
+        Number.isFinite(steeringLookahead) && steeringLookahead > 0
+          ? steeringLookahead
+          : THREE.MathUtils.clamp(routeLength * 0.003, 2, 8);
       group.userData.trafficWheels = collectTrafficWheelObjects(group, config.type);
       group.userData.wheelContacts = getVehicleWheelContacts(
         group,
@@ -4118,7 +4232,12 @@ async function createTraffic(path) {
       group.userData.progress = progress.progress;
       group.userData.configuredProgress = progress.progress;
       group.userData.direction = direction;
-      group.userData.speed = nominalProgressPerSecond * direction;
+      group.userData.designSpeedMps = nominalMetersPerSecond;
+      group.userData.maximumLateralAcceleration =
+        spec.dimensions.length >= 8 ? 1.5 : 2;
+      group.userData.speed = routeLength > 0
+        ? nominalMetersPerSecond / routeLength * direction
+        : 0;
       group.userData.realSpeedKmh = designSpeedKmh;
       group.userData.loop = config.placement !== 'end';
       group.userData.configuredStation = configuredStation;
@@ -4165,7 +4284,14 @@ function updateTraffic(delta) {
   if (trafficPaused || !trafficVehicles.length || activePath.length < 2) return;
   trafficVehicles.forEach(({ group }, index) => {
     const previousProgress = group.userData.progress;
-    const nextProgress = group.userData.progress + delta * group.userData.speed;
+    const travelSpeed = trafficSpeedAtProgress(group, activePath, previousProgress);
+    const signedTravelDistance = travelSpeed * delta * group.userData.direction;
+    const nextProgress = group.userData.progress +
+      signedTravelDistance / Math.max(group.userData.pathLength, 1e-6);
+    group.userData.speed = group.userData.pathLength > 0
+      ? travelSpeed / group.userData.pathLength * group.userData.direction
+      : 0;
+    group.userData.realSpeedKmh = travelSpeed * 3.6;
     if (group.userData.loop) {
       const loopLength = 1 - group.userData.configuredProgress;
       group.userData.progress = loopLength > 0
@@ -4176,7 +4302,7 @@ function updateTraffic(delta) {
       group.userData.progress = THREE.MathUtils.clamp(nextProgress, 0, 1);
     }
     const travelDistance = group.userData.loop
-      ? delta * group.userData.speed * group.userData.pathLength
+      ? signedTravelDistance
       : (group.userData.progress - previousProgress) * group.userData.pathLength;
     for (const track of group.userData.trackTextures || []) {
       const currentOffset = track.texture.offset[track.axis];
@@ -4195,7 +4321,12 @@ function updateTraffic(delta) {
 }
 
 function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
-  const sample = getPathSample(activePath, group.userData.progress);
+  const steeringConfig = trafficModelAssets[group.userData.trafficType];
+  const sample = getPathSample(
+    activePath,
+    group.userData.progress,
+    group.userData.curvatureProbeDistance
+  );
   if (!sample) return false;
   const direction = group.userData.direction || 1;
   const wheelContacts = group.userData.wheelContacts || [];
@@ -4295,24 +4426,11 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
     ? Math.atan(rollSlope)
     : THREE.MathUtils.clamp(Math.atan(-rollSlope), -0.22, 0.22);
 
-  const steeringConfig = trafficModelAssets[group.userData.trafficType];
-  const configuredLookahead = steeringConfig?.steeringLookaheadDistance;
-  const steeringDistance = Number.isFinite(configuredLookahead) && configuredLookahead > 0
-    ? configuredLookahead
-    : THREE.MathUtils.clamp(group.userData.pathLength * 0.003, 2, 8);
   const steeringResponse = Number.isFinite(steeringConfig?.steeringResponse) &&
     steeringConfig.steeringResponse > 0
     ? steeringConfig.steeringResponse
     : 12;
-  const aheadProgress = group.userData.pathLength > 0
-    ? group.userData.progress + direction * steeringDistance / group.userData.pathLength
-    : group.userData.progress;
-  const aheadSample = getPathSample(activePath, THREE.MathUtils.clamp(aheadProgress, 0, 1));
-  if (aheadSample) {
-    const aheadTangent = aheadSample.tangent.clone().multiplyScalar(direction).normalize();
-    const steeringCross = horizontalTangent.x * aheadTangent.z - horizontalTangent.z * aheadTangent.x;
-    const steeringDot = horizontalTangent.dot(aheadTangent);
-    const turnAngle = -Math.atan2(steeringCross, steeringDot);
+  if (Number.isFinite(sample.curvature)) {
     const steerableContacts = (group.userData.trafficWheels || [])
       .filter(wheel => wheel.steerable && Number.isFinite(wheel.contact?.z))
       .map(wheel => wheel.contact);
@@ -4338,7 +4456,7 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
         : group.userData.dimensions.length >= 8 ? 26 : 35;
     const maximumSteeringAngle = THREE.MathUtils.degToRad(maximumSteeringAngleDegrees);
     const steeringTarget = THREE.MathUtils.clamp(
-      Math.atan(wheelbase * turnAngle / steeringDistance),
+      Math.atan(-wheelbase * sample.curvature * direction),
       -maximumSteeringAngle,
       maximumSteeringAngle
     );
