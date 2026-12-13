@@ -963,6 +963,15 @@ let trafficCameraMode = 'none';
 let trafficCameraTargetId = '';
 let trafficConfigs = [];
 let trafficPaused = true;
+const vehicleMonitorToken = new URLSearchParams(window.location.search).get('vehicleMonitor');
+const vehicleMonitorMode = Boolean(vehicleMonitorToken && 'BroadcastChannel' in window);
+const vehicleMonitorChannel = vehicleMonitorMode
+  ? new BroadcastChannel(`kamino360-vehicle-monitor:${vehicleMonitorToken}`)
+  : null;
+const vehicleMonitorChannels = new Map();
+let vehicleMonitorLastBroadcast = 0;
+let vehicleMonitorSceneReady = false;
+if (vehicleMonitorMode) document.body.classList.add('vehicle-monitor-mode');
 let treeModelPromise = null;
 let carModelPromise = null;
 let gt500ModelPromise = null;
@@ -983,7 +992,6 @@ const trafficVehicleSpecs = {
   gt500: { label: 'Auto GT500', color: 0x17243a, minimumSpacing: 6.5, dimensions: { width: 2.1, height: 1.38, length: 4.83 } },
   pickup: { label: 'Camioneta pickup · Frontier King Cab 2016', color: 0x214f80, minimumSpacing: 6.5, dimensions: { width: 2.1, height: 1.78, length: 5.23 } },
   toyotaHilux: { label: 'Toyota Hilux', color: 0xb5b7b2, minimumSpacing: 6.5, dimensions: { width: 2.08, height: 1.82, length: 5.33 } },
-  frontier2004: { label: 'Nissan Frontier 2004', color: 0xe1ba2c, minimumSpacing: 6.2, dimensions: { width: 1.94, height: 1.65, length: 5.22 } },
   frontier2016: { label: 'Nissan Frontier King Cab 2016', color: 0x214f80, minimumSpacing: 6.5, dimensions: { width: 2.1, height: 1.78, length: 5.23 } },
   audiA7: { label: 'Audi A7 55 TFSI', color: 0xb8bdc2, minimumSpacing: 5.8, dimensions: { width: 2.14, height: 1.42, length: 4.97 } },
   audiR8: { label: 'Audi R8 LMS', color: 0xe4e6e8, minimumSpacing: 5.5, dimensions: { width: 2.1, height: 1.24, length: 4.56 } },
@@ -995,7 +1003,6 @@ const trafficVehicleSpecs = {
   gmcSierra2500: { label: 'GMC Sierra 2500', color: 0x69757d, minimumSpacing: 7.5, dimensions: { width: 2.15, height: 2.05, length: 6.1 } },
   irizarI6: { label: 'Autobús Irizar i6', color: 0xf5f2e9, minimumSpacing: 13.2, dimensions: { width: 3, height: 3.75, length: 12.2 } },
   scaniaTouringBus: { label: 'Autobús Scania Touring', color: 0xf5f2e9, minimumSpacing: 13.5, dimensions: { width: 2.55, height: 3.75, length: 13.7 } },
-  mototaxi: { label: 'MotoTaxi', color: 0xffc20a, minimumSpacing: 3.5, dimensions: { width: 1.34, height: 2.2, length: 2.8 } },
   minibus: { label: 'Minibús', color: 0xe7bd38, minimumSpacing: 7.5, dimensions: { width: 2.71, height: 2.76, length: 7.4 } },
   bus: { label: 'Bus', color: 0xffc20a, minimumSpacing: 13.2, dimensions: { width: 3.31, height: 3.83, length: 12.77 } },
   krazDumpTruck: { label: 'Camión volquete KRAZ', color: 0x3f714c, minimumSpacing: 12, dimensions: { width: 3, height: 3.4, length: 9.5 } },
@@ -1031,7 +1038,13 @@ const trafficModelAssets = {
   },
   ambulanceChevrolet: {
     file: 'vehicles/chevrolet-ambulance.glb',
-    wheelMatcher: /^wheel_(?:lb|lf|rb|rf)$/i
+    wheelMatcher: /^wheel_(?:lb|lf|rb|rf)$/i,
+    wheelCount: 4,
+    wheelDetectionStrict: true,
+    wheelPivotAtParentOrigin: true,
+    wheelCenterOnAxleAxis: true,
+    wheelRadius: 0.38695,
+    wheelAxleWidth: 0.245
   },
   gmcSierra2500: {
     file: 'vehicles/gmc-sierra-2500.glb',
@@ -1059,15 +1072,11 @@ const trafficModelAssets = {
     file: 'toyota-hilux.glb',
     rotationY: Math.PI,
     wheelSplit: {
-      anchor: 'Circle_1',
-      meshes: ['Circle_1', 'Circle'],
+      anchor: 'Wheels',
+      meshes: ['Wheels'],
       wheelCount: 4
     },
     transparentMaterialNames: ['Glass']
-  },
-  frontier2004: {
-    file: 'nissan-frontier-2004.glb',
-    wheelMatcher: /^Matte_Black__1(?:_\d+)?$/i
   },
   frontier2016: {
     file: 'nissan-frontier-king-cab-2016.glb',
@@ -1083,7 +1092,7 @@ const trafficModelAssets = {
     rotationY: Math.PI,
     wheelSplit: {
       anchor: 'Object_32',
-      meshes: ['Object_32', 'Object_33'],
+      meshes: ['Object_29', 'Object_30', 'Object_31', 'Object_32', 'Object_33'],
       wheelCount: 4
     }
   },
@@ -1105,7 +1114,9 @@ const trafficModelAssets = {
   rangeRover2018: {
     file: 'range-rover-sport-2018.glb',
     rotationY: Math.PI / 2,
-    wheelMatcher: /^(?:FL|FR|BL|BR)_Wheel$/i
+    wheelMatcher: /^(?:FL|FR|BL|BR)[ _]Wheel$/i,
+    wheelCount: 4,
+    wheelDetectionStrict: true
   },
   toyotaPrado: {
     file: 'toyota-prado.glb',
@@ -1121,8 +1132,8 @@ const trafficModelAssets = {
     rotationY: Math.PI,
     paintMaterialNames: ['CarPaint'],
     wheelSplit: {
-      anchor: 'MKXlod14_tire_0',
-      meshes: ['MKXlod14_tire_0', 'MKXlod4_rim_0'],
+      anchor: 'MKX:lod14_tire_0',
+      meshes: ['MKX:lod14_tire_0', 'MKX:lod4_rim_0'],
       wheelCount: 4
     }
   },
@@ -1131,8 +1142,8 @@ const trafficModelAssets = {
     rotationY: Math.PI,
     paintMaterialNames: ['M_CarPaint'],
     wheelSplit: {
-      anchor: 'NEW_TIRE001_M_Texture_2_0',
-      meshes: ['NEW_TIRE001_M_Texture_2_0', 'NEW_TIRE001_M_Chassis_0'],
+      anchor: 'NEW_TIRE.001_M_Texture_2_0',
+      meshes: ['NEW_TIRE.001_M_Texture_2_0', 'NEW_TIRE.001_M_Chassis_0'],
       wheelCount: 4
     }
   },
@@ -1184,7 +1195,7 @@ const trafficModelAssets = {
     sourcePath: '../Modelo Vehiculos/ram_2500_power_wagon_2024.glb',
     rotationY: Math.PI,
     wheelSplit: {
-      anchor: 'Object_136',
+      anchor: 'Wheel_70',
       meshes: ['Wheel_70'],
       wheelCount: 4
     },
@@ -1240,7 +1251,7 @@ const trafficModelAssets = {
   fordF150Raptor: {
     sourcePath: '../Modelo Vehiculos/2024-ford-f-150-raptor-r/source/2024_ford_f-150_raptor_r.glb',
     rotationY: Math.PI,
-    wheelMatcher: /^RaptorAni_(?:Wheel_(?:FL|BR|BL)82|Disc_Scale_FR7)_(?:tire|hub|Rim_T)_0$/i
+    wheelMatcher: /^Raptor:?Ani_(?:Wheel_(?:FL|BR|BL)82|Disc_Scale_FR7)_(?:tire|hub|Rim_T)_0$/i
   },
   bmwM3Touring: {
     sourcePath: '../Modelo Vehiculos/2025-bmw-m3-cs-touring/source/2025 BMW M3 CS Touring.glb',
@@ -1253,8 +1264,8 @@ const trafficModelAssets = {
     sourcePath: '../Modelo Vehiculos/old-truck-1917/source/Ford truck 1917 SF.glb',
     rotationY: Math.PI,
     wheelSplit: {
-      anchor: 'Cylinder061_1',
-      meshes: ['Cylinder061_1', 'Cylinder061'],
+      anchor: 'Wheel.002',
+      meshes: ['Wheel.002', 'Wheel.003'],
       wheelCount: 4
     },
     paintMaterialNames: ['Body_1', 'Body_2', 'Body_3']
@@ -1266,8 +1277,8 @@ const trafficModelAssets = {
     wheelSpatialSplit: {
       meshes: [
         'wheel_low_wheels_0',
-        'wheel_cilinder_low_wheels_0',
-        'wheel_cilinder_inside_low_wheels_0'
+        'wheel cilinder_low_wheels_0',
+        'wheel cilinder_inside_low_wheels_0'
       ],
       wheelCenters: [
         { x: -0.395, y: 1.082, z: 7.948 },
@@ -1344,8 +1355,8 @@ const trafficModelAssets = {
     sourcePath: '../Modelo Vehiculos/thai_tuk-tuk_-_3d_model_pbr_real-time.glb',
     rotationY: -Math.PI / 2,
     wheelSplit: {
-      anchor: ['rim_front_58', 'rim_rear_59'],
-      meshes: ['rim_front_58', 'rim_rear_59', 'tyre_front_67', 'tyre_rear_68'],
+      anchor: ['rim front_58', 'rim rear_59'],
+      meshes: ['rim front_58', 'rim rear_59', 'tyre front_67', 'tyre rear_68'],
       wheelCount: 3
     },
     wheelContactCount: 3,
@@ -1359,9 +1370,9 @@ const trafficModelAssets = {
     maximumSteeringAngleDegrees: 16,
     wheelSpatialSplit: {
       meshes: [
-        '6_low001_Plane006_Base_0',
-        '6_low004_Plane015_Base_0',
-        '6_low003_Plane022_Base_0'
+        '6_low.001_Plane.006_Base_0',
+        '6_low.004_Plane.015_Base_0',
+        '6_low.003_Plane.022_Base_0'
       ],
       wheelCenters: [
         { x: -80.4, y: 55.8, z: 185.6 },
@@ -1371,14 +1382,14 @@ const trafficModelAssets = {
       ],
       maxWheelDistance: 35,
       wheelCenterIndicesByMesh: {
-        '6_low001_Plane006_Base_0': [2, 3],
-        '6_low004_Plane015_Base_0': [0],
-        '6_low003_Plane022_Base_0': [1]
+        '6_low.001_Plane.006_Base_0': [2, 3],
+        '6_low.004_Plane.015_Base_0': [0],
+        '6_low.003_Plane.022_Base_0': [1]
       }
     },
     wheelAxleDirections: {
-      '6_low004_Plane015_Base_0 wheel 1': [0.989, -0.005, 0.145],
-      '6_low003_Plane022_Base_0 wheel 2': [0.962, 0.005, 0.272]
+      '6_low.004_Plane.015_Base_0 wheel 1': [0.989, -0.005, 0.145],
+      '6_low.003_Plane.022_Base_0 wheel 2': [0.962, 0.005, 0.272]
     },
     paintMaterialNames: ['Base']
   }
@@ -2044,220 +2055,6 @@ function createPickupVehicle(color, type, wheelModel = null) {
   return group;
 }
 
-function createMotoTaxiVehicle(color) {
-  const group = new THREE.Group();
-  const paint = new THREE.MeshPhysicalMaterial({
-    color,
-    roughness: 0.24,
-    metalness: 0.28,
-    clearcoat: 0.82,
-    clearcoatRoughness: 0.12
-  });
-  const canopy = new THREE.MeshStandardMaterial({ color: 0x171a1c, roughness: 0.72 });
-  const trim = new THREE.MeshStandardMaterial({ color: 0x202426, roughness: 0.58, metalness: 0.2 });
-  const chrome = new THREE.MeshStandardMaterial({ color: 0xb9c0c5, roughness: 0.28, metalness: 0.74 });
-  const rimMaterial = new THREE.MeshStandardMaterial({ color: 0xc3c9ce, roughness: 0.26, metalness: 0.8 });
-  const glass = new THREE.MeshPhysicalMaterial({
-    color: 0x40525c,
-    roughness: 0.14,
-    metalness: 0.06,
-    transparent: true,
-    opacity: 0.62,
-    depthWrite: false,
-    clearcoat: 0.9,
-    side: THREE.DoubleSide
-  });
-  const rubber = new THREE.MeshStandardMaterial({ color: 0x101112, roughness: 0.88 });
-  const seatMaterial = new THREE.MeshStandardMaterial({ color: 0x35291f, roughness: 0.82 });
-  const headlight = new THREE.MeshStandardMaterial({
-    color: 0xf3f5ef,
-    emissive: 0xbcc9c1,
-    emissiveIntensity: 0.65,
-    roughness: 0.2
-  });
-  const signal = new THREE.MeshStandardMaterial({
-    color: 0xf59a28,
-    emissive: 0x69320a,
-    roughness: 0.3
-  });
-  const tailLight = new THREE.MeshStandardMaterial({
-    color: 0xc8322c,
-    emissive: 0x4c0804,
-    roughness: 0.32
-  });
-  const accent = new THREE.MeshStandardMaterial({ color: 0x178b53, roughness: 0.42 });
-  const addMesh = (geometry, material, x, y, z) => {
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(x, y, z);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    group.add(mesh);
-    return mesh;
-  };
-  const addBox = (width, height, length, material, x, y, z) =>
-    addMesh(new THREE.BoxGeometry(width, height, length), material, x, y, z);
-  const addRounded = (width, height, length, material, x, y, z, radius = 0.05) =>
-    addMesh(
-      new RoundedBoxGeometry(width, height, length, 3, Math.min(radius, width / 4, height / 4, length / 4)),
-      material,
-      x,
-      y,
-      z
-    );
-  const addBeam = (start, end, radius, material) => {
-    const direction = new THREE.Vector3().subVectors(end, start);
-    const beam = addMesh(
-      new THREE.CylinderGeometry(radius, radius, direction.length(), 8),
-      material,
-      (start.x + end.x) / 2,
-      (start.y + end.y) / 2,
-      (start.z + end.z) / 2
-    );
-    beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
-    return beam;
-  };
-  const addQuad = (points, material) => {
-    const geometry = new THREE.BufferGeometry();
-    const positions = [0, 1, 2, 0, 2, 3].flatMap(index => {
-      const point = points[index];
-      return [point.x, point.y, point.z];
-    });
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.computeVertexNormals();
-    return addMesh(geometry, material, 0, 0, 0);
-  };
-
-  addRounded(1.22, 0.34, 2.18, paint, 0, 0.57, 0.12, 0.09);
-  addRounded(0.9, 0.82, 0.74, paint, 0, 0.92, -0.93, 0.12);
-  addRounded(0.74, 0.24, 0.3, paint, 0, 0.54, -1.38, 0.06);
-  addRounded(1.08, 0.12, 0.98, paint, 0, 0.67, 0.87, 0.05);
-  addRounded(0.16, 0.1, 1.92, trim, 0, 0.35, 0.12, 0.035);
-
-  addRounded(1.34, 0.12, 1.92, canopy, 0, 2.05, 0.05, 0.08);
-  addRounded(1.24, 0.055, 1.78, paint, 0, 2.12, 0.05, 0.035);
-  addQuad([
-    new THREE.Vector3(-0.49, 1.45, -1.24),
-    new THREE.Vector3(0.49, 1.45, -1.24),
-    new THREE.Vector3(0.54, 1.92, -0.52),
-    new THREE.Vector3(-0.54, 1.92, -0.52)
-  ], glass);
-  for (const side of [-1, 1]) {
-    addBeam(
-      new THREE.Vector3(side * 0.52, 1.37, -1.25),
-      new THREE.Vector3(side * 0.59, 2.05, -0.52),
-      0.035,
-      canopy
-    );
-    addBeam(
-      new THREE.Vector3(side * 0.59, 2.05, -0.52),
-      new THREE.Vector3(side * 0.59, 1.04, 0.98),
-      0.04,
-      canopy
-    );
-    addBeam(
-      new THREE.Vector3(side * 0.57, 2.05, 0.99),
-      new THREE.Vector3(side * 0.61, 0.72, 1.02),
-      0.045,
-      canopy
-    );
-    addBeam(
-      new THREE.Vector3(side * 0.16, 1.28, -0.7),
-      new THREE.Vector3(side * 0.7, 1.68, -0.74),
-      0.018,
-      trim
-    );
-    addMesh(new THREE.SphereGeometry(0.09, 12, 8), trim, side * 0.72, 1.7, -0.76);
-    addRounded(0.055, 0.045, 0.68, accent, side * 0.618, 0.83, 0.42, 0.012);
-    addRounded(0.08, 0.055, 0.18, chrome, side * 0.63, 0.82, 0.04, 0.015);
-  }
-
-  addRounded(0.94, 0.2, 0.48, seatMaterial, 0, 0.82, -0.1, 0.08);
-  addRounded(0.76, 0.34, 0.16, seatMaterial, 0, 1.05, 0.03, 0.06);
-  addRounded(0.92, 0.22, 0.42, seatMaterial, 0, 0.82, 0.68, 0.07);
-  addRounded(0.9, 0.35, 0.15, seatMaterial, 0, 1.07, 0.88, 0.06);
-  addRounded(0.78, 0.16, 0.25, trim, 0, 1.2, -0.75, 0.045);
-  addBeam(
-    new THREE.Vector3(-0.28, 1.26, -0.87),
-    new THREE.Vector3(0.28, 1.26, -0.87),
-    0.035,
-    trim
-  );
-  for (const side of [-1, 1]) {
-    addBeam(
-      new THREE.Vector3(side * 0.15, 1.27, -0.84),
-      new THREE.Vector3(side * 0.34, 1.3, -0.76),
-      0.025,
-      trim
-    );
-  }
-
-  addRounded(0.78, 0.22, 0.08, trim, 0, 0.61, -1.34, 0.025);
-  addRounded(0.48, 0.22, 0.055, trim, 0, 1.01, -1.325, 0.06);
-  for (const side of [-1, 1]) {
-    const lamp = addMesh(new THREE.SphereGeometry(0.11, 12, 8), headlight, side * 0.27, 0.99, -1.36);
-    lamp.scale.set(1.1, 0.78, 0.42);
-    addRounded(0.15, 0.09, 0.04, signal, side * 0.43, 0.78, -1.35, 0.025);
-    addRounded(0.18, 0.2, 0.1, tailLight, side * 0.53, 0.8, 1.23, 0.035);
-    addRounded(0.15, 0.07, 0.08, headlight, side * 0.53, 0.56, 1.26, 0.02);
-  }
-  addRounded(0.42, 0.12, 0.035, chrome, 0, 0.47, -1.39, 0.012);
-  addRounded(0.42, 0.1, 0.035, chrome, 0, 0.45, 1.27, 0.012);
-  addRounded(0.34, 0.12, 0.035, trim, 0, 0.68, 1.26, 0.02);
-
-  const wheels = [
-    { x: 0, z: -1.08, radius: 0.32, width: 0.17 },
-    { x: -0.62, z: 0.88, radius: 0.3, width: 0.15 },
-    { x: 0.62, z: 0.88, radius: 0.3, width: 0.15 }
-  ];
-  wheels.forEach(({ x, z, radius, width }) => {
-    const tire = markTrafficWheelMesh(
-      addMesh(new THREE.CylinderGeometry(radius, radius, width, 24), rubber, x, radius, z)
-    );
-    tire.rotation.z = Math.PI / 2;
-    for (const side of [-1, 1]) {
-      const faceX = x + side * (width * 0.46);
-      const hub = markTrafficWheelMesh(addMesh(
-        new THREE.CylinderGeometry(radius * 0.48, radius * 0.48, 0.025, 20),
-        chrome,
-        faceX,
-        radius,
-        z
-      ));
-      hub.rotation.z = Math.PI / 2;
-      const ring = addMesh(
-        new THREE.TorusGeometry(radius * 0.69, 0.014, 6, 20),
-        rimMaterial,
-        faceX + side * 0.016,
-        radius,
-        z
-      );
-      ring.rotation.y = Math.PI / 2;
-      for (let spoke = 0; spoke < 8; spoke++) {
-        const angle = spoke * Math.PI / 4;
-        const spokeMesh = addMesh(
-          new THREE.BoxGeometry(0.022, radius * 0.58, 0.028),
-          chrome,
-          faceX + side * 0.018,
-          radius + Math.sin(angle) * radius * 0.22,
-          z + Math.cos(angle) * radius * 0.22
-        );
-        spokeMesh.rotation.x = angle;
-      }
-    }
-    const fender = addMesh(
-      new THREE.TorusGeometry(radius * 1.16, 0.045, 7, 24, Math.PI),
-      paint,
-      x,
-      radius,
-      z
-    );
-    fender.rotation.y = Math.PI / 2;
-  });
-
-  vehiclePaintMaterials.set(group, paint);
-  return group;
-}
-
 function createVehicle(color, type = 'car', wheelModels = {}) {
   if (type === 'bus') return createCoachVehicle(color);
   if (type === 'minibus') return createCoachVehicle(color, true);
@@ -2265,7 +2062,6 @@ function createVehicle(color, type = 'car', wheelModels = {}) {
     return createLargeVehicle(type, color, type === 'truck' ? wheelModels.truck : null);
   }
   if (type === 'pickup') return createPickupVehicle(color, type, wheelModels.pickup);
-  if (type === 'mototaxi') return createMotoTaxiVehicle(color);
   const group = new THREE.Group();
   const paint = new THREE.MeshPhysicalMaterial({
     color,
@@ -2763,7 +2559,7 @@ function getVehicleWheelContacts(group, type, trafficWheels = []) {
     .map(wheel => wheel.contact)
     .filter(contact => contact &&
       [contact.x, contact.y, contact.z, contact.radius].every(Number.isFinite));
-  const minimumContactCount = asset?.wheelContactCount || (type === 'mototaxi' ? 3 : 4);
+  const minimumContactCount = asset?.wheelContactCount || asset?.wheelCount || 4;
   if (measuredContacts.length >= minimumContactCount) return measuredContacts;
 
   const layouts = {
@@ -2807,7 +2603,6 @@ function getVehicleWheelContacts(group, type, trafficWheels = []) {
         const size = bounds.getSize(new THREE.Vector3());
         const center = bounds.getCenter(new THREE.Vector3());
         const localCenter = group.worldToLocal(center.clone());
-        const isFrontier2004 = type === 'frontier2004';
         const duplicate = tireContacts.find(contact =>
           Math.abs(contact.x - localCenter.x) < 0.12 &&
           Math.abs(contact.z - localCenter.z) < 0.12
@@ -2817,7 +2612,7 @@ function getVehicleWheelContacts(group, type, trafficWheels = []) {
           x: localCenter.x,
           z: localCenter.z,
           centerY: localCenter.y,
-          radius: isFrontier2004 ? size.y / 2 : Math.max(size.y, size.z) / 2
+          radius: Math.max(size.y, size.z) / 2
         });
       });
       if (tireContacts.length >= 4) return tireContacts;
@@ -2836,19 +2631,6 @@ function getVehicleWheelContacts(group, type, trafficWheels = []) {
       radius
     })));
   }
-  if (type === 'mototaxi') {
-    return [
-      { x: 0, z: -1.08, radius: 0.32 },
-      { x: -0.62, z: 0.88, radius: 0.3 },
-      { x: 0.62, z: 0.88, radius: 0.3 }
-    ].map(({ x, z, radius }) => ({
-      x,
-      z,
-      centerY: radius,
-      radius
-    }));
-  }
-
   const layout = layouts[type];
   if (!layout) return [];
   return layout.axles.flatMap(z => [-1, 1].map(side => ({
@@ -2883,13 +2665,19 @@ function getCarModel() {
             { x: 4555.2, y: 384.9, z: -675.6 },
             { x: 4555.2, y: 384.9, z: 800.2 }
           ],
-          maxWheelDistance: 150
+          // The rim spokes reach about 300 mm from the axle; 150 left them stationary.
+          maxWheelDistance: 350
         });
         const normalizedModel = normalizeModel(
           model,
           trafficVehicleSpecs.car.dimensions.height,
           -Math.PI / 2
         );
+        normalizedModel.traverse(object => {
+          if (object.userData.trafficWheelPivot === true) {
+            object.userData.trafficWheelAxleDirection = [1, 0, 0];
+          }
+        });
         markVehicleWheelContacts(normalizedModel);
         return normalizedModel;
       })
@@ -2937,6 +2725,12 @@ function markVehicleWheelContacts(model, matcher) {
 
 function isVehicleTireMesh(object) {
   if (!object.isMesh || /(?:spare|extra)/i.test(object.name)) return false;
+  const hasWheelName = /(?:wheel|tyre|tire|llanta|rueda)/i.test(object.name);
+  if (/^(?:body|chassis|carbody)$/i.test(object.name) ||
+    (/(?:brake|caliper|rotor)/i.test(object.name) && !hasWheelName)) {
+    return false;
+  }
+  if (hasWheelName) return true;
   const materials = Array.isArray(object.material) ? object.material : [object.material];
   const searchableNames = [object.name, ...materials.map(material => material?.name || '')].join(' ');
   return /(?:tire|tyre|tread|neumatic|pneu)/i.test(searchableNames);
@@ -2948,7 +2742,7 @@ function collectTrafficWheelObjects(group, type) {
   const groupedWheelObjects = [];
   const candidates = [];
   const meshes = [];
-  const wheelComponentCenterTolerance = 0.45;
+  const wheelComponentCenterTolerance = 0.8;
   group.updateMatrixWorld(true);
   const preparedPivots = [];
   group.traverse(object => {
@@ -2957,7 +2751,8 @@ function collectTrafficWheelObjects(group, type) {
   group.traverse(object => {
     if (!object.isMesh) return;
     meshes.push(object);
-    if (object.userData.trafficWheelContact === true || isVehicleTireMesh(object)) {
+    if (object.userData.trafficWheelContact === true ||
+      (!trafficModelAssets[type]?.wheelDetectionStrict && isVehicleTireMesh(object))) {
       object.userData.trafficWheelContact = true;
       candidates.push(object);
     }
@@ -2975,8 +2770,10 @@ function collectTrafficWheelObjects(group, type) {
     });
     return centers;
   };
-  const inferred = meshes.filter(object => {
-    if (candidates.includes(object)) return false;
+  const inferred = trafficModelAssets[type]?.wheelDetectionStrict
+    ? []
+    : meshes.filter(object => {
+    if (candidates.includes(object) || object.userData.trafficWheelStationary === true) return false;
     const bounds = getObjectBounds(object);
     if (bounds.isEmpty()) return false;
     const size = bounds.getSize(new THREE.Vector3());
@@ -3020,7 +2817,18 @@ function collectTrafficWheelObjects(group, type) {
       }
     });
   }
-  const createWheelState = (sourceMeshes, localCenter) => {
+  const createWheelState = (sourceMeshes, localCenter, configuredAxleOverride = null) => {
+    const wheelAxisAnchor = sourceMeshes.find(isVehicleTireMesh) ||
+      sourceMeshes.map(object => {
+        const size = getObjectBounds(object).getSize(new THREE.Vector3());
+        const dimensions = [size.x, size.y, size.z].sort((a, b) => a - b);
+        const radialScore = dimensions[1] >= 0.35 &&
+          dimensions[1] / Math.max(dimensions[2], 0.001) >= 0.65 &&
+          dimensions[0] <= dimensions[1] * 0.9
+          ? dimensions[1] * dimensions[2]
+          : 0;
+        return { object, radialScore };
+      }).sort((a, b) => b.radialScore - a.radialScore)[0]?.object || null;
     const steeringPivot = new THREE.Group();
     steeringPivot.name = `${sourceMeshes[0]?.name || 'wheel'}-steeringPivot`;
     steeringPivot.position.copy(localCenter);
@@ -3033,22 +2841,26 @@ function collectTrafficWheelObjects(group, type) {
     group.updateMatrixWorld(true);
     const groupInverse = group.matrixWorld.clone().invert();
     const sourceWheelBounds = new THREE.Box3();
+    const sourceAxleBounds = new THREE.Box3();
     sourceMeshes.forEach(object => {
       object.updateWorldMatrix(true, false);
       if (!object.geometry.boundingBox) object.geometry.computeBoundingBox();
       if (!object.geometry.boundingBox) return;
-      sourceWheelBounds.union(
-        object.geometry.boundingBox.clone().applyMatrix4(
-          groupInverse.clone().multiply(object.matrixWorld)
-        )
+      const localBounds = object.geometry.boundingBox.clone().applyMatrix4(
+        groupInverse.clone().multiply(object.matrixWorld)
       );
+      sourceWheelBounds.union(localBounds);
+      if (object === wheelAxisAnchor) sourceAxleBounds.copy(localBounds);
     });
+    const wheelCenter = sourceWheelBounds.getCenter(new THREE.Vector3());
+    const centerOnAxleAxis = trafficModelAssets[type]?.wheelCenterOnAxleAxis === true;
     const pivotOffset = new THREE.Matrix4().makeTranslation(
-      -localCenter.x,
+      centerOnAxleAxis ? -wheelCenter.x : -localCenter.x,
       -localCenter.y,
       -localCenter.z
     );
-    const configuredAxle = trafficModelAssets[type]?.wheelAxleDirections?.[sourceMeshes[0]?.name];
+    const configuredAxle = configuredAxleOverride ||
+      trafficModelAssets[type]?.wheelAxleDirections?.[sourceMeshes[0]?.name];
     if (configuredAxle) {
       const axleDirection = new THREE.Vector3(...configuredAxle).normalize();
       if (axleDirection.x < 0) axleDirection.negate();
@@ -3061,7 +2873,8 @@ function collectTrafficWheelObjects(group, type) {
       pivotOffset.premultiply(alignAxle);
     } else {
       const axleDirection = inferWheelAxleDirection(
-        sourceWheelBounds.getSize(new THREE.Vector3())
+        (sourceAxleBounds.isEmpty() ? sourceWheelBounds : sourceAxleBounds)
+          .getSize(new THREE.Vector3())
       );
       const rollingOrientation = new THREE.Quaternion().setFromUnitVectors(
         new THREE.Vector3(1, 0, 0),
@@ -3161,6 +2974,21 @@ function collectTrafficWheelObjects(group, type) {
         wheelBounds.copy(getRollingBounds());
         wheelBounds.getSize(wheelSize);
       }
+    }
+    const targetAxleWidth = trafficModelAssets[type]?.wheelAxleWidth;
+    if (Number.isFinite(targetAxleWidth) && targetAxleWidth > 0.01 && wheelSize.x > 0.01) {
+      const axleCenter = (wheelBounds.min.x + wheelBounds.max.x) / 2;
+      const axialCorrection = new THREE.Matrix4()
+        .makeScale(targetAxleWidth / wheelSize.x, 1, 1)
+        .multiply(new THREE.Matrix4().makeTranslation(-axleCenter, 0, 0));
+      rollingPivot.children.forEach(child => {
+        if (!child.isMesh) return;
+        child.geometry = child.geometry.clone();
+        child.geometry.applyMatrix4(axialCorrection);
+      });
+      group.updateMatrixWorld(true);
+      wheelBounds.copy(getRollingBounds());
+      wheelBounds.getSize(wheelSize);
     }
     const radius = Math.max(0.01, (wheelSize.y + wheelSize.z) / 4);
     return {
@@ -3267,40 +3095,19 @@ function collectTrafficWheelObjects(group, type) {
         if (child.isMesh) sourceMeshes.push(child);
       });
       const localCenter = localCenters[index];
-      const wheel = createWheelState(sourceMeshes, localCenter);
+      const wheel = createWheelState(
+        sourceMeshes,
+        localCenter,
+        object.userData.trafficWheelAxleDirection
+      );
       object.parent?.remove(object);
       wheel.steerable = Math.abs(localCenter.z - frontZ) < 0.35;
       return wheel;
     });
   }
-  if (type === 'frontier2004') {
-    const tireAnchors = candidates.filter(object => /^Matte_Black__1(?:_\d+)?$/i.test(object.name));
-    const meshCenters = new Map(meshes.map(object => {
-      const bounds = getObjectBounds(object);
-      return [object, { center: bounds.getCenter(new THREE.Vector3()), size: bounds.getSize(new THREE.Vector3()) }];
-    }));
-    const assigned = new Set();
-    for (const tire of tireAnchors) {
-      const { center } = meshCenters.get(tire);
-      const wheelParts = meshes.filter(object =>
-        !assigned.has(object) &&
-        meshCenters.get(object).center.distanceToSquared(center) <
-          wheelComponentCenterTolerance ** 2
-      );
-      const localCenter = group.worldToLocal(center.clone());
-      wheelParts.forEach(object => assigned.add(object));
-      wheels.push(createWheelState(wheelParts, localCenter));
-    }
-    const frontZ = Math.min(...wheels.map(wheel => wheel.contact.z));
-    wheels.forEach(wheel => {
-      wheel.steerable = Math.abs(wheel.contact.z - frontZ) < 0.35;
-    });
-    return wheels;
-  }
   for (const object of candidates) {
     const bounds = getObjectBounds(object);
     const center = bounds.getCenter(new THREE.Vector3());
-    const localCenter = group.worldToLocal(center.clone());
     const duplicate = groupedWheelObjects.find(item =>
       item.worldCenter.distanceToSquared(center) <
       wheelComponentCenterTolerance ** 2
@@ -3310,13 +3117,39 @@ function collectTrafficWheelObjects(group, type) {
       continue;
     }
     groupedWheelObjects.push({
-      localCenter,
       worldCenter: center.clone(),
       objects: [object],
     });
   }
   for (const wheel of groupedWheelObjects) {
-    wheels.push(createWheelState(wheel.objects, wheel.localCenter));
+    const wheelAnchor = wheel.objects.find(isVehicleTireMesh) ||
+      wheel.objects.map(object => {
+        const size = getObjectBounds(object).getSize(new THREE.Vector3());
+        const dimensions = [size.x, size.y, size.z].sort((a, b) => a - b);
+        const radialScore = dimensions[1] >= 0.35 &&
+          dimensions[1] / Math.max(dimensions[2], 0.001) >= 0.65 &&
+          dimensions[0] <= dimensions[1] * 0.9
+          ? dimensions[1] * dimensions[2]
+          : 0;
+        return { object, radialScore };
+      }).sort((a, b) => b.radialScore - a.radialScore)[0]?.object || null;
+    const wheelAsset = trafficModelAssets[type];
+    let axleNode = wheelAnchor;
+    while (axleNode && !wheelAsset?.wheelMatcher?.test(axleNode.name)) {
+      axleNode = axleNode.parent;
+    }
+    if (wheelAsset?.wheelPivotAtParentOrigin && !axleNode) {
+      throw new Error(`Missing axle node for wheel ${wheelAnchor?.name || ''}.`);
+    }
+    const center = wheelAsset?.wheelPivotAtParentOrigin
+      ? axleNode.getWorldPosition(new THREE.Vector3())
+      : wheelAnchor
+        ? getObjectBounds(wheelAnchor).getCenter(new THREE.Vector3())
+        : wheel.objects.reduce((sum, object) =>
+          sum.add(getObjectBounds(object).getCenter(new THREE.Vector3())),
+        new THREE.Vector3()).multiplyScalar(1 / wheel.objects.length);
+    const localCenter = group.worldToLocal(center.clone());
+    wheels.push(createWheelState(wheel.objects, localCenter));
   }
   if (wheels.length) {
     const frontZ = wheels.map(wheel => wheel.contact.z)
@@ -3328,25 +3161,6 @@ function collectTrafficWheelObjects(group, type) {
     });
   }
   return wheels;
-}
-
-function forceOpaqueFrontierTires(model) {
-  model.traverse(object => {
-    if (!object.isMesh || !/^Matte_Black__1(?:_\d+)?$/i.test(object.name)) return;
-    const materials = Array.isArray(object.material) ? object.material : [object.material];
-    materials.forEach(material => {
-      if (!material) return;
-      material.color?.setHex(0x171717);
-      material.roughness = 0.96;
-      material.metalness = 0;
-      material.transparent = false;
-      material.opacity = 1;
-      material.alphaTest = 0;
-      material.depthWrite = true;
-      material.side = THREE.DoubleSide;
-      material.needsUpdate = true;
-    });
-  });
 }
 
 function forceOpaqueVehicleMaterials(model, transparentMaterialNames) {
@@ -3450,8 +3264,25 @@ function getTrafficVehicleModel(type) {
         splitVehicleWheelMeshes(model, { ...asset.wheelSplit, meshes: meshNames });
       }
       if (asset.wheelAxleLayout) alignVehicleWheelAxles(model, asset.wheelAxleLayout);
-      if (asset.wheelMatcher) markVehicleWheelContacts(model, asset.wheelMatcher);
-      if (type === 'frontier2004') forceOpaqueFrontierTires(model);
+      if (asset.wheelMatcher) {
+        markVehicleWheelContacts(model, asset.wheelMatcher);
+        if (Number.isInteger(asset.wheelCount)) {
+          const matchedWheelNodes = [];
+          model.traverse(object => {
+            if (!asset.wheelMatcher.test(object.name)) return;
+            let containsMesh = false;
+            object.traverse(child => {
+              if (child.isMesh) containsMesh = true;
+            });
+            if (containsMesh) matchedWheelNodes.push(object.name);
+          });
+          if (matchedWheelNodes.length !== asset.wheelCount) {
+            throw new Error(
+              `Se esperaban ${asset.wheelCount} nodos de rueda y se detectaron ${matchedWheelNodes.length}: ${matchedWheelNodes.join(', ')}.`
+            );
+          }
+        }
+      }
       if (asset.forceOpaqueMaterials) {
         forceOpaqueVehicleMaterials(model, []);
       } else if (asset.transparentMaterialNames) {
@@ -3464,6 +3295,13 @@ function getTrafficVehicleModel(type) {
         asset.rotationX || 0,
         type === 'volvoFH12'
       );
+      if (type === 'audiR8') {
+        normalizedModel.traverse(object => {
+          if (object.userData.trafficWheelPivot === true) {
+            object.userData.trafficWheelAxleDirection = [1, 0, 0];
+          }
+        });
+      }
       return normalizedModel;
     })
     .catch(error => {
@@ -4327,7 +4165,6 @@ async function createTraffic(path) {
   const paintMaterialNamesByType = {
     pickup: ['body1'],
     toyotaHilux: ['Body'],
-    frontier2004: ['Solar Eclipse_745660 #1'],
     frontier2016: ['body1'],
     audiA7: ['car_paint'],
     audiR8: ['wccarbody.001'],
@@ -4364,6 +4201,7 @@ async function createTraffic(path) {
       if (!progress) break;
       const vehicleColor = config.colorOverrides?.[index] ?? config.color ?? spec.color;
       const vehicleModelTemplate = vehicleModelTemplates.get(config.type);
+      if (trafficModelAssets[config.type] && !vehicleModelTemplate) continue;
       const group = config.type === 'car'
         ? (carTemplate ? carTemplate.clone(true) : createVehicle(vehicleColor, 'car'))
         : config.type === 'gt500'
@@ -4398,7 +4236,7 @@ async function createTraffic(path) {
         group.userData.trafficWheels
       );
       const minimumWheelContactCount = trafficModelAssets[config.type]?.wheelContactCount ||
-        (config.type === 'mototaxi' ? 3 : 4);
+        trafficModelAssets[config.type]?.wheelCount || 4;
       group.userData.measuredWheelContacts =
         group.userData.trafficWheels.filter(wheel => wheel.contact).length >=
         minimumWheelContactCount;
@@ -4452,7 +4290,7 @@ async function createTraffic(path) {
     setTrafficCameraMode('none', false);
   }
   setStatus(vehicleModelErrors.length
-    ? `Tráfico actualizado con modelos alternativos. Fallaron: ${vehicleModelErrors.join('; ')}`
+    ? `Tráfico actualizado con errores. No se cargaron: ${vehicleModelErrors.join('; ')}`
     : `Tráfico actualizado: ${trafficVehicles.length} vehículo(s).`);
 }
 
@@ -4718,9 +4556,14 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
 
   const axleHeights = new Map();
   const getContactHeight = contact => {
-    const x = group.position.x + normal.x * contact.x - horizontalTangent.x * contact.z;
-    const z = group.position.z + normal.z * contact.x - horizontalTangent.z * contact.z;
-    const fallbackY = chassisPosition.y - contact.z * travelTangent.y / horizontalLength;
+    const rotatedCenter = new THREE.Vector3(
+      contact.x,
+      contact.centerY,
+      contact.z
+    ).applyEuler(group.rotation);
+    const x = group.position.x + rotatedCenter.x;
+    const z = group.position.z + rotatedCenter.z;
+    const fallbackY = group.position.y + rotatedCenter.y - contact.radius;
     return { contact, height: getRoadSurfaceHeight(x, z, fallbackY) };
   };
   const contactHeights = wheelContacts.map(contact => {
@@ -4741,11 +4584,11 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
     : -sample.tangent.y / horizontalLength;
   const useMeasuredWheelAttitude = group.userData.measuredWheelContacts ||
     Boolean(trafficModelAssets[group.userData.trafficType]?.trackAnimation) ||
-    ['frontier2004', 'irizarI6'].includes(group.userData.trafficType);
+    group.userData.trafficType === 'irizarI6';
   const slope = useMeasuredWheelAttitude
     ? rawSlope
     : THREE.MathUtils.clamp(rawSlope, -0.22, 0.22);
-  group.rotation.x = useMeasuredWheelAttitude
+  const targetPitch = useMeasuredWheelAttitude
     ? Math.atan(-slope)
     : THREE.MathUtils.clamp(Math.atan(-slope), -0.22, 0.22);
 
@@ -4770,9 +4613,11 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
   const rollSlope = useMeasuredWheelAttitude
     ? measuredRollSlope
     : THREE.MathUtils.clamp(measuredRollSlope, -0.22, 0.22);
-  group.rotation.z = useMeasuredWheelAttitude
+  const targetRoll = useMeasuredWheelAttitude
     ? Math.atan(rollSlope)
     : THREE.MathUtils.clamp(Math.atan(-rollSlope), -0.22, 0.22);
+  group.rotation.x = targetPitch;
+  group.rotation.z = targetRoll;
 
   const steeringResponse = Number.isFinite(steeringConfig?.steeringResponse) &&
     steeringConfig.steeringResponse > 0
@@ -4823,16 +4668,13 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
       : 0;
   }
 
-  const pitchCos = Math.cos(group.rotation.x);
-  const pitchSin = Math.sin(group.rotation.x);
   const wheelBottomPositions = contactHeights.map(({ contact, height }) => {
-    const wheelBottomOffset = useMeasuredWheelAttitude
-      ? pitchCos * (
-        Math.sin(group.rotation.z) * contact.x +
-        Math.cos(group.rotation.z) * contact.centerY
-      ) - contact.z * pitchSin - contact.radius
-      : contact.centerY * pitchCos - contact.z * pitchSin - contact.radius;
-    return height - wheelBottomOffset;
+    const wheelCenterOffset = new THREE.Vector3(
+      contact.x,
+      contact.centerY,
+      contact.z
+    ).applyEuler(group.rotation);
+    return height - (wheelCenterOffset.y - contact.radius);
   }).sort((a, b) => a - b);
   const middle = Math.floor(wheelBottomPositions.length / 2);
   const medianHeight = wheelBottomPositions.length % 2
@@ -14456,6 +14298,103 @@ function getProjectSettings() {
   };
 }
 
+function getVehicleMonitorSnapshot() {
+  return {
+    type: 'scene-init',
+    files: Object.fromEntries(Object.entries(currentProjectFiles)
+      .filter(([, file]) => file instanceof Blob)),
+    settings: getProjectSettings(),
+    trafficConfigs: trafficConfigs.map(config => ({ ...config })),
+    projectName: currentProjectName || 'Proyecto en vivo'
+  };
+}
+
+function publishVehicleMonitorState(now = performance.now()) {
+  if (vehicleMonitorMode || !vehicleMonitorChannels.size || now - vehicleMonitorLastBroadcast < 90) return;
+  vehicleMonitorLastBroadcast = now;
+  const vehicles = trafficVehicles.map(({ group }) => ({
+    id: group.userData.trafficCameraId,
+    progress: group.userData.progress,
+    direction: group.userData.direction,
+    lane: group.userData.lane,
+    speedKmh: group.userData.realSpeedKmh,
+    wheelRollAngles: (group.userData.trafficWheels || []).map(wheel => wheel.rollAngle || 0),
+    paused: trafficPaused
+  }));
+  vehicleMonitorChannels.forEach(channel => {
+    channel.postMessage({
+      type: 'vehicle-state',
+      vehicles,
+      trafficConfigs: trafficConfigs.map(config => ({ ...config }))
+    });
+  });
+}
+
+if (vehicleMonitorMode) {
+  const monitorStatus = document.createElement('div');
+  monitorStatus.id = 'vehicleMonitorStatus';
+  monitorStatus.textContent = 'Conectando a la simulación…';
+  document.body.append(monitorStatus);
+  vehicleMonitorChannel.addEventListener('message', async event => {
+    const message = event.data;
+    if (message?.type === 'scene-init') {
+      monitorStatus.textContent = `Cargando ${message.projectName || 'proyecto'}…`;
+      try {
+        await handleLoad({
+          files: message.files || {},
+          replaceProjectFiles: true,
+          projectName: message.projectName,
+          projectSettings: message.settings
+        });
+        trafficConfigs = Array.isArray(message.trafficConfigs)
+          ? message.trafficConfigs.map(config => ({ ...config }))
+          : [];
+        renderTrafficConfigList();
+        await createTraffic(activePath);
+        trafficPaused = true;
+        drive.pause();
+        vehicleMonitorSceneReady = true;
+        monitorStatus.textContent = 'Observación en vivo · Solo lectura';
+      } catch (error) {
+        monitorStatus.textContent = `No se pudo cargar la vista: ${error.message}`;
+      }
+      return;
+    }
+    if (message?.type !== 'vehicle-state' || !vehicleMonitorSceneReady) return;
+    const nextTrafficConfigs = Array.isArray(message.trafficConfigs)
+      ? message.trafficConfigs.map(config => ({ ...config }))
+      : [];
+    if (JSON.stringify(nextTrafficConfigs) !== JSON.stringify(trafficConfigs)) {
+      trafficConfigs = nextTrafficConfigs;
+      renderTrafficConfigList();
+      await createTraffic(activePath);
+      trafficPaused = true;
+    }
+    const states = new Map((message.vehicles || []).map(vehicle => [vehicle.id, vehicle]));
+    trafficVehicles.forEach(({ group }) => {
+      const state = states.get(group.userData.trafficCameraId);
+      if (!state) return;
+      group.userData.progress = state.progress;
+      group.userData.direction = state.direction;
+      group.userData.lane = state.lane;
+      group.userData.realSpeedKmh = state.speedKmh;
+      group.userData.speed = 0;
+      (group.userData.trafficWheels || []).forEach((wheel, index) => {
+        if (!Number.isFinite(state.wheelRollAngles?.[index])) return;
+        wheel.rollAngle = state.wheelRollAngles[index];
+        applyWheelRoll(wheel, wheel.rollAngle % (Math.PI * 2));
+      });
+      updateTrafficVehiclePosition(group);
+    });
+    monitorStatus.textContent = `Observación en vivo · ${states.size} vehículo(s) · Solo lectura`;
+  });
+  vehicleMonitorChannel.postMessage({ type: 'monitor-ready' });
+  window.addEventListener('beforeunload', () => {
+    vehicleMonitorChannel.postMessage({ type: 'monitor-close' });
+    vehicleMonitorChannel.close();
+  });
+}
+
 function setProjectSelect(id, value) {
   const element = $(id);
   if (typeof value !== 'string' || !Array.from(element.options).some(option => option.value === value)) return;
@@ -15273,6 +15212,41 @@ $('vehicleStation').addEventListener('input', event => {
 });
 updateTrafficSpeedControls();
 renderTrafficCameraTargets();
+
+$('btnOpenVehicleMonitor').addEventListener('click', () => {
+  if (!('BroadcastChannel' in window)) {
+    setStatus('Este navegador no admite la sincronización entre pestañas.');
+    return;
+  }
+  if (!activePath || activePath.length < 2) {
+    setStatus('Carga primero un recorrido para abrir la vista de observación.');
+    return;
+  }
+  const token = window.crypto?.randomUUID
+    ? window.crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const channel = new BroadcastChannel(`kamino360-vehicle-monitor:${token}`);
+  channel.addEventListener('message', event => {
+    if (event.data?.type === 'monitor-ready') {
+      channel.postMessage(getVehicleMonitorSnapshot());
+      publishVehicleMonitorState(performance.now() - 1000);
+    } else if (event.data?.type === 'monitor-close') {
+      channel.close();
+      vehicleMonitorChannels.delete(token);
+    }
+  });
+  vehicleMonitorChannels.set(token, channel);
+  const monitorUrl = new URL(window.location.href);
+  monitorUrl.searchParams.set('vehicleMonitor', token);
+  const monitorWindow = window.open(monitorUrl.href, '_blank');
+  if (!monitorWindow) {
+    channel.close();
+    vehicleMonitorChannels.delete(token);
+    setStatus('El navegador bloqueó la pestaña. Permite ventanas emergentes para abrir la observación.');
+    return;
+  }
+  setStatus('Abriendo observación sincronizada en otra pestaña.');
+});
 
 // ---------- Drive controls ----------
 $('btnPlay').addEventListener('click', () => {
@@ -18044,6 +18018,7 @@ function animate() {
     if (driveWasPlaying && !drive.playing) finishCameraHistoryAction();
   }
   updateTraffic(delta);
+  publishVehicleMonitorState(time);
   syncDriveProgressToFollowedVehicle();
   updateCameraPath(delta);
   updateTrafficCamera(delta);
