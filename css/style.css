@@ -6449,6 +6449,34 @@ body.zoom-window-active canvas {
 
 :root { --app-ribbon-height: 142px; }
 
+body.vehicle-monitor-mode { --app-ribbon-height: 0px; }
+body.vehicle-monitor-mode #app-ribbon,
+body.vehicle-monitor-mode #panel,
+body.vehicle-monitor-mode #panelRestore,
+body.vehicle-monitor-mode #toolspacePanel,
+body.vehicle-monitor-mode #viewport-controls,
+body.vehicle-monitor-mode #viewport-tools,
+body.vehicle-monitor-mode #viewportViewCube,
+body.vehicle-monitor-mode #viewport-hud,
+body.vehicle-monitor-mode #commandBar,
+body.vehicle-monitor-mode .ribbon-flyout,
+body.vehicle-monitor-mode .ribbon-tool-sidebar { display: none !important; }
+body.vehicle-monitor-mode canvas { cursor: default; }
+body.vehicle-monitor-mode #vehicleMonitorStatus {
+    position: fixed;
+    z-index: 1000;
+    top: 14px;
+    left: 14px;
+    padding: 9px 13px;
+    border: 1px solid rgba(50, 230, 226, .42);
+    border-radius: 8px;
+    color: #e8ffff;
+    background: rgba(16, 25, 28, .82);
+    box-shadow: 0 5px 18px rgba(0, 0, 0, .35);
+    font: 600 12px 'Segoe UI', sans-serif;
+    pointer-events: none;
+}
+
 #app-ribbon { height: var(--app-ribbon-height); }
 .ribbon-flyout,
 .ribbon-tool-sidebar { top: var(--app-ribbon-height); }
