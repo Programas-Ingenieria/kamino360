@@ -15,7 +15,7 @@
       }
     </script>
     <link rel="stylesheet" href="css/tailwind.css?v=20261211-15" />
-    <link rel="stylesheet" href="css/style.css?v=20261211-51" />
+    <link rel="stylesheet" href="css/style.css?v=20261212-76" />
 </head>
 
 <body class="m-0 overflow-hidden bg-black font-sans">
@@ -509,17 +509,21 @@
                 <svg class="h-4 w-4 text-[#32e6e2]" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-2#tabler-x"></use></svg>
             </button>
         </div>
-        <div class="ribbon-data-grid">
-            <label class="ribbon-file-field" for="fileTerrain"><span class="ribbon-file-title"><svg class="ribbon-file-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-triangle"></use></svg>Superficie TIN (LandXML)</span><input type="file"
-                    id="fileTerrain" accept=".xml,.landxml" /></label>
-            <label class="ribbon-file-field" for="fileAlign"><span class="ribbon-file-title"><svg class="ribbon-file-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-ruler-measure"></use></svg>Alineamiento (XML/CSV)</span><input type="file"
-                    id="fileAlign" accept=".xml,.landxml,.csv,.txt" /></label>
-            <label class="ribbon-file-field" for="fileProfile"><span class="ribbon-file-title"><svg class="ribbon-file-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-chart-line"></use></svg>Perfil / Rasante (XML/CSV)</span><input type="file"
-                    id="fileProfile" accept=".xml,.landxml,.csv,.txt" /></label>
-            <label class="ribbon-file-field" for="fileCorridor"><span class="ribbon-file-title"><svg class="ribbon-file-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-road"></use></svg>Corredor (LandXML, opcional)</span><input
-                    type="file" id="fileCorridor" accept=".xml,.landxml" /></label>
-            <label class="ribbon-file-field" for="fileLandXML"><span class="ribbon-file-title"><svg class="ribbon-file-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-file-export"></use></svg>Todo en uno (DWG/DXF/XML/JSON)</span><input
-                    type="file" id="fileLandXML" accept=".dwg,.dxf,.xml,.landxml,.json" /></label>
+        <div class="ribbon-upload-zone" id="ribbonUploadZone">
+            <svg class="ribbon-upload-cloud" aria-hidden="true" viewBox="0 0 24 24"><use href="assets/icons/tabler-ribbon.svg?v=20261211-1#tabler-upload"></use></svg>
+            <strong>Arrastra y suelta tus archivos aquí</strong>
+            <span>o selecciona varios archivos del proyecto</span>
+            <label class="ribbon-upload-select" for="ribbonMultiFilePicker">Seleccionar archivos</label>
+            <input class="ribbon-native-file-input" id="ribbonMultiFilePicker" type="file" multiple accept=".xml,.landxml,.csv,.txt,.dwg,.dxf,.json,.glb,.gltf" />
+            <div class="ribbon-upload-list" id="ribbonUploadList" aria-live="polite"></div>
+            <p class="ribbon-upload-help">Detectamos la categoría según el nombre y el contenido; puedes corregirla si hace falta.</p>
+        </div>
+        <div hidden aria-hidden="true">
+            <input type="file" id="fileTerrain" accept=".xml,.landxml" />
+            <input type="file" id="fileAlign" accept=".xml,.landxml,.csv,.txt" />
+            <input type="file" id="fileProfile" accept=".xml,.landxml,.csv,.txt" />
+            <input type="file" id="fileCorridor" accept=".xml,.landxml" />
+            <input type="file" id="fileLandXML" accept=".dwg,.dxf,.xml,.landxml,.json" />
         </div>
         <div class="ribbon-flyout-footer">
             <small>Los modelos BIM Revit deben exportarse a GLB/GLTF.</small>
@@ -1031,7 +1035,14 @@
         </select>
     </div>
     <div id="viewportViewCube" role="group" aria-label="Cubo de orientación de vista">
-        <div class="viewcube-stage" aria-label="Selecciona una cara para orientar la cámara">
+        <div class="viewcube-stage" aria-label="Compás y cubo de orientación de vista">
+            <div class="viewcube-compass" id="viewcubeCompass" aria-label="Compás de orientación 360 grados">
+                <span class="viewcube-compass-indicator" id="viewcubeCompassIndicator" aria-hidden="true"></span>
+                <button class="viewcube-cardinal viewcube-cardinal-north" type="button" data-camera-view="back" aria-label="Orientar al norte">N</button>
+                <button class="viewcube-cardinal viewcube-cardinal-east" type="button" data-camera-view="right" aria-label="Orientar al este">E</button>
+                <button class="viewcube-cardinal viewcube-cardinal-south" type="button" data-camera-view="front" aria-label="Orientar al sur">S</button>
+                <button class="viewcube-cardinal viewcube-cardinal-west" type="button" data-camera-view="left" aria-label="Orientar al oeste">W</button>
+            </div>
             <div class="viewcube-cube">
                 <button class="viewcube-side viewcube-front" type="button" data-camera-view="back" aria-label="Vista norte">N</button>
                 <button class="viewcube-side viewcube-back" type="button" data-camera-view="front" aria-label="Vista sur">S</button>
@@ -1779,6 +1790,7 @@
 	</div>
 <div id="toastRegion" aria-live="polite" aria-atomic="false"></div>
 <script type="module" src="js/main.js?v=20261212-457"></script>
+<script type="module" src="js/main.js?v=20261212-427"></script>
 </body>
 
 </html>
