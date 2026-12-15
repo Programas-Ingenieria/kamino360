@@ -395,8 +395,8 @@
                                     Los elementos se cargan solo cuando los agregas.
                                 </div>
                             </div>
-                            <small>Los modelos BIM de Revit deben exportarse a GLB/GLTF antes de
-                                cargarlos.</small>
+                            <small>La biblioteca solo muestra modelos GLB/GLTF instalados. Para agregar otro,
+                                cárgalo con el selector de archivos.</small>
                             <div id="toolModelStatus" class="tool-model-status" role="status" aria-live="polite">
                                 Selecciona un archivo GLB/GLTF.
                             </div>
@@ -1094,7 +1094,6 @@
                         <option value="car">Auto (modelo realista)</option>
                         <option value="gt500">Auto deportivo GT500</option>
                         <option value="audiA7">Audi A7 55 TFSI</option>
-                        <option value="audiR8">Audi R8 LMS</option>
                         <option value="toyotaHilux">Toyota Hilux</option>
                         <option value="pickup">
                             Camioneta pickup realista (Frontier 2016)
@@ -1106,20 +1105,13 @@
                         <option value="ambulanceChevrolet">Ambulancia Chevrolet</option>
                         <option value="irizarI6">Autobús Irizar i6</option>
                         <option value="scaniaTouringBus">Autobús Scania Touring</option>
-                        <option value="minibus">Minibús</option>
-                        <option value="bus">Bus</option>
-                        <option value="truck">Camión</option>
                         <option value="krazDumpTruck">Camión volquete KRAZ</option>
                         <optgroup label="Automóviles y camionetas">
                             <option value="lincolnMkx">Lincoln MKX 2016</option>
-                            <option value="skodaElroq">Skoda Elroq 2025</option>
                             <option value="gmcTyphoon">GMC Typhoon 1992</option>
                             <option value="gmcK2500">GMC K-2500</option>
                             <option value="fordF150Raptor">Ford F-150 Raptor R 2024</option>
                             <option value="bmwM3Touring">BMW M3 CS Touring 2025</option>
-                            <option value="ram2500PowerWagon">
-                                RAM 2500 Power Wagon 2024
-                            </option>
                         </optgroup>
                         <optgroup label="Camiones y transporte">
                             <option value="krazMixer">Camión mezclador KRAZ 250</option>
@@ -1136,15 +1128,11 @@
                                 Motoniveladora Caterpillar 140H
                             </option>
                             <option value="wheelLoader">Cargador frontal con ruedas</option>
-                            <option value="trackedExcavator">
-                                Excavadora sobre orugas
-                            </option>
                             <option value="volvoFH12">Tractocamión Volvo FH12</option>
                             <option value="jcb3cx">Retroexcavadora JCB 3CX</option>
                         </optgroup>
                         <optgroup label="Vehículos adicionales">
                             <option value="thaiTukTuk">Tuk-tuk de estilo tailandés</option>
-                            <option value="jeepWrangler">Jeep Wrangler</option>
                         </optgroup>
                     </select>
                 </label>
@@ -1209,6 +1197,10 @@
             </details>
             <details id="vegetationDetails">
                 <summary>Árboles junto a la vía</summary>
+                <label>Tipo de árbol
+                    <select id="roadsideTreeSpecies" aria-label="Tipo de árbol para el recorrido"></select>
+                </label>
+                <small>En Drive se reduce detalle y sombras; los árboles a más de 250 m se ocultan temporalmente. Se distribuyen a intervalos fijos a ambos lados del eje.</small>
                 <div class="vegetation-controls">
                     <button id="btnAddTrees" type="button">Agregar árboles</button>
                     <button id="btnClearTrees" type="button">Quitar árboles</button>
@@ -1224,17 +1216,25 @@
                         <input id="guardrailEnd" type="number" step="0.01" value="0" />
                     </label>
                 </div>
-                <label>Lado de la vía:
+                <label>Proyectar hacia:
                     <select id="guardrailSide">
                         <option value="left">Izquierdo</option>
                         <option value="right">Derecho</option>
                         <option value="both">Ambos lados</option>
                     </select>
                 </label>
+                <label>Proyectar desde:
+                    <select id="guardrailReference">
+                        <option value="axis">Eje del alineamiento</option>
+                        <option value="right-edge">Borde derecho de la calzada</option>
+                        <option value="left-edge">Borde izquierdo de la calzada</option>
+                    </select>
+                </label>
+                <small class="roadside-note">Los bordes se calculan con el ancho actual de la calzada; el desplazamiento parte de la referencia hacia el lado o los lados elegidos.</small>
                 <label>Altura superior desde la calzada (m)
                     <input id="guardrailHeight" type="number" min="0.5" max="1.5" step="0.05" value="0.95" />
                 </label>
-                <label>Desplazamiento horizontal desde el eje (m)
+                <label>Desplazamiento horizontal desde la referencia (m)
                     <input id="guardrailOffsetHorizontal" type="number" min="0" max="50" step="0.1" value="6.65" />
                 </label>
                 <label>Desplazamiento vertical desde el eje (m)
@@ -1294,7 +1294,7 @@
                     <label>Progresiva (m)
                         <input id="roadsideAssetStation" type="number" step="0.01" value="0" />
                     </label>
-                    <label>Lado:
+                    <label>Lado de instalación:
                         <select id="roadsideAssetSide">
                             <option value="left">Izquierdo</option>
                             <option value="right">Derecho</option>
@@ -1320,7 +1320,7 @@
                             <input id="roadsideAssetSpacing" type="number" min="5" max="1000" step="1" value="40" />
                         </label>
                     </div>
-                    <small class="roadside-note">Separación medida a lo largo del alineamiento.</small>
+                    <small class="roadside-note">La cantidad controla cuántos postes se crean; la separación solo define la distancia entre ellos. Con cantidad 1 se crea un único poste.</small>
                 </div>
                 <label id="roadsideAssetValueRow" hidden><span id="roadsideAssetValueCaption"></span>
                     <input id="roadsideAssetValue" type="text" maxlength="18" />
@@ -1789,8 +1789,7 @@
 			rel="noopener noreferrer">Esri, Vantor, Earthstar Geographics y GIS User Community</a>
 	</div>
 <div id="toastRegion" aria-live="polite" aria-atomic="false"></div>
-<script type="module" src="js/main.js?v=20261212-457"></script>
-<script type="module" src="js/main.js?v=20261212-427"></script>
+<script type="module" src="js/main.js?v=20261214-82"></script>
 </body>
 
 </html>

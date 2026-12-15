@@ -5345,6 +5345,15 @@ body.zoom-window-active canvas {
     border-top: 1px solid rgba(255, 255, 255, .12);
 }
 
+.traffic-build-diagnostic {
+    border-top: 1px solid rgba(255, 120, 120, .35);
+    padding: 7px 0 2px;
+    color: #ff9b9b;
+    font-size: 11px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
 .vehicle-speed-note {
     display: block;
     margin: -4px 0 7px;
