@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   guardrailLateralOffset,
   roadSideSign
-} from '../js/roadside-placement.mjs';
+} from '../js/roadside-placement.js';
 
 test('road side signs match left and right of the increasing alignment', () => {
   assert.equal(roadSideSign('left'), -1);
