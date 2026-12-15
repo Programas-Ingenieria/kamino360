@@ -3,7 +3,7 @@ import * as THREE from 'three';
 const IRIZAR_WHEEL_MESH_NAMES = ['5pelek', 'rim2Shape002', 'rim2Shape002_1'];
 const MAX_WHEEL_COMPONENT_DISTANCE = 0.8;
 
-function connectedGeometryComponents(mesh, modelInverse) {
+export function connectedGeometryComponents(mesh, modelInverse) {
   const geometry = mesh.geometry;
   const indices = geometry.index;
   const positions = geometry.attributes.position;
@@ -78,11 +78,11 @@ function connectedGeometryComponents(mesh, modelInverse) {
 }
 
 function readAttributeComponent(attribute, index, component) {
-  if (component === 0) return attribute.getX(index);
-  if (component === 1) return attribute.getY(index);
-  if (component === 2) return attribute.getZ(index);
-  if (component === 3) return attribute.getW(index);
-  return attribute.array[index * attribute.itemSize + component];
+  const stride = attribute.isInterleavedBufferAttribute
+    ? attribute.data.stride
+    : attribute.itemSize;
+  const offset = attribute.isInterleavedBufferAttribute ? attribute.offset : 0;
+  return attribute.array[index * stride + offset + component];
 }
 
 function createWheelPartGeometry(mesh, components, wheelCenter, modelInverse) {
@@ -109,7 +109,10 @@ function createWheelPartGeometry(mesh, components, wheelCenter, modelInverse) {
 
   const geometry = new THREE.BufferGeometry();
   Object.entries(sourceGeometry.attributes).forEach(([name, source]) => {
-    const values = new source.array.constructor(vertexIndices.length * source.itemSize);
+    const transformedAttribute = ['position', 'normal', 'tangent'].includes(name);
+    const values = transformedAttribute
+      ? new Float32Array(vertexIndices.length * source.itemSize)
+      : new source.array.constructor(vertexIndices.length * source.itemSize);
     vertexIndices.forEach((sourceIndex, vertexIndex) => {
       const targetIndex = vertexIndex * source.itemSize;
       if (name === 'position') {
@@ -150,7 +153,11 @@ function createWheelPartGeometry(mesh, components, wheelCenter, modelInverse) {
     });
     geometry.setAttribute(
       name,
-      new THREE.BufferAttribute(values, source.itemSize, source.normalized)
+      new THREE.BufferAttribute(
+        values,
+        source.itemSize,
+        transformedAttribute ? false : source.normalized
+      )
     );
   });
   geometry.setIndex(remappedIndices);
@@ -158,6 +165,62 @@ function createWheelPartGeometry(mesh, components, wheelCenter, modelInverse) {
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   return geometry;
+}
+
+export function attachMeshComponentsToWheelPivots(
+  model,
+  mesh,
+  wheelPivots,
+  shouldAttach,
+  namePrefix = 'wheel component'
+) {
+  if (!model?.isObject3D || !mesh?.isMesh || !Array.isArray(wheelPivots) ||
+    !wheelPivots.length || typeof shouldAttach !== 'function') {
+    throw new TypeError('El modelo, la malla, los pivotes y el filtro deben ser válidos.');
+  }
+  model.updateMatrixWorld(true);
+  const modelInverse = model.matrixWorld.clone().invert();
+  const components = connectedGeometryComponents(mesh, modelInverse);
+  const movingComponents = components.filter(shouldAttach);
+  if (!movingComponents.length) return 0;
+
+  movingComponents.forEach((component, index) => {
+    const pivot = wheelPivots.reduce((nearest, candidate) =>
+      candidate.position.distanceToSquared(component.center) <
+        nearest.position.distanceToSquared(component.center)
+        ? candidate
+        : nearest
+    );
+    const part = new THREE.Mesh(
+      createWheelPartGeometry(mesh, [component], pivot.position, modelInverse),
+      mesh.material
+    );
+    part.name = `${namePrefix} ${index + 1}`;
+    part.castShadow = mesh.castShadow;
+    part.receiveShadow = mesh.receiveShadow;
+    part.frustumCulled = mesh.frustumCulled;
+    part.renderOrder = mesh.renderOrder;
+    pivot.add(part);
+  });
+
+  const movingVertices = new Set(movingComponents.flatMap(component => component.indices));
+  const sourceIndices = mesh.geometry.index;
+  const keptIndices = [];
+  for (let index = 0; index < sourceIndices.count; index += 3) {
+    const firstVertex = sourceIndices.getX(index);
+    if (movingVertices.has(firstVertex)) continue;
+    keptIndices.push(
+      firstVertex,
+      sourceIndices.getX(index + 1),
+      sourceIndices.getX(index + 2)
+    );
+  }
+  mesh.geometry = mesh.geometry.clone();
+  mesh.geometry.setIndex(keptIndices);
+  mesh.geometry.computeBoundingBox();
+  mesh.geometry.computeBoundingSphere();
+  model.updateMatrixWorld(true);
+  return movingComponents.length;
 }
 
 export function applyWheelRoll(wheel, angle) {
@@ -395,9 +458,11 @@ export function splitVehicleWheelMeshesBySpatialCenters(
   {
     meshes,
     wheelCenters: configuredWheelCenters,
+    meshSpatialMatchers = {},
     stationaryCenters = [],
     maxWheelDistance,
-    wheelCenterIndicesByMesh = {}
+    wheelCenterIndicesByMesh = {},
+    wheelAxleDirection
   }
 ) {
   model.updateMatrixWorld(true);
@@ -414,19 +479,63 @@ export function splitVehicleWheelMeshesBySpatialCenters(
     )) {
     throw new Error('La configuración de división espacial de ruedas no es válida.');
   }
+  if (wheelAxleDirection !== undefined &&
+    (!Array.isArray(wheelAxleDirection) ||
+      wheelAxleDirection.length !== 3 ||
+      !wheelAxleDirection.every(Number.isFinite) ||
+      Math.hypot(...wheelAxleDirection) <= 0.001)) {
+    throw new Error('La dirección del eje de rueda configurada no es válida.');
+  }
   const sourceMeshes = [];
   const missingNames = [];
+  const allowedWheelCenterIndicesByMesh = new WeakMap();
+  const normalizeMeshName = value => value.toLowerCase().replace(/[^a-z0-9]/g, '');
   meshNames.forEach(name => {
     const object = model.getObjectByName(name);
-    const namedMeshes = [];
-    object?.traverse(child => {
-      if (child.isMesh) namedMeshes.push(child);
+    const namedMeshes = new Set();
+    const collectNamedMeshes = candidate => candidate?.traverse(child => {
+      if (child.isMesh) namedMeshes.add(child);
     });
-    if (!namedMeshes.length) {
+    collectNamedMeshes(object);
+    if (!namedMeshes.size) {
+      const normalizedName = normalizeMeshName(name);
+      model.traverse(candidate => {
+        const candidateName = normalizeMeshName(candidate.name || '');
+        if (candidateName.includes(normalizedName)) collectNamedMeshes(candidate);
+      });
+    }
+    if (!namedMeshes.size && meshSpatialMatchers[name]) {
+      model.updateMatrixWorld(true);
+      const modelInverse = model.matrixWorld.clone().invert();
+      const matcher = meshSpatialMatchers[name];
+      const targetCenter = new THREE.Vector3(
+        matcher.center.x,
+        matcher.center.y,
+        matcher.center.z
+      );
+      model.traverse(candidate => {
+        if (!candidate.isMesh ||
+          candidate.geometry.attributes.position?.count !== matcher.vertexCount) return;
+        if (!candidate.geometry.boundingBox) candidate.geometry.computeBoundingBox();
+        if (!candidate.geometry.boundingBox) return;
+        const meshToModel = modelInverse.clone().multiply(candidate.matrixWorld);
+        const center = candidate.geometry.boundingBox.clone()
+          .applyMatrix4(meshToModel)
+          .getCenter(new THREE.Vector3());
+        if (center.distanceTo(targetCenter) <= matcher.tolerance) {
+          namedMeshes.add(candidate);
+        }
+      });
+    }
+    if (!namedMeshes.size) {
       missingNames.push(name);
       return;
     }
-    sourceMeshes.push(...namedMeshes);
+    namedMeshes.forEach(mesh => {
+      sourceMeshes.push(mesh);
+      const allowedCenters = wheelCenterIndicesByMesh[name];
+      if (allowedCenters) allowedWheelCenterIndicesByMesh.set(mesh, allowedCenters);
+    });
   });
   if (missingNames.length) {
     throw new Error(`No se encontraron las mallas de rueda esperadas: ${missingNames.join(', ')}.`);
@@ -458,6 +567,9 @@ export function splitVehicleWheelMeshesBySpatialCenters(
     pivot.position.copy(center);
     pivot.rotation.order = 'YXZ';
     pivot.userData.trafficWheelPivot = true;
+    if (wheelAxleDirection) {
+      pivot.userData.trafficWheelAxleDirection = [...wheelAxleDirection];
+    }
     model.add(pivot);
     return pivot;
   });
@@ -474,12 +586,16 @@ export function splitVehicleWheelMeshesBySpatialCenters(
     const positions = geometry.attributes.position;
     const sourceIndices = geometry.index;
     const indexCount = sourceIndices?.count ?? positions?.count ?? 0;
-    if (!positions || indexCount === 0 || indexCount % 3 !== 0 || geometry.groups.length) {
+    const hasCompatibleMaterialGroups = geometry.groups.length <= 1 &&
+      (!Array.isArray(mesh.material) || mesh.material.length === 1);
+    if (!positions || indexCount === 0 || indexCount % 3 !== 0 ||
+      !hasCompatibleMaterialGroups) {
       throw new Error(`La malla ${mesh.name} no contiene triángulos compatibles.`);
     }
 
     const sourceToModel = modelInverse.clone().multiply(mesh.matrixWorld);
-    const allowedWheelCenterIndices = wheelCenterIndicesByMesh[mesh.name];
+    const allowedWheelCenterIndices = allowedWheelCenterIndicesByMesh.get(mesh) ||
+      wheelCenterIndicesByMesh[mesh.name];
     const candidateCenterIndices = allowedWheelCenterIndices
       ? [
         ...allowedWheelCenterIndices,

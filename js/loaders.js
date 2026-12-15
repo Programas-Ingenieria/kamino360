@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
 // ---------- CSV Alineamiento ----------
 export async function loadAlignmentCSV(file, sharedOrigin = null) {
@@ -101,6 +102,7 @@ export async function loadTerrainFromImage(file, size = 300, heightScale = 20) {
 export async function loadGLTFFile(file) {
   return new Promise((resolve, reject) => {
     const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
     const url = URL.createObjectURL(file);
     loader.load(url, gltf => {
       URL.revokeObjectURL(url);
@@ -118,6 +120,7 @@ export async function loadGLTFFile(file) {
 
 export async function loadGLTFUrl(url) {
   const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
   const gltf = await loader.loadAsync(url);
   const model = gltf.scene;
   model.traverse(child => {

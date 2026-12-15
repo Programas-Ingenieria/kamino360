@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+﻿import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -12,13 +12,19 @@ import {
 } from './landxml.js?v=20261208-84';
 import { addMarkingRibbons, DEFAULT_EDGE_INSET, resolveRoadMarkingSpec } from './markings.js?v=20261207-8';
 import { parseDXF, dxfToSurfaces, dxfToAlignments } from './dxf.js';
-import { loadAlignmentCSV, loadGLTFFile, loadGLTFUrl } from './loaders.js?v=20261202-1';
+import { loadAlignmentCSV, loadGLTFFile, loadGLTFUrl } from './loaders.js?v=20261214-2';
 import {
+  attachMeshComponentsToWheelPivots,
   applyWheelRoll,
   splitIrizarWheelMeshes,
   splitVehicleWheelMeshes,
   splitVehicleWheelMeshesBySpatialCenters
-} from './vehicle-wheels.js?v=20261211-15';
+} from './vehicle-wheels.js?v=20261214-26';
+import {
+  advanceTrackBeltAnimation,
+  getTrackSupportContacts,
+  prepareTrackBeltAnimation
+} from './vehicle-tracks.js?v=20261214-3';
 import {
   getTrafficCameraAdjustment,
   getFollowedVehicleState,
@@ -26,6 +32,10 @@ import {
   signedCurvatureFromPoints,
   speedWithDesignAndCurveLimit
 } from './traffic-geometry.js?v=20261212-04';
+import {
+  guardrailLateralOffset,
+  roadSideSign
+} from './roadside-placement.mjs?v=20261214-2';
 import { DriveController } from './drive.js?v=20261206-186';
 import { RouteSectionView } from './route-section-view.js?v=20261208-19';
 import { LongitudinalProfileView } from './longitudinal-profile.js?v=20261208-26';
@@ -290,13 +300,17 @@ const parallelCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.03, 5000);
 let camera = perspectiveCamera;
 let projectionMode = 'perspective';
 camera.position.set(0, CONFIG.eyeHeight, 0);
+const MAX_RENDER_PIXEL_RATIO = 1.5;
+const MAX_RENDER_FPS = 60;
+const ROADWAY_TREE_LOD_DISTANCE = 120;
+const ROADWAY_TREE_VIEW_DISTANCE = 250;
 
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
   logarithmicDepthBuffer: true,
   powerPreference: 'high-performance'
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_RENDER_PIXEL_RATIO));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -315,8 +329,8 @@ scene.add(hemiLight);
 const dirLight = new THREE.DirectionalLight(0xfff3e0, 1.5);
 dirLight.position.set(80, 120, 60);
 dirLight.castShadow = true;
-dirLight.shadow.mapSize.width = 4096;
-dirLight.shadow.mapSize.height = 4096;
+dirLight.shadow.mapSize.width = 2048;
+dirLight.shadow.mapSize.height = 2048;
 dirLight.shadow.camera.near = 1;
 dirLight.shadow.camera.far = 500;
 dirLight.shadow.camera.left = -100;
@@ -429,6 +443,7 @@ const surfaceMaterialStyleBaselines = new WeakMap();
 const surfaceMeshQualityBaselines = new WeakMap();
 let activeSurfaceStyle = 'realistic';
 let surfaceDetailLevel = 'auto';
+let isDriveViewRendering = false;
 let hasImportedSurface = false;
 let satelliteOverlay = null;
 let satelliteRequestId = 0;
@@ -452,13 +467,17 @@ function applySurfaceRenderingSettings() {
   const triangleCount = meshes.reduce((total, mesh) =>
     total + Math.floor((mesh.geometry.index?.count ??
       mesh.geometry.attributes.position?.count ?? 0) / 3), 0);
-  const effectiveDetail = surfaceDetailLevel === 'auto'
+  const configuredDetail = surfaceDetailLevel === 'auto'
     ? triangleCount >= 200000 ? 'fluid' : triangleCount >= 60000 ? 'balanced' : 'high'
     : surfaceDetailLevel;
+  const effectiveDetail = isDriveViewRendering ? 'fluid' : configuredDetail;
   const pixelRatioCap = effectiveDetail === 'high' ? 2
     : effectiveDetail === 'balanced' ? 1.5
       : 1;
-  renderer.setPixelRatio(Math.max(0.75, Math.min(window.devicePixelRatio || 1, pixelRatioCap)));
+  renderer.setPixelRatio(Math.max(
+    0.75,
+    Math.min(window.devicePixelRatio || 1, pixelRatioCap, MAX_RENDER_PIXEL_RATIO)
+  ));
   const bumpScaleFactor = effectiveDetail === 'high' ? 1
     : effectiveDetail === 'balanced' ? 0.5
       : 0;
@@ -958,10 +977,12 @@ populateScene();
 
 // ---------- Vegetacion y trafico ----------
 let roadsideTrees = [];
+const roadsideTreeLods = new WeakMap();
 let trafficVehicles = [];
 let trafficCameraMode = 'none';
 let trafficCameraTargetId = '';
 let trafficConfigs = [];
+let trafficBuildDiagnostic = '';
 let trafficPaused = true;
 const vehicleMonitorToken = new URLSearchParams(window.location.search).get('vehicleMonitor');
 const vehicleMonitorMode = Boolean(vehicleMonitorToken && 'BroadcastChannel' in window);
@@ -972,12 +993,17 @@ const vehicleMonitorChannels = new Map();
 let vehicleMonitorLastBroadcast = 0;
 let vehicleMonitorSceneReady = false;
 if (vehicleMonitorMode) document.body.classList.add('vehicle-monitor-mode');
-let treeModelPromise = null;
+const treeModelPromises = new Map();
 let carModelPromise = null;
 let gt500ModelPromise = null;
 let truckWheelModelPromise = null;
 let trafficBuildId = 0;
 const trafficVehicleModelPromises = new Map();
+let pickupRearFastenerGeometry = null;
+let pickupRearFastenerMaterial = null;
+let pickupRearFastenerWasherGeometry = null;
+let pickupRearFastenerWasherMaterial = null;
+const pickupWheelTextureCanvases = new WeakMap();
 const carPaintOriginalMaterials = new WeakMap();
 const vehiclePaintMaterials = new WeakMap();
 let guardrailConfigs = [];
@@ -994,7 +1020,6 @@ const trafficVehicleSpecs = {
   toyotaHilux: { label: 'Toyota Hilux', color: 0xb5b7b2, minimumSpacing: 6.5, dimensions: { width: 2.08, height: 1.82, length: 5.33 } },
   frontier2016: { label: 'Nissan Frontier King Cab 2016', color: 0x214f80, minimumSpacing: 6.5, dimensions: { width: 2.1, height: 1.78, length: 5.23 } },
   audiA7: { label: 'Audi A7 55 TFSI', color: 0xb8bdc2, minimumSpacing: 5.8, dimensions: { width: 2.14, height: 1.42, length: 4.97 } },
-  audiR8: { label: 'Audi R8 LMS', color: 0xe4e6e8, minimumSpacing: 5.5, dimensions: { width: 2.1, height: 1.24, length: 4.56 } },
   baicBJ40: { label: 'BAIC BJ40', color: 0xf2f1e9, minimumSpacing: 6, dimensions: { width: 2.12, height: 1.86, length: 4.63 } },
   rangeRover2018: { label: 'Range Rover Sport 2018', color: 0x69757d, minimumSpacing: 6.5, dimensions: { width: 2.22, height: 1.8, length: 4.88 } },
   toyotaPrado: { label: 'Toyota Prado', color: 0xaaa18e, minimumSpacing: 6.5, dimensions: { width: 2.12, height: 1.85, length: 4.84 } },
@@ -1009,14 +1034,12 @@ const trafficVehicleSpecs = {
   truck: { label: 'Camión', color: 0x3f9257, minimumSpacing: 11, dimensions: { width: 3.2, height: 3.4, length: 10.31 } },
   van: { label: 'Camioneta tipo van (configuración anterior)', color: 0xd87928, minimumSpacing: 5.5, dimensions: { width: 2.5, height: 2.8, length: 5.42 } },
   lincolnMkx: { label: 'Lincoln MKX 2016', color: 0x59636a, minimumSpacing: 6, dimensions: { width: 2, height: 1.75, length: 4.82 } },
-  skodaElroq: { label: 'Skoda Elroq 2025', color: 0x6a7479, minimumSpacing: 5.8, dimensions: { width: 1.88, height: 1.62, length: 4.49 } },
   caterpillar140H: { label: 'Motoniveladora Caterpillar 140H', color: 0xd5a62e, minimumSpacing: 14, dimensions: { width: 2.5, height: 3.3, length: 11.5 } },
   gmcK2500: { label: 'GMC K-2500', color: 0x8c4c30, minimumSpacing: 6.8, dimensions: { width: 2.05, height: 1.95, length: 5.5 } },
   gmcTyphoon: { label: 'GMC Typhoon 1992', color: 0x283341, minimumSpacing: 5.8, dimensions: { width: 1.95, height: 1.63, length: 4.58 } },
   krazMixer: { label: 'Camión mezclador KRAZ 250', color: 0x52775d, minimumSpacing: 12, dimensions: { width: 2.8, height: 3.5, length: 9.5 } },
   krazWaterTanker: { label: 'Camión cisterna de agua KRAZ 250', color: 0x456b7a, minimumSpacing: 12.5, dimensions: { width: 2.8, height: 3.5, length: 10.2 } },
   naftalTruck: { label: 'Camión cisterna Naftal', color: 0xd1a33a, minimumSpacing: 14, dimensions: { width: 2.55, height: 3.6, length: 12 } },
-  ram2500PowerWagon: { label: 'RAM 2500 Power Wagon 2024', color: 0x56606a, minimumSpacing: 7.5, dimensions: { width: 2.15, height: 2, length: 5.9 } },
   scaniaP310: { label: 'Camión Scania P310', color: 0x3c6170, minimumSpacing: 11.5, dimensions: { width: 2.5, height: 3.2, length: 8.7 } },
   tatra815: { label: 'Camión volquete Tatra 815', color: 0xa39b73, minimumSpacing: 12, dimensions: { width: 2.5, height: 3.4, length: 9.3 } },
   volkswagenCrafter: { label: 'Volkswagen Crafter', color: 0xd5d6d3, minimumSpacing: 7.5, dimensions: { width: 2.4, height: 2.6, length: 6.5 } },
@@ -1024,17 +1047,21 @@ const trafficVehicleSpecs = {
   bmwM3Touring: { label: 'BMW M3 CS Touring 2025', color: 0x38556b, minimumSpacing: 6, dimensions: { width: 1.95, height: 1.47, length: 4.8 } },
   fordTruck1917: { label: 'Camión Ford 1917', color: 0x75684c, minimumSpacing: 6.5, dimensions: { width: 1.9, height: 2.4, length: 4.3 } },
   wheelLoader: { label: 'Cargador frontal con ruedas', color: 0xd5a62e, minimumSpacing: 11, dimensions: { width: 3, height: 3.8, length: 7.8 } },
-  trackedExcavator: { label: 'Excavadora sobre orugas', color: 0xd5a62e, minimumSpacing: 12, dimensions: { width: 2.7, height: 3.8, length: 8 } },
   volvoFH12: { label: 'Tractocamión Volvo FH12', color: 0x5c6870, minimumSpacing: 15, dimensions: { width: 2.6, height: 3.8, length: 13.5 } },
   jcb3cx: { label: 'Retroexcavadora JCB 3CX', color: 0xd5a62e, minimumSpacing: 9, dimensions: { width: 2.4, height: 3.1, length: 6.3 } },
   thaiTukTuk: { label: 'Tuk-tuk de estilo tailandés', color: 0xd7b34b, minimumSpacing: 4, dimensions: { width: 1.4, height: 1.95, length: 3.05 } },
-  jeepWrangler: { label: 'Jeep Wrangler', color: 0x5a6247, minimumSpacing: 6.5, dimensions: { width: 1.95, height: 1.9, length: 4.65 } }
 };
 const trafficModelAssets = {
   fordRanger2024: {
     file: 'vehicles/ford-ranger-2024.glb',
     rotationY: Math.PI,
-    wheelMatcher: /^(?:Wheel|Tire)_(?:Front|Rear)_(?:Left|Right)$/i
+    wheelMatcher: /^(?:Wheel|Tire)_(?:Front|Rear)_(?:Left|Right)$/i,
+    nonShadowCastingMaterialNames: [
+      'Bright Bulb',
+      'Medium Bulb',
+      'Light_White_E50.0_',
+      'Medium Bulb.001'
+    ]
   },
   ambulanceChevrolet: {
     file: 'vehicles/chevrolet-ambulance.glb',
@@ -1048,7 +1075,8 @@ const trafficModelAssets = {
   },
   gmcSierra2500: {
     file: 'vehicles/gmc-sierra-2500.glb',
-    rotationY: Math.PI
+    rotationY: Math.PI,
+    hiddenMaterialNames: ['Material.004']
   },
   krazDumpTruck: {
     file: 'vehicles/kraz-dump-truck.glb',
@@ -1066,7 +1094,8 @@ const trafficModelAssets = {
   },
   pickup: {
     file: 'nissan-frontier-king-cab-2016.glb',
-    wheelMatcher: /^tyre\d+$/i
+    wheelMatcher: /^tyre\d+$/i,
+    wheelComponentMatcher: /^(?:body45|body57|body58|polySurface3403)$/i
   },
   toyotaHilux: {
     file: 'toyota-hilux.glb',
@@ -1080,26 +1109,18 @@ const trafficModelAssets = {
   },
   frontier2016: {
     file: 'nissan-frontier-king-cab-2016.glb',
-    wheelMatcher: /^tyre\d+$/i
+    wheelMatcher: /^tyre\d+$/i,
+    wheelComponentMatcher: /^(?:body45|body57|body58|polySurface3403)$/i
   },
   audiA7: {
     file: 'audi-a7-55-tfsi.glb',
     rotationY: Math.PI,
     wheelMatcher: /^audi-wheel\.(?:Ft|Bk)\.[LR]\.(?:tyre|rim)$/i
   },
-  audiR8: {
-    file: 'audi-r8-lms.glb',
-    rotationY: Math.PI,
-    wheelSplit: {
-      anchor: 'Object_32',
-      meshes: ['Object_29', 'Object_30', 'Object_31', 'Object_32', 'Object_33'],
-      wheelCount: 4
-    }
-  },
   baicBJ40: {
     file: 'baic-bj40.glb',
     wheelSpatialSplit: {
-      meshes: ['tyre', 'black_wheel'],
+      meshes: ['tyre', 'black_wheel', 'black_1_0_1'],
       wheelCenters: [
         { x: -0.817, y: 0.424, z: -1.456 },
         { x: 0.824, y: 0.424, z: -1.456 },
@@ -1132,18 +1153,8 @@ const trafficModelAssets = {
     rotationY: Math.PI,
     paintMaterialNames: ['CarPaint'],
     wheelSplit: {
-      anchor: 'MKX:lod14_tire_0',
-      meshes: ['MKX:lod14_tire_0', 'MKX:lod4_rim_0'],
-      wheelCount: 4
-    }
-  },
-  skodaElroq: {
-    sourcePath: '../Modelo Vehiculos/2025_skoda_elroq_-_uk.glb',
-    rotationY: Math.PI,
-    paintMaterialNames: ['M_CarPaint'],
-    wheelSplit: {
-      anchor: 'NEW_TIRE.001_M_Texture_2_0',
-      meshes: ['NEW_TIRE.001_M_Texture_2_0', 'NEW_TIRE.001_M_Chassis_0'],
+      anchor: 'MKXlod14_tire_0',
+      meshes: ['MKXlod14_tire_0', 'MKXlod4_rim_0'],
       wheelCount: 4
     }
   },
@@ -1164,6 +1175,8 @@ const trafficModelAssets = {
     sourcePath: '../Modelo Vehiculos/gmc_typhoon_1992.glb',
     rotationY: Math.PI,
     wheelMatcher: /^(?:rim|tyre)_(?:LF|RF|LR|RR)_\d+_/i,
+    wheelDetectionStrict: true,
+    wheelContactCount: 4,
     paintMaterialNames: ['SF_carpaint', 'SF_carpaint.1', 'SF_carpaint.2', 'SF_carpaint_secondary']
   },
   krazMixer: {
@@ -1191,20 +1204,55 @@ const trafficModelAssets = {
       Object_101: [0.986, 0, 0.165]
     }
   },
-  ram2500PowerWagon: {
-    sourcePath: '../Modelo Vehiculos/ram_2500_power_wagon_2024.glb',
-    rotationY: Math.PI,
-    wheelSplit: {
-      anchor: 'Wheel_70',
-      meshes: ['Wheel_70'],
-      wheelCount: 4
-    },
-    paintMaterialNames: ['bodypaint_A__tinted', 'lowerbodypaint__tinted', 'trunk_paint__tinted', 'doorpaint__tinted']
-  },
   scaniaP310: {
     sourcePath: '../Modelo Vehiculos/scania_p310_crew_cab_chassis_truck.glb',
     rotationY: Math.PI,
-    paintMaterialNames: ['carpaint']
+    paintMaterialNames: ['carpaint'],
+    wheelSpatialSplit: {
+      meshes: [
+        'Object_23',
+        'Object_71',
+        'Object_72',
+        'Object_73',
+        'Object_74',
+        'Object_75',
+        'Object_76',
+        'Object_77',
+        'Object_78',
+        'Object_79',
+        'Object_80',
+        'Object_81',
+        'Object_82',
+        'Object_83',
+        'Object_84',
+        'Object_85',
+        'Object_86',
+        'Object_87',
+        'Object_88',
+        'Object_89',
+        'Object_90',
+        'Object_91',
+        'Object_92',
+        'Object_93',
+        'Object_94',
+        'Object_95',
+        'Object_96',
+        'Object_97',
+        'Object_98'
+      ],
+      wheelCenters: [
+        { x: -104.7, y: 53.36, z: 240.51 },
+        { x: 104.5, y: 53.36, z: 240.51 },
+        { x: -108.5, y: 52.26, z: -209.52 },
+        { x: -73.7, y: 52.26, z: -209.52 },
+        { x: 73.7, y: 52.26, z: -209.52 },
+        { x: 108.3, y: 52.26, z: -209.52 }
+      ],
+      maxWheelDistance: 80,
+      wheelAxleDirection: [1, 0, 0]
+    },
+    wheelDetectionStrict: true,
+    wheelContactCount: 6
   },
   tatra815: {
     sourcePath: '../Modelo Vehiculos/tatra_815_dump_truck.glb',
@@ -1251,7 +1299,9 @@ const trafficModelAssets = {
   fordF150Raptor: {
     sourcePath: '../Modelo Vehiculos/2024-ford-f-150-raptor-r/source/2024_ford_f-150_raptor_r.glb',
     rotationY: Math.PI,
-    wheelMatcher: /^Raptor:?Ani_(?:Wheel_(?:FL|BR|BL)82|Disc_Scale_FR7)_(?:tire|hub|Rim_T)_0$/i
+    wheelMatcher: /^Raptor:?Ani_(?:Wheel_(?:FL|BR|BL)82|Disc_Scale_FR7)_(?:tire|hub|Rim_T|Breaks)_0$/i,
+    wheelDetectionStrict: true,
+    wheelContactCount: 4
   },
   bmwM3Touring: {
     sourcePath: '../Modelo Vehiculos/2025-bmw-m3-cs-touring/source/2025 BMW M3 CS Touring.glb',
@@ -1264,8 +1314,8 @@ const trafficModelAssets = {
     sourcePath: '../Modelo Vehiculos/old-truck-1917/source/Ford truck 1917 SF.glb',
     rotationY: Math.PI,
     wheelSplit: {
-      anchor: 'Wheel.002',
-      meshes: ['Wheel.002', 'Wheel.003'],
+      anchor: 'Cylinder061_1',
+      meshes: ['Cylinder061_1', 'Cylinder061'],
       wheelCount: 4
     },
     paintMaterialNames: ['Body_1', 'Body_2', 'Body_3']
@@ -1277,29 +1327,18 @@ const trafficModelAssets = {
     wheelSpatialSplit: {
       meshes: [
         'wheel_low_wheels_0',
-        'wheel cilinder_low_wheels_0',
-        'wheel cilinder_inside_low_wheels_0'
+        'wheel_cilinder_low_wheels_0',
+        'wheel_cilinder_inside_low_wheels_0'
       ],
       wheelCenters: [
         { x: -0.395, y: 1.082, z: 7.948 },
         { x: 2.528, y: 1.082, z: 7.948 },
         { x: -0.395, y: 1.082, z: 3.646 },
         { x: 2.528, y: 1.082, z: 3.646 }
-      ]
-    }
-  },
-  trackedExcavator: {
-    sourcePath: '../Modelo Vehiculos/excavator_06.glb',
-    rotationY: -Math.PI / 2,
-    wheelDetection: false,
-    noWheelContacts: true,
-    trackAnimation: {
-      meshes: ['Object_32', 'Object_33', 'Object_34', 'Object_35', 'Object_36', 'Object_37'],
-      materialNames: ['acmat_13'],
-      uvAxis: 'y',
-      uvUnitsPerLoop: 1.5,
-      loopLength: 10.8,
-      direction: -1
+      ],
+      // Tread pieces reach 1.39 units from the axle and must stay on the wheel.
+      maxWheelDistance: 1.45,
+      wheelAxleDirection: [1, 0, 0]
     }
   },
   volvoFH12: {
@@ -1354,45 +1393,24 @@ const trafficModelAssets = {
   thaiTukTuk: {
     sourcePath: '../Modelo Vehiculos/thai_tuk-tuk_-_3d_model_pbr_real-time.glb',
     rotationY: -Math.PI / 2,
+    independentWheelMotion: false,
     wheelSplit: {
-      anchor: ['rim front_58', 'rim rear_59'],
-      meshes: ['rim front_58', 'rim rear_59', 'tyre front_67', 'tyre rear_68'],
+      anchor: ['Object_171', 'Object_173'],
+      meshes: [
+        'Object_171',
+        'Object_173',
+        'Object_146',
+        'Object_147',
+        'Object_149',
+        'Object_150',
+        'Object_151',
+        'Object_176'
+      ],
       wheelCount: 3
     },
     wheelContactCount: 3,
     paintMaterialNames: ['metallic_yellow_paint']
   },
-  jeepWrangler: {
-    sourcePath: '../Modelo Vehiculos/jeep_wrangler_free.glb',
-    rotationY: Math.PI,
-    steeringLookaheadDistance: 14,
-    steeringResponse: 1.5,
-    maximumSteeringAngleDegrees: 16,
-    wheelSpatialSplit: {
-      meshes: [
-        '6_low.001_Plane.006_Base_0',
-        '6_low.004_Plane.015_Base_0',
-        '6_low.003_Plane.022_Base_0'
-      ],
-      wheelCenters: [
-        { x: -80.4, y: 55.8, z: 185.6 },
-        { x: 91, y: 55.8, z: 193.3 },
-        { x: -80.6, y: 55.8, z: -94.1 },
-        { x: 93, y: 55.8, z: -94.1 }
-      ],
-      maxWheelDistance: 35,
-      wheelCenterIndicesByMesh: {
-        '6_low.001_Plane.006_Base_0': [2, 3],
-        '6_low.004_Plane.015_Base_0': [0],
-        '6_low.003_Plane.022_Base_0': [1]
-      }
-    },
-    wheelAxleDirections: {
-      '6_low.004_Plane.015_Base_0 wheel 1': [0.989, -0.005, 0.145],
-      '6_low.003_Plane.022_Base_0 wheel 2': [0.962, 0.005, 0.272]
-    },
-    paintMaterialNames: ['Base']
-  }
 };
 
 const guardrailSteelMaterial = new THREE.MeshStandardMaterial({
@@ -2320,9 +2338,23 @@ const sceneModelCategories = {
   roadside: 'Mobiliario y seguridad vial',
   custom: 'Modelos importados'
 };
+const vegetationTreeSpecies = [
+  { id: 'huaranhuay', label: 'Huaranhuay', filename: 'huaranhuay.glb', height: 10, sampleInterval: 72 },
+  { id: 'queuna', label: 'Queuña', filename: 'queuna.glb', height: 10, sampleInterval: 90 },
+  {
+    id: 'low-poly',
+    label: 'Árbol frondoso (bajo poligonaje)',
+    filename: 'tree_low_poly_lowpoly.glb',
+    height: 6,
+    sampleInterval: 18
+  }
+];
+const vegetationTreeSpeciesById = new Map(
+  vegetationTreeSpecies.map(species => [species.id, species])
+);
 const sceneModelCatalog = [
-  { id: 'pedestrian-casual', label: 'Persona · ropa casual', category: 'people', path: '../assets/models/people/pedestrian-casual.glb', height: 1.72 },
-  { id: 'pedestrian-walking', label: 'Persona · caminando', category: 'people', path: '../assets/models/people/pedestrian-walking.glb', height: 1.72 },
+  { id: 'pedestrian-casual', label: 'Persona · ropa casual', category: 'people', path: '../Modelo Vehiculos/boy-in-a-blue-graphic-tee/source/Boy in a Blue Graphic Tee - Rodrigo.glb', height: 1.72 },
+  { id: 'pedestrian-walking', label: 'Persona · caminando', category: 'people', path: '../Modelo Vehiculos/beach_walking_girl.glb', height: 1.72 },
   { id: 'casual-confidence', label: 'Persona · casual confidence', category: 'people', path: '../Modelo Vehiculos/casual_confidence.glb', height: 1.72 },
   { id: 'confident-professional', label: 'Persona · profesional', category: 'people', path: '../Modelo Vehiculos/confident_professional.glb', height: 1.72 },
   { id: 'confident-stride', label: 'Persona · caminata segura', category: 'people', path: '../Modelo Vehiculos/confident_stride.glb', height: 1.72 },
@@ -2337,25 +2369,28 @@ const sceneModelCatalog = [
   { id: 'crisscross-person', label: 'Persona · brazos cruzados', category: 'people', path: '../Modelo Vehiculos/crisscross-confidence/source/Crisscross Confidence.glb', height: 1.72 },
   { id: 'pink-tie-person', label: 'Persona · camisa corta y jeans', category: 'people', path: '../Modelo Vehiculos/pink-tie-front-crop-top-with-blue-jeans/source/Pink Tie-Front Crop Top with Blue Jeans.glb', height: 1.72 },
   { id: 'casual-portrait-person', label: 'Persona · retrato casual', category: 'people', path: '../Modelo Vehiculos/source/Casual Confidence Portrait (6).glb', height: 1.72 },
-  { id: 'dog-pitbull', label: 'Perro', category: 'animals', path: '../assets/models/animals/dog-pitbull.glb', height: 0.8 },
-  { id: 'camel', label: 'Camello', category: 'animals', path: '../assets/models/animals/camel.glb', height: 2.1 },
-  { id: 'spotted-deer', label: 'Ciervo moteado', category: 'animals', path: '../assets/models/animals/spotted-deer.glb', height: 1.4 },
+  { id: 'dog-pitbull', label: 'Perro', category: 'animals', path: '../Modelo Vehiculos/pitbull/source/pitbull.glb', height: 0.8 },
+  { id: 'camel', label: 'Camello', category: 'animals', path: '../Modelo Vehiculos/low-poly-golden--desert-camel-3d-model-free/source/4f644cbc-366a-4258-9c35-35dbe52d5d33.glb', height: 2.1 },
+  { id: 'spotted-deer', label: 'Ciervo moteado', category: 'animals', path: '../Modelo Vehiculos/chital-deer-animal-3d-model-free/source/Meshy_AI_Spotted_Fawn_1020023618_texture.glb', height: 1.4 },
   { id: 'barbary-lion', label: 'León de Berbería', category: 'animals', path: '../Modelo Vehiculos/barbary-lion/source/Barbary_Lion_textured_v3.glb', height: 1.2 },
   { id: 'passenger-pigeon', label: 'Paloma', category: 'animals', path: '../Modelo Vehiculos/passenger_pigeon_-_female.glb', height: 0.35 },
   { id: 'schomburgk-deer', label: 'Ciervo de Schomburgk', category: 'animals', path: '../Modelo Vehiculos/schomburgks_deer.glb', height: 1.4 },
   { id: 'walking-kitten', label: 'Gatito caminando', category: 'animals', path: '../Modelo Vehiculos/gato/source/kitten_walk.glb', height: 0.35 },
-  { id: 'apple-tree', label: 'Manzano', category: 'plants', path: '../assets/models/plants/apple-tree.glb', height: 5.5 },
-  { id: 'bench', label: 'Banca', category: 'roadside', path: '../assets/models/street-furniture/bench.glb', height: 1.2 },
-  { id: 'park-bench', label: 'Banca de parque', category: 'roadside', path: '../assets/models/street-furniture/park-bench.glb', height: 1.2 },
-  { id: 'tree-bench', label: 'Banca circular con árbol', category: 'roadside', path: '../Modelo Vehiculos/banca_arbol.glb', height: 3.5 },
-  { id: 'traffic-cone', label: 'Cono de tránsito', category: 'roadside', path: '../assets/models/street-furniture/traffic-cone.glb', height: 0.75 },
-  { id: 'traffic-signal-pack', label: 'Paquete de semáforos', category: 'roadside', path: '../assets/models/street-furniture/traffic-signal-pack.glb', height: 3.2 },
+  ...vegetationTreeSpecies.map(species => ({
+    id: `tree-${species.id}`,
+    label: species.label,
+    category: 'plants',
+    treeSpeciesId: species.id
+  })),
+  { id: 'bench', label: 'Banca', category: 'roadside', path: '../Bancas/banca.glb', height: 1.2 },
+  { id: 'park-bench', label: 'Banca de parque', category: 'roadside', path: '../Bancas/banca_de_parque.glb', height: 1.2 },
+  { id: 'tree-bench', label: 'Banca circular con árbol', category: 'roadside', path: '../Bancas/banca_arbol.glb', height: 3.5 },
+  { id: 'traffic-cone', label: 'Cono de tránsito', category: 'roadside', path: '../Modelo Vehiculos/traffic_cone__cono_de_transito.glb', height: 0.75 },
+  { id: 'traffic-signal-pack', label: 'Paquete de semáforos', category: 'roadside', path: '../Modelo Vehiculos/new_2026_dialight_120vac_traffic_signals_pack.glb', height: 3.2 },
   { id: 'wheel-loader', label: 'Cargador frontal con ruedas', category: 'machinery', path: '../Modelo Vehiculos/wheel_loader.glb', height: 3.8 },
-  { id: 'tracked-excavator', label: 'Excavadora sobre orugas', category: 'machinery', path: '../Modelo Vehiculos/excavator_06.glb', height: 3.8 },
   { id: 'volvo-fh12-truck', label: 'Tractocamión Volvo FH12 (estático)', category: 'machinery', path: '../Modelo Vehiculos/volvo-fh12-_intercooler.glb', height: 3.8 },
   { id: 'jcb-3cx-backhoe', label: 'Retroexcavadora JCB 3CX', category: 'machinery', path: '../Modelo Vehiculos/jcb_backhoe_loader_3cx_tractor.glb', height: 3.1 },
   { id: 'thai-tuk-tuk', label: 'Tuk-tuk · estilo tailandés (estático)', category: 'vehicles', path: '../Modelo Vehiculos/thai_tuk-tuk_-_3d_model_pbr_real-time.glb', height: 2.2 },
-  { id: 'jeep-wrangler', label: 'Jeep Wrangler · todoterreno (estático)', category: 'vehicles', path: '../Modelo Vehiculos/jeep_wrangler_free.glb', height: 1.9 }
 ];
 
 function populateSceneModelCatalog() {
@@ -2377,10 +2412,26 @@ function populateSceneModelCatalog() {
   });
 }
 
+function populateVegetationTreeSpecies() {
+  const select = $('roadsideTreeSpecies');
+  if (!select) return;
+  vegetationTreeSpecies.forEach(species => {
+    const option = document.createElement('option');
+    option.value = species.id;
+    option.textContent = species.label;
+    select.append(option);
+  });
+  select.value = 'low-poly';
+}
+
 async function getSceneModelTemplate(asset) {
   if (sceneModelTemplates.has(asset.id)) return sceneModelTemplates.get(asset.id);
-  const model = await loadGLTFUrl(new URL(asset.path, import.meta.url).href);
-  const template = normalizeModel(model, asset.height * CONFIG.vertExag);
+  const template = asset.treeSpeciesId
+    ? (await getTreeModel(asset.treeSpeciesId)).clone(true)
+    : normalizeModel(
+      await loadGLTFUrl(new URL(asset.path, import.meta.url).href),
+      asset.height * CONFIG.vertExag
+    );
   sceneModelTemplates.set(asset.id, template);
   return template;
 }
@@ -2519,41 +2570,11 @@ function fitVehicleToDimensions(group, dimensions) {
   group.updateMatrixWorld(true);
 }
 
-function getTrackSupportContacts(group, trackAnimation) {
-  const meshNames = new Set(trackAnimation.meshes);
-  const foundMeshes = new Set();
-  const bounds = new THREE.Box3();
-  group.updateMatrixWorld(true);
-  group.traverse(object => {
-    if (!object.isMesh || !meshNames.has(object.name)) return;
-    foundMeshes.add(object.name);
-    bounds.expandByObject(object);
-  });
-
-  const missingMeshes = [...meshNames].filter(name => !foundMeshes.has(name));
-  if (missingMeshes.length) {
-    throw new Error(`No se encontraron las mallas de apoyo de oruga: ${missingMeshes.join(', ')}.`);
-  }
-  if (bounds.isEmpty()) {
-    throw new Error('No se pudieron calcular las superficies de apoyo de las orugas.');
-  }
-  const size = bounds.getSize(new THREE.Vector3());
-  const lateralInset = Math.min(size.x * 0.08, 0.12);
-  const longitudinalInset = Math.min(size.z * 0.1, 0.2);
-  const lateralPoints = [bounds.min.x + lateralInset, bounds.max.x - lateralInset];
-  const longitudinalPoints = [bounds.min.z + longitudinalInset, bounds.max.z - longitudinalInset];
-  return lateralPoints.flatMap(x => longitudinalPoints.map(z => ({
-    x,
-    y: bounds.min.y,
-    z,
-    centerY: bounds.min.y,
-    radius: 0
-  })));
-}
-
 function getVehicleWheelContacts(group, type, trafficWheels = []) {
   const asset = trafficModelAssets[type];
-  if (asset?.trackAnimation) return getTrackSupportContacts(group, asset.trackAnimation);
+  if (asset?.trackAnimation) {
+    return getTrackSupportContacts(group, asset.trackAnimation.meshes);
+  }
   if (asset?.noWheelContacts) return [];
   const measuredContacts = trafficWheels
     .map(wheel => wheel.contact)
@@ -2600,7 +2621,6 @@ function getVehicleWheelContacts(group, type, trafficWheels = []) {
       group.traverse(object => {
         if (!object.isMesh || object.userData.trafficWheelContact !== true) return;
         const bounds = getObjectBounds(object);
-        const size = bounds.getSize(new THREE.Vector3());
         const center = bounds.getCenter(new THREE.Vector3());
         const localCenter = group.worldToLocal(center.clone());
         const duplicate = tireContacts.find(contact =>
@@ -2612,7 +2632,7 @@ function getVehicleWheelContacts(group, type, trafficWheels = []) {
           x: localCenter.x,
           z: localCenter.z,
           centerY: localCenter.y,
-          radius: Math.max(size.y, size.z) / 2
+          radius: Math.max(0.01, center.y - bounds.min.y)
         });
       });
       if (tireContacts.length >= 4) return tireContacts;
@@ -2641,16 +2661,21 @@ function getVehicleWheelContacts(group, type, trafficWheels = []) {
   })));
 }
 
-function getTreeModel() {
-  if (!treeModelPromise) {
-    treeModelPromise = loadGLTFUrl(new URL('../assets/models/plants/apple-tree.glb', import.meta.url).href)
-      .then(model => normalizeModel(model, 6))
+function getTreeModel(type) {
+  const species = vegetationTreeSpeciesById.get(type);
+  if (!species) throw new Error(`El tipo de árbol "${type}" no está disponible.`);
+  if (!treeModelPromises.has(type)) {
+    const modelPromise = loadGLTFUrl(
+      new URL(`../Vegetacion/${species.filename}`, import.meta.url).href
+    )
+      .then(model => normalizeModel(model, species.height * CONFIG.vertExag))
       .catch(error => {
-        treeModelPromise = null;
-        throw error;
+        treeModelPromises.delete(type);
+        throw new Error(`No se pudo cargar ${species.label}: ${error.message}`);
       });
+    treeModelPromises.set(type, modelPromise);
   }
-  return treeModelPromise;
+  return treeModelPromises.get(type);
 }
 
 function getCarModel() {
@@ -2995,6 +3020,8 @@ function collectTrafficWheelObjects(group, type) {
       object: rollingPivot,
       baseQuaternion: rollingPivot.quaternion.clone(),
       steeringPivot,
+      basePosition: steeringPivot.position.clone(),
+      suspensionOffset: 0,
       radius,
       contact: {
         x: localCenter.x,
@@ -3046,7 +3073,11 @@ function collectTrafficWheelObjects(group, type) {
     return preparedPivots.map((object, index) => {
       let tire = null;
       object.traverse(child => {
-        if (child.userData.trafficWheelContact === true) tire = child;
+        if (type === 'gt500'
+          ? child.isMesh && /_tire_0$/i.test(child.name)
+          : child.userData.trafficWheelContact === true) {
+          tire = child;
+        }
       });
       if (!tire) {
         throw new Error(`No se encontró el neumático del pivote GT500 "${object.name}".`);
@@ -3065,8 +3096,20 @@ function collectTrafficWheelObjects(group, type) {
       object.userData.trafficWheelPivot = false;
       group.updateMatrixWorld(true);
 
-      const tireSize = getObjectBounds(tire).getSize(new THREE.Vector3());
-      const radius = Math.max(0.01, (tireSize.y + tireSize.z) / 4);
+      tire.geometry.computeBoundingBox();
+      const tireBounds = tire.geometry.boundingBox;
+      if (!tireBounds) {
+        throw new Error(`No se pudo medir el neumático del pivote GT500 "${object.name}".`);
+      }
+      const tireSize = tireBounds.getSize(new THREE.Vector3());
+      const tireScale = tire.getWorldScale(new THREE.Vector3());
+      const radius = (
+        tireSize.y * Math.abs(tireScale.y) +
+        tireSize.z * Math.abs(tireScale.z)
+      ) / 4;
+      if (!Number.isFinite(radius) || radius <= 0.01) {
+        throw new Error(`El neumático del pivote GT500 "${object.name}" tiene un radio inválido.`);
+      }
       return {
         object: rollingPivot,
         baseQuaternion: rollingPivot.quaternion.clone(),
@@ -3101,7 +3144,8 @@ function collectTrafficWheelObjects(group, type) {
         object.userData.trafficWheelAxleDirection
       );
       object.parent?.remove(object);
-      wheel.steerable = Math.abs(localCenter.z - frontZ) < 0.35;
+      wheel.steerable = !trafficModelAssets[type]?.trackAnimation &&
+        Math.abs(localCenter.z - frontZ) < 0.35;
       return wheel;
     });
   }
@@ -3119,6 +3163,26 @@ function collectTrafficWheelObjects(group, type) {
     groupedWheelObjects.push({
       worldCenter: center.clone(),
       objects: [object],
+    });
+  }
+  const wheelComponentMatcher = trafficModelAssets[type]?.wheelComponentMatcher;
+  if (wheelComponentMatcher) {
+    meshes.forEach(component => {
+      if (!wheelComponentMatcher.test(component.name) ||
+        groupedWheelObjects.some(wheel => wheel.objects.includes(component))) return;
+      const center = getObjectBounds(component).getCenter(new THREE.Vector3());
+      let nearestWheel = null;
+      let nearestDistance = Infinity;
+      groupedWheelObjects.forEach(wheel => {
+        const distance = wheel.worldCenter.distanceTo(center);
+        if (distance < nearestDistance) {
+          nearestWheel = wheel;
+          nearestDistance = distance;
+        }
+      });
+      if (nearestWheel && nearestDistance <= wheelComponentCenterTolerance) {
+        nearestWheel.objects.push(component);
+      }
     });
   }
   for (const wheel of groupedWheelObjects) {
@@ -3163,6 +3227,186 @@ function collectTrafficWheelObjects(group, type) {
   return wheels;
 }
 
+function samplePickupWheelTexture(texture, uv) {
+  const image = texture?.image;
+  if (!image || !uv) return null;
+  let surface = pickupWheelTextureCanvases.get(texture);
+  if (surface === false) return null;
+  if (!surface) {
+    const width = image.width || image.naturalWidth || image.videoWidth;
+    const height = image.height || image.naturalHeight || image.videoHeight;
+    if (!width || !height) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) return null;
+    try {
+      context.drawImage(image, 0, 0, width, height);
+    } catch (error) {
+      if (error?.name !== 'SecurityError') throw error;
+      pickupWheelTextureCanvases.set(texture, false);
+      console.warn('No se pudo leer la textura del aro para igualar el color de las arandelas.');
+      return null;
+    }
+    surface = { context, width, height };
+    pickupWheelTextureCanvases.set(texture, surface);
+  }
+  const transformedUv = texture.transformUv(uv.clone());
+  const x = THREE.MathUtils.clamp(Math.floor(transformedUv.x * surface.width), 0, surface.width - 1);
+  const y = THREE.MathUtils.clamp(Math.floor(transformedUv.y * surface.height), 0, surface.height - 1);
+  let pixel;
+  try {
+    pixel = surface.context.getImageData(x, y, 1, 1).data;
+  } catch (error) {
+    if (error?.name !== 'SecurityError') throw error;
+    pickupWheelTextureCanvases.set(texture, false);
+    console.warn('No se pudo leer la textura del aro para igualar el color de las arandelas.');
+    return null;
+  }
+  return new THREE.Color().setRGB(
+    pixel[0] / 255,
+    pixel[1] / 255,
+    pixel[2] / 255,
+    THREE.SRGBColorSpace
+  );
+}
+
+function findPickupRearRimColor(wheel, wheelMeshes, raycaster) {
+  const side = Math.sign(wheel.contact.x) || 1;
+  let rimColor = null;
+  let strongestBlueContrast = 0.02;
+  for (const radiusRatio of [0.35, 0.45, 0.55, 0.65]) {
+    for (let index = 0; index < 12; index++) {
+      const angle = index * Math.PI / 6;
+      const y = Math.cos(angle) * wheel.radius * radiusRatio;
+      const z = Math.sin(angle) * wheel.radius * radiusRatio;
+      const rayOrigin = wheel.object.localToWorld(
+        new THREE.Vector3(side * wheel.radius * 0.56, y, z)
+      );
+      const rayEnd = wheel.object.localToWorld(new THREE.Vector3(0, y, z));
+      raycaster.set(rayOrigin, rayEnd.sub(rayOrigin).normalize());
+      raycaster.far = wheel.radius * 0.6;
+      for (const hit of raycaster.intersectObjects(wheelMeshes, false)) {
+        const material = Array.isArray(hit.object.material)
+          ? hit.object.material[hit.face?.materialIndex || 0]
+          : hit.object.material;
+        const color = (material?.map && hit.uv
+          ? samplePickupWheelTexture(material.map, hit.uv)
+          : null) || material?.color;
+        if (!color) continue;
+        const blueContrast = color.b - Math.max(color.r, color.g);
+        if (blueContrast > strongestBlueContrast) {
+          strongestBlueContrast = blueContrast;
+          rimColor = color.clone();
+        }
+      }
+    }
+  }
+  return rimColor;
+}
+
+function addPickupRearFastenerAccents(group, type) {
+  if (type !== 'pickup' && type !== 'frontier2016') return;
+  const rearWheels = (group.userData.trafficWheels || []).filter(wheel =>
+    wheel.steerable === false && wheel.contact && wheel.object
+  );
+  if (!rearWheels.length) return;
+  if (!pickupRearFastenerGeometry) {
+    pickupRearFastenerGeometry = new THREE.CylinderGeometry(0.012, 0.012, 0.009, 6);
+    pickupRearFastenerGeometry.rotateZ(Math.PI / 2);
+    pickupRearFastenerMaterial = new THREE.MeshStandardMaterial({
+      color: 0xb9c0c5,
+      metalness: 0.68,
+      roughness: 0.3
+    });
+  }
+  if (!pickupRearFastenerWasherGeometry) {
+    pickupRearFastenerWasherGeometry = new THREE.CylinderGeometry(0.018, 0.018, 0.002, 12);
+    pickupRearFastenerWasherGeometry.rotateZ(Math.PI / 2);
+    pickupRearFastenerWasherMaterial = new THREE.MeshStandardMaterial({
+      color: 0x87939b,
+      metalness: 0.6,
+      roughness: 0.38
+    });
+  }
+  group.updateMatrixWorld(true);
+  const raycaster = new THREE.Raycaster();
+  const instanceTransform = new THREE.Object3D();
+  for (const wheel of rearWheels) {
+    if (wheel.object.getObjectByName('rear-wheel-fasteners')) continue;
+    const fasteners = new THREE.InstancedMesh(
+      pickupRearFastenerGeometry,
+      pickupRearFastenerMaterial,
+      6
+    );
+    const washers = new THREE.InstancedMesh(
+      pickupRearFastenerWasherGeometry,
+      pickupRearFastenerWasherMaterial,
+      6
+    );
+    fasteners.name = 'rear-wheel-fasteners';
+    washers.name = 'rear-wheel-fastener-washers';
+    fasteners.castShadow = true;
+    fasteners.receiveShadow = true;
+    washers.castShadow = true;
+    washers.receiveShadow = true;
+    const side = Math.sign(wheel.contact.x) || 1;
+    const wheelMeshes = [];
+    wheel.object.traverse(object => {
+      if (object.isMesh) wheelMeshes.push(object);
+    });
+    const rimColor = findPickupRearRimColor(wheel, wheelMeshes, raycaster);
+    if (!rimColor) {
+      console.warn(`No se pudo muestrear el aro azul de ${wheel.object.name}; se usará un azul aproximado.`);
+      pickupRearFastenerWasherMaterial.color.set(0x315e9d);
+    } else {
+      pickupRearFastenerWasherMaterial.color.copy(rimColor);
+    }
+    const boltCircleRadius = wheel.radius * 0.16;
+    for (let index = 0; index < 6; index++) {
+      const angle = index * Math.PI / 3;
+      const y = Math.cos(angle) * boltCircleRadius;
+      const z = Math.sin(angle) * boltCircleRadius;
+      const rayOrigin = wheel.object.localToWorld(
+        new THREE.Vector3(side * wheel.radius * 0.56, y, z)
+      );
+      const rayEnd = wheel.object.localToWorld(new THREE.Vector3(0, y, z));
+      raycaster.set(rayOrigin, rayEnd.sub(rayOrigin).normalize());
+      raycaster.far = wheel.radius * 0.6;
+      const hit = raycaster.intersectObjects(wheelMeshes, false)[0];
+      if (!hit) {
+        throw new Error(`No se encontró la cara del cubo de la rueda ${wheel.object.name}.`);
+      }
+      const wheelFaceX = wheel.object.worldToLocal(hit.point.clone()).x;
+      instanceTransform.position.set(
+        wheelFaceX - side * 0.001,
+        y,
+        z
+      );
+      instanceTransform.rotation.set(0, 0, 0);
+      instanceTransform.scale.set(1, 1, 1);
+      instanceTransform.updateMatrix();
+      washers.setMatrixAt(index, instanceTransform.matrix);
+      instanceTransform.position.set(
+        wheelFaceX + side * 0.00315,
+        y,
+        z
+      );
+      instanceTransform.rotation.set(0, 0, 0);
+      instanceTransform.scale.set(1, 1, 1);
+      instanceTransform.updateMatrix();
+      fasteners.setMatrixAt(index, instanceTransform.matrix);
+    }
+    fasteners.instanceMatrix.needsUpdate = true;
+    washers.instanceMatrix.needsUpdate = true;
+    fasteners.computeBoundingSphere();
+    washers.computeBoundingSphere();
+    wheel.object.add(washers);
+    wheel.object.add(fasteners);
+  }
+}
+
 function forceOpaqueVehicleMaterials(model, transparentMaterialNames) {
   const transparentNames = new Set(transparentMaterialNames.map(name => name.toLowerCase()));
   model.traverse(object => {
@@ -3186,6 +3430,7 @@ function configureTrackAnimation(group, config) {
   const foundMeshes = new Set();
   const animatedMaterials = new Map();
   const animatedTextures = new Set();
+  const movingBelts = [];
 
   group.traverse(object => {
     if (!object.isMesh || !meshNames.has(object.name)) return;
@@ -3219,6 +3464,23 @@ function configureTrackAnimation(group, config) {
     throw new Error('No se encontró la textura de las orugas para animar.');
   }
 
+  if (config.beltPathMesh) {
+    const pathMesh = group.getObjectByName(config.beltPathMesh);
+    if (!pathMesh?.isMesh) {
+      throw new Error(`No se encontró la malla guía de banda ${config.beltPathMesh}.`);
+    }
+    group.updateMatrixWorld(true);
+    group.traverse(object => {
+      if (!object.isMesh || !meshNames.has(object.name)) return;
+      movingBelts.push(prepareTrackBeltAnimation(object, pathMesh, group, {
+        direction: config.direction,
+        maxComponentDistance: config.maxComponentDistance,
+        minSideDistance: config.minSideDistance,
+        maxComponentSpan: config.maxComponentSpan
+      }));
+    });
+  }
+
   const axis = config.uvAxis === 'x' ? 'x' : 'y';
   group.userData.trackTextures = [...animatedTextures].map(texture => ({
     texture,
@@ -3226,6 +3488,7 @@ function configureTrackAnimation(group, config) {
     distancePerUv: config.uvUnitsPerLoop / config.loopLength,
     direction: config.direction
   }));
+  group.userData.trackBelts = movingBelts;
 }
 
 function getTrafficVehicleModel(type) {
@@ -3248,7 +3511,21 @@ function getTrafficVehicleModel(type) {
       }
       if (type === 'irizarI6') splitIrizarWheelMeshes(model);
       if (asset.wheelSpatialSplit) {
-        splitVehicleWheelMeshesBySpatialCenters(model, asset.wheelSpatialSplit);
+        const wheelPivots = splitVehicleWheelMeshesBySpatialCenters(
+          model,
+          asset.wheelSpatialSplit
+        );
+        Object.entries(asset.wheelAxleDirections || {}).forEach(([meshName, direction]) => {
+          const wheelIndices = asset.wheelSpatialSplit.wheelCenterIndicesByMesh?.[meshName];
+          if (!wheelIndices?.length) return;
+          wheelIndices.forEach(index => {
+            const pivot = wheelPivots[index];
+            if (!pivot) {
+              throw new Error(`No existe el pivote configurado para el eje de ${meshName}.`);
+            }
+            pivot.userData.trafficWheelAxleDirection = [...direction];
+          });
+        });
       }
       if (asset.wheelSplit) {
         const meshNames = asset.wheelSplit.meshMatcher
@@ -3261,7 +3538,25 @@ function getTrafficVehicleModel(type) {
             }
           });
         }
-        splitVehicleWheelMeshes(model, { ...asset.wheelSplit, meshes: meshNames });
+        const wheelPivots = splitVehicleWheelMeshes(model, {
+          ...asset.wheelSplit,
+          meshes: meshNames
+        });
+        if (type === 'thaiTukTuk') {
+          const rearDifferential = model.getObjectByName('Object_142');
+          const attachedHubEnds = attachMeshComponentsToWheelPivots(
+            model,
+            rearDifferential,
+            wheelPivots,
+            component => Math.abs(component.center.x - 0.792) < 0.03 &&
+              Math.abs(component.center.y - 0.277) < 0.03 &&
+              Math.abs(Math.abs(component.center.z) - 0.556) < 0.03,
+            'rear axle hub'
+          );
+          if (attachedHubEnds !== 2) {
+            throw new Error(`Se esperaban dos extremos del eje trasero para unir a las ruedas; se detectaron ${attachedHubEnds}.`);
+          }
+        }
       }
       if (asset.wheelAxleLayout) alignVehicleWheelAxles(model, asset.wheelAxleLayout);
       if (asset.wheelMatcher) {
@@ -3295,11 +3590,26 @@ function getTrafficVehicleModel(type) {
         asset.rotationX || 0,
         type === 'volvoFH12'
       );
-      if (type === 'audiR8') {
+      const nonShadowCastingMaterials = new Set(
+        (asset.nonShadowCastingMaterialNames || []).map(name => name.toLowerCase())
+      );
+      const hiddenMaterialNames = new Set(
+        (asset.hiddenMaterialNames || []).map(name => name.toLowerCase())
+      );
+      if (nonShadowCastingMaterials.size || hiddenMaterialNames.size) {
         normalizedModel.traverse(object => {
-          if (object.userData.trafficWheelPivot === true) {
-            object.userData.trafficWheelAxleDirection = [1, 0, 0];
+          if (!object.isMesh) return;
+          const materials = Array.isArray(object.material) ? object.material : [object.material];
+          if (materials.some(material =>
+            hiddenMaterialNames.has(material?.name?.toLowerCase())
+          )) {
+            object.visible = false;
           }
+          if (!materials.some(material =>
+            nonShadowCastingMaterials.has(material?.name?.toLowerCase())
+          )) return;
+          object.castShadow = false;
+          object.receiveShadow = false;
         });
       }
       return normalizedModel;
@@ -3650,47 +3960,114 @@ function setTrafficVehicleColor(vehicle, color) {
   vehicle.userData.trafficColor = color;
 }
 
-async function addRoadsideTrees(path) {
+async function addRoadsideTrees(path, treeType) {
   if (!path || path.length < 2) return { added: 0, omittedWithoutGround: 0 };
-  const treeTemplate = await getTreeModel();
+  const species = vegetationTreeSpeciesById.get(treeType);
+  if (!species) throw new Error('Selecciona un tipo de árbol válido.');
+  const treeTemplate = await getTreeModel(treeType);
+  const lowPolySpecies = vegetationTreeSpeciesById.get('low-poly');
+  const lowDetailTreeTemplate = treeType === 'low-poly'
+    ? null
+    : await getTreeModel('low-poly');
   clearRoadsideTrees();
   let omittedWithoutGround = 0;
 
-  const random = seededRandom(path.length * 731);
-  for (let i = 12; i < path.length - 5; i += 18) {
-    const point = path[i];
-    const next = path[Math.min(i + 4, path.length - 1)];
-    const tangent = next.clone().sub(point).setY(0).normalize();
+  const cumulative = [0];
+  for (let index = 1; index < path.length; index++) {
+    cumulative.push(cumulative[index - 1] + path[index].distanceTo(path[index - 1]));
+  }
+  const totalDistance = cumulative[cumulative.length - 1];
+  const hasStations = path.every(point => Number.isFinite(point.station));
+  const startStation = hasStations ? path[0].station : 0;
+  const endStation = hasStations ? path[path.length - 1].station : totalDistance;
+  if (totalDistance <= 0 || endStation - startStation <= 17) {
+    return { added: 0, omittedWithoutGround };
+  }
+  const stationAt = index => hasStations ? path[index].station : cumulative[index];
+  const roadHalfWidth = Number.parseFloat($('corrWidth')?.value || '12') / 2;
+  const offsetFromAxis = Math.max(roadHalfWidth + 7.5, 10);
+  let segmentIndex = 1;
+  for (let station = startStation + 12;
+    station < endStation - 5;
+    station += species.sampleInterval) {
+    while (segmentIndex < path.length - 1 && stationAt(segmentIndex) < station) {
+      segmentIndex++;
+    }
+    const stationStart = stationAt(segmentIndex - 1);
+    const stationEnd = stationAt(segmentIndex);
+    const stationSpan = stationEnd - stationStart;
+    const fraction = stationSpan > 0
+      ? THREE.MathUtils.clamp((station - stationStart) / stationSpan, 0, 1)
+      : 0;
+    const distance = THREE.MathUtils.lerp(
+      cumulative[segmentIndex - 1],
+      cumulative[segmentIndex],
+      fraction
+    );
+    const sample = getPathSample(path, distance / totalDistance, 4);
+    if (!sample) continue;
+    const point = sample.position;
+    const tangent = sample.tangent.clone().setY(0).normalize();
     if (tangent.length() < 0.01) continue;
     const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
     for (const side of [-1, 1]) {
-      if (random() < 0.18) continue;
-      const minimumClearance = Math.max(Number.parseFloat($('corrWidth')?.value || '12') / 2 + 3.5, 8);
-      let distance = minimumClearance + random() * 8;
-      const tree = treeTemplate.clone(true);
+      const tree = new THREE.Group();
+      if (lowDetailTreeTemplate && lowPolySpecies) {
+        const lod = new THREE.LOD();
+        lod.autoUpdate = false;
+        lod.addLevel(treeTemplate.clone(true), 0);
+        const lowDetailTree = lowDetailTreeTemplate.clone(true);
+        lowDetailTree.scale.multiplyScalar(species.height / lowPolySpecies.height);
+        lod.addLevel(lowDetailTree, ROADWAY_TREE_LOD_DISTANCE, 0.1);
+        tree.add(lod);
+        roadsideTreeLods.set(tree, lod);
+      } else {
+        tree.add(treeTemplate.clone(true));
+      }
+      tree.traverse(object => {
+        if (object.isMesh) {
+          object.castShadow = false;
+          object.receiveShadow = !(drive.follow && !orbitControls.enabled);
+        }
+      });
       tree.userData.sharedModelAsset = true;
-      tree.scale.multiplyScalar(1.15 + random() * 0.65);
-      tree.position.copy(point).add(normal.clone().multiplyScalar(side * distance));
+      tree.userData.vegetationType = treeType;
+      tree.name = species.label;
+      tree.scale.multiplyScalar(1.35);
+      tree.position.copy(point).add(normal.clone().multiplyScalar(side * offsetFromAxis));
       let attempts = 0;
       while (isRoadSurfaceAt(tree.position.x, tree.position.z) && attempts < 8) {
-        distance += 5;
-        tree.position.copy(point).add(normal.clone().multiplyScalar(side * distance));
+        tree.position.add(normal.clone().multiplyScalar(side * 5));
         attempts++;
       }
       if (isRoadSurfaceAt(tree.position.x, tree.position.z)) {
         continue;
       }
       const naturalGroundY = getNaturalGroundHeight(tree.position.x, tree.position.z);
-      if (!Number.isFinite(naturalGroundY)) {
+      const groundY = Number.isFinite(naturalGroundY) ? naturalGroundY : point.y;
+      if (!Number.isFinite(groundY)) {
         omittedWithoutGround++;
         continue;
       }
-      tree.position.y = naturalGroundY + 0.02;
-      scene.add(tree);
+      tree.position.y = groundY + 0.02;
+      addRoadsideTreeToScene(tree);
       roadsideTrees.push(tree);
     }
   }
   return { added: roadsideTrees.length, omittedWithoutGround };
+}
+
+function updateRoadsideTreeLod(tree, enabled) {
+  const lod = roadsideTreeLods.get(tree);
+  if (!lod) return;
+  lod.levels[1].distance = enabled ? ROADWAY_TREE_LOD_DISTANCE : Infinity;
+  lod.update(camera);
+}
+
+function addRoadsideTreeToScene(tree) {
+  tree.updateMatrixWorld(true);
+  updateRoadsideTreeLod(tree, drive.follow && !orbitControls.enabled);
+  scene.add(tree);
 }
 
 function clearRoadsideTrees() {
@@ -3703,7 +4080,30 @@ function clearRoadsideTrees() {
 function restoreRoadsideTreeState(trees) {
   clearRoadsideTrees();
   roadsideTrees = trees.slice();
-  roadsideTrees.forEach(tree => scene.add(tree));
+  roadsideTrees.forEach(addRoadsideTreeToScene);
+}
+
+function updateRoadsideTreeVisibility() {
+  const shouldCullDistantTrees = drive.follow && !orbitControls.enabled;
+  if (shouldCullDistantTrees) camera.updateMatrixWorld(true);
+  if (isDriveViewRendering !== shouldCullDistantTrees) {
+    isDriveViewRendering = shouldCullDistantTrees;
+    applySurfaceRenderingSettings();
+    roadsideTrees.forEach(tree => {
+      tree.traverse(object => {
+        if (object.isMesh) object.receiveShadow = !shouldCullDistantTrees;
+      });
+      updateRoadsideTreeLod(tree, shouldCullDistantTrees);
+    });
+  }
+  const maxDistanceSquared = ROADWAY_TREE_VIEW_DISTANCE ** 2;
+  const cameraPosition = camera.position;
+  roadsideTrees.forEach(tree => {
+    const visible = !shouldCullDistantTrees ||
+      tree.position.distanceToSquared(cameraPosition) <= maxDistanceSquared;
+    if (tree.visible !== visible) tree.visible = visible;
+    if (shouldCullDistantTrees && visible) updateRoadsideTreeLod(tree, true);
+  });
 }
 
 function pushRoadsideTreeHistory(label, before, after) {
@@ -3960,6 +4360,13 @@ function renderTrafficConfigList() {
     row.append(description, remove);
     list.append(row);
   });
+  if (trafficBuildDiagnostic) {
+    const diagnostic = document.createElement('div');
+    diagnostic.className = 'traffic-build-diagnostic';
+    diagnostic.setAttribute('role', 'alert');
+    diagnostic.textContent = trafficBuildDiagnostic;
+    list.append(diagnostic);
+  }
 }
 
 function updateTrafficSpeedControls() {
@@ -4077,7 +4484,11 @@ function addTrafficConfig() {
     colorLabel: selectedColorLabel
   });
   renderTrafficConfigList();
-  createTraffic(activePath);
+  createTraffic(activePath).catch(error => {
+    trafficBuildDiagnostic = `No se pudo crear el vehículo: ${error.message || error}`;
+    renderTrafficConfigList();
+    setStatus(trafficBuildDiagnostic);
+  });
   pushSnapshotUndo('agregar tráfico', before, trafficConfigs, snapshot => {
     trafficConfigs = snapshot;
     renderTrafficConfigList();
@@ -4167,7 +4578,6 @@ async function createTraffic(path) {
     toyotaHilux: ['Body'],
     frontier2016: ['body1'],
     audiA7: ['car_paint'],
-    audiR8: ['wccarbody.001'],
     baicBJ40: ['Paint Gloss White #4'],
     rangeRover2018: ['Car Paint '],
     toyotaPrado: ['Default'],
@@ -4230,6 +4640,7 @@ async function createTraffic(path) {
           ? steeringLookahead
           : THREE.MathUtils.clamp(routeLength * 0.003, 2, 8);
       group.userData.trafficWheels = collectTrafficWheelObjects(group, config.type);
+      addPickupRearFastenerAccents(group, config.type);
       group.userData.wheelContacts = getVehicleWheelContacts(
         group,
         config.type,
@@ -4292,6 +4703,10 @@ async function createTraffic(path) {
   setStatus(vehicleModelErrors.length
     ? `Tráfico actualizado con errores. No se cargaron: ${vehicleModelErrors.join('; ')}`
     : `Tráfico actualizado: ${trafficVehicles.length} vehículo(s).`);
+  trafficBuildDiagnostic = vehicleModelErrors.length
+    ? `Error al cargar: ${vehicleModelErrors.join('; ')}`
+    : '';
+  renderTrafficConfigList();
 }
 
 function getRoadSurfaceHeight(x, z, fallbackY) {
@@ -4344,6 +4759,9 @@ function updateTraffic(delta) {
       const nextOffset = currentOffset +
         travelDistance * track.distancePerUv * track.direction;
       track.texture.offset[track.axis] = ((nextOffset % 1) + 1) % 1;
+    }
+    for (const belt of group.userData.trackBelts || []) {
+      advanceTrackBeltAnimation(belt, travelDistance);
     }
     for (const wheel of group.userData.trafficWheels || []) {
       if (!wheel.object || !Number.isFinite(wheel.radius) || wheel.radius <= 0.001) continue;
@@ -4554,6 +4972,8 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
     return true;
   }
 
+  group.rotation.x = Math.atan2(travelTangent.y, horizontalLength);
+  group.rotation.z = 0;
   const axleHeights = new Map();
   const getContactHeight = contact => {
     const rotatedCenter = new THREE.Vector3(
@@ -4568,13 +4988,19 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
   };
   const contactHeights = wheelContacts.map(contact => {
     const { height } = getContactHeight(contact);
-    if (!axleHeights.has(contact.z)) axleHeights.set(contact.z, []);
-    axleHeights.get(contact.z).push(height);
+    const axleKey = contact.axleIndex ?? contact.z;
+    if (!axleHeights.has(axleKey)) {
+      axleHeights.set(axleKey, { zTotal: 0, heightTotal: 0, count: 0 });
+    }
+    const axle = axleHeights.get(axleKey);
+    axle.zTotal += contact.z;
+    axle.heightTotal += height;
+    axle.count++;
     return { contact, height };
   });
-  const axles = Array.from(axleHeights, ([z, heights]) => ({
-    z,
-    y: heights.reduce((sum, height) => sum + height, 0) / heights.length
+  const axles = Array.from(axleHeights.values(), axle => ({
+    z: axle.zTotal / axle.count,
+    y: axle.heightTotal / axle.count
   }));
   const meanZ = axles.reduce((sum, axle) => sum + axle.z, 0) / axles.length;
   const meanY = axles.reduce((sum, axle) => sum + axle.y, 0) / axles.length;
@@ -4668,13 +5094,18 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
       : 0;
   }
 
-  const wheelBottomPositions = contactHeights.map(({ contact, height }) => {
-    const wheelCenterOffset = new THREE.Vector3(
+  const wheelBottomPositions = wheelContacts.map(contact => {
+    const wheelBottomOffset = new THREE.Vector3(
       contact.x,
-      contact.centerY,
+      contact.centerY - contact.radius,
       contact.z
     ).applyEuler(group.rotation);
-    return height - (wheelCenterOffset.y - contact.radius);
+    const groundHeight = getRoadSurfaceHeight(
+      group.position.x + wheelBottomOffset.x,
+      group.position.z + wheelBottomOffset.z,
+      group.position.y + wheelBottomOffset.y
+    );
+    return groundHeight - wheelBottomOffset.y;
   }).sort((a, b) => a - b);
   const middle = Math.floor(wheelBottomPositions.length / 2);
   const medianHeight = wheelBottomPositions.length % 2
@@ -4683,7 +5114,43 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
   const supportHeight = useMeasuredWheelAttitude
     ? wheelBottomPositions[wheelBottomPositions.length - 1]
     : medianHeight;
-  group.position.y = supportHeight + 0.025;
+  const trafficType = group.userData.trafficType;
+  const supportClearance = trafficModelAssets[trafficType]?.trackAnimation ? 0 : 0.025;
+  group.position.y = supportHeight + supportClearance;
+  const supportsIndependentWheelMotion = group.userData.measuredWheelContacts &&
+    trafficModelAssets[trafficType]?.independentWheelMotion !== false &&
+    !trafficModelAssets[trafficType]?.trackAnimation;
+  if (supportsIndependentWheelMotion) {
+    const localUpY = new THREE.Vector3(0, 1, 0).applyEuler(group.rotation).y;
+    if (Math.abs(localUpY) > 0.5) {
+      for (const wheel of group.userData.trafficWheels || []) {
+        if (!wheel.steeringPivot || !wheel.contact) continue;
+        if (!Number.isFinite(wheel.suspensionBaseY)) {
+          wheel.suspensionBaseY = Number.isFinite(wheel.basePosition?.y)
+            ? wheel.basePosition.y
+            : wheel.steeringPivot.position.y;
+        }
+        wheel.suspensionOffset = 0;
+        wheel.steeringPivot.position.y = wheel.suspensionBaseY;
+        const bottomOffset = new THREE.Vector3(
+          wheel.contact.x,
+          wheel.contact.centerY - wheel.contact.radius,
+          wheel.contact.z
+        ).applyEuler(group.rotation);
+        const bottomX = group.position.x + bottomOffset.x;
+        const bottomZ = group.position.z + bottomOffset.z;
+        const bottomY = group.position.y + bottomOffset.y;
+        const groundHeight = getRoadSurfaceHeight(bottomX, bottomZ, Number.NaN);
+        if (!Number.isFinite(groundHeight)) continue;
+        wheel.suspensionOffset = THREE.MathUtils.clamp(
+          (groundHeight + 0.025 - bottomY) / localUpY,
+          -0.15,
+          0.15
+        );
+        wheel.steeringPivot.position.y += wheel.suspensionOffset;
+      }
+    }
+  }
   if (selectedObject === group) updateSelectedVehicleProperties(group);
   return true;
 }
@@ -4729,6 +5196,15 @@ function guardrailSampleAtStation(path, station) {
 }
 
 function createGuardrailSide(path, config, side) {
+  const sideSign = roadSideSign(side);
+  const roadWidth = Number.parseFloat($('corrWidth')?.value || '12');
+  const roadHalfWidth = Number.isFinite(roadWidth) ? Math.max(roadWidth, 0) / 2 : 6;
+  const lateralOffset = guardrailLateralOffset(
+    config.reference || 'axis',
+    side,
+    config.horizontalOffset,
+    roadHalfWidth
+  );
   const interval = config.endStation - config.startStation;
   const segmentCount = Math.max(1, Math.ceil(interval / 1.5));
   const samples = [];
@@ -4743,7 +5219,6 @@ function createGuardrailSide(path, config, side) {
   }
   if (samples.length < 2) return null;
 
-  const lateralOffset = config.horizontalOffset;
   const profile = [
     [-0.06, -0.17], [0.02, -0.12], [0.02, -0.055], [-0.06, 0],
     [0.02, 0.055], [0.02, 0.12], [-0.06, 0.17]
@@ -4757,18 +5232,18 @@ function createGuardrailSide(path, config, side) {
     const tangent = sample.tangent.clone().setY(0).normalize();
     const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
     const center = sample.position.clone()
-      .addScaledVector(normal, side * lateralOffset);
+      .addScaledVector(normal, lateralOffset);
     const roadHeight = getRoadSurfaceHeight(center.x, center.z, sample.position.y)
       + config.verticalOffset;
     center.y = roadHeight + railCenterHeight;
     profile.forEach(([depth, height]) => {
-      const point = center.clone().addScaledVector(normal, side * depth);
+      const point = center.clone().addScaledVector(normal, sideSign * depth);
       point.y += height;
       positions.push(point.x, point.y, point.z);
     });
     for (let index = profile.length - 1; index >= 0; index--) {
       const [depth, height] = profile[index];
-      const point = center.clone().addScaledVector(normal, side * (depth - 0.035));
+      const point = center.clone().addScaledVector(normal, sideSign * (depth - 0.035));
       point.y += height;
       positions.push(point.x, point.y, point.z);
     }
@@ -4794,7 +5269,7 @@ function createGuardrailSide(path, config, side) {
   geometry.computeBoundingSphere();
 
   const group = new THREE.Group();
-  group.name = `Guardavía metálica ${side > 0 ? 'derecha' : 'izquierda'}`;
+  group.name = `Guardavía metálica ${side === 'right' ? 'derecha' : 'izquierda'}`;
   const beam = new THREE.Mesh(geometry, guardrailSteelMaterial);
   beam.castShadow = true;
   beam.receiveShadow = true;
@@ -4817,7 +5292,7 @@ function createGuardrailSide(path, config, side) {
     const tangent = sample.tangent.clone().setY(0).normalize();
     const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
     postTransform.position.copy(sample.position)
-      .addScaledVector(normal, side * lateralOffset);
+      .addScaledVector(normal, lateralOffset);
     const postHeight = config.height;
     const postGroundHeight = getRoadSurfaceHeight(
       postTransform.position.x,
@@ -4852,7 +5327,7 @@ function createGuardrailSide(path, config, side) {
       const tangent = sample.tangent.clone().setY(0).normalize();
       const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
       postTransform.position.copy(sample.position)
-        .addScaledVector(normal, side * (lateralOffset - 0.04));
+        .addScaledVector(normal, lateralOffset - sideSign * 0.04);
       const reflectorGroundHeight = getRoadSurfaceHeight(
         postTransform.position.x,
         postTransform.position.z,
@@ -4898,7 +5373,11 @@ function renderGuardrailConfigList() {
     const verticalOffset = config.verticalOffset >= 0
       ? `+${config.verticalOffset.toFixed(2)}`
       : config.verticalOffset.toFixed(2);
-    description.textContent = `${config.startStation.toFixed(2)}–${config.endStation.toFixed(2)} m; ${config.sideLabel}; H ${config.horizontalOffset.toFixed(2)} m; V ${verticalOffset} m; altura ${config.height.toFixed(2)} m`;
+    const referenceLabel = Object.prototype.hasOwnProperty.call(
+      guardrailReferenceLabels,
+      config.reference
+    ) ? guardrailReferenceLabels[config.reference] : guardrailReferenceLabels.axis;
+    description.textContent = `${config.startStation.toFixed(2)}–${config.endStation.toFixed(2)} m; ${config.sideLabel}; desde ${referenceLabel}; H ${config.horizontalOffset.toFixed(2)} m; V ${verticalOffset} m; altura ${config.height.toFixed(2)} m`;
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = 'Quitar';
@@ -4930,25 +5409,40 @@ function rebuildGuardrails(path) {
       distance + point.distanceTo(path[index]), 0);
   const startInput = $('guardrailStart');
   const endInput = $('guardrailEnd');
-  const horizontalOffsetInput = $('guardrailOffsetHorizontal');
   if (startInput?.dataset.userSet !== 'true') startInput.value = firstStation.toFixed(2);
   if (endInput?.dataset.userSet !== 'true') {
     endInput.value = Math.min(firstStation + 100, lastStation).toFixed(2);
   }
-  if (horizontalOffsetInput?.dataset.userSet !== 'true') {
-    horizontalOffsetInput.value = (Math.max(Number.parseFloat($('corrWidth')?.value || '12') / 2, 1.5) + 0.65).toFixed(2);
-  }
+  updateGuardrailOffsetDefault();
 
   guardrailConfigs.forEach(config => {
     if (config.side === 'left' || config.side === 'both') {
-      const group = createGuardrailSide(path, config, -1);
+      const group = createGuardrailSide(path, config, 'left');
       if (group) guardrailGroups.push(group);
     }
     if (config.side === 'right' || config.side === 'both') {
-      const group = createGuardrailSide(path, config, 1);
+      const group = createGuardrailSide(path, config, 'right');
       if (group) guardrailGroups.push(group);
     }
   });
+}
+
+const guardrailReferenceLabels = {
+  axis: 'eje del alineamiento',
+  'right-edge': 'borde derecho de la calzada',
+  'left-edge': 'borde izquierdo de la calzada'
+};
+
+function updateGuardrailOffsetDefault() {
+  const offsetInput = $('guardrailOffsetHorizontal');
+  if (!offsetInput || offsetInput.dataset.userSet === 'true') return;
+  const roadWidth = Number.parseFloat($('corrWidth')?.value || '12');
+  const roadHalfWidth = Number.isFinite(roadWidth) ? Math.max(roadWidth, 0) / 2 : 6;
+  const reference = $('guardrailReference')?.value || 'axis';
+  const defaultOffset = reference === 'axis'
+    ? Math.max(roadHalfWidth, 1.5) + 0.65
+    : 0.65;
+  offsetInput.value = defaultOffset.toFixed(2);
 }
 
 function addGuardrailConfig() {
@@ -4958,8 +5452,17 @@ function addGuardrailConfig() {
   const horizontalOffset = Number.parseFloat($('guardrailOffsetHorizontal').value);
   const verticalOffset = Number.parseFloat($('guardrailOffsetVertical').value);
   const side = $('guardrailSide').value;
+  const reference = $('guardrailReference').value;
+  const referenceLabel = Object.prototype.hasOwnProperty.call(
+    guardrailReferenceLabels,
+    reference
+  ) ? guardrailReferenceLabels[reference] : null;
   const start = pathProgressAtStation(activePath, startStation);
   const end = pathProgressAtStation(activePath, endStation);
+  if (!referenceLabel) {
+    setStatus('Selecciona una referencia válida para proyectar la guardavía.');
+    return;
+  }
   if (!start || !end || endStation <= startStation) {
     setStatus('Indica progresivas válidas dentro del alineamiento y un final posterior al inicio.');
     return;
@@ -4969,7 +5472,7 @@ function addGuardrailConfig() {
     return;
   }
   if (!Number.isFinite(horizontalOffset) || horizontalOffset < 0 || horizontalOffset > 50) {
-    setStatus('El desplazamiento horizontal debe estar entre 0 y 50 m desde el eje.');
+    setStatus('El desplazamiento horizontal desde la referencia debe estar entre 0 y 50 m.');
     return;
   }
   if (!Number.isFinite(verticalOffset) || verticalOffset < -10 || verticalOffset > 10) {
@@ -4985,7 +5488,8 @@ function addGuardrailConfig() {
     horizontalOffset,
     verticalOffset,
     side,
-    sideLabel: sideLabels[side]
+    sideLabel: sideLabels[side],
+    reference
   });
   renderGuardrailConfigList();
   rebuildGuardrails(activePath);
@@ -4994,7 +5498,7 @@ function addGuardrailConfig() {
     renderGuardrailConfigList();
     rebuildGuardrails(activePath);
   });
-  setStatus(`Guardavía metálica agregada desde ${startStation.toFixed(2)} hasta ${endStation.toFixed(2)} m, en ${sideLabels[side]}, con desplazamiento H ${horizontalOffset.toFixed(2)} m y V ${verticalOffset.toFixed(2)} m, y altura ${height.toFixed(2)} m.`);
+  setStatus(`Guardavía metálica agregada desde ${startStation.toFixed(2)} hasta ${endStation.toFixed(2)} m, en ${sideLabels[side]}, proyectada desde ${referenceLabel} con desplazamiento H ${horizontalOffset.toFixed(2)} m y V ${verticalOffset.toFixed(2)} m, y altura ${height.toFixed(2)} m.`);
 }
 
 const roadsideAssetCatalog = [
@@ -8660,6 +9164,7 @@ function drawCatalogSign(group, definition, config, addMesh) {
 }
 
 function createRoadsideAsset(path, config, side, attachToScene = true) {
+  const sideSign = roadSideSign(side);
   const sample = guardrailSampleAtStation(path, config.station);
   if (!sample) return null;
   const tangent = sample.tangent.clone().setY(0);
@@ -8667,11 +9172,11 @@ function createRoadsideAsset(path, config, side, attachToScene = true) {
   tangent.normalize();
   const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
   const group = new THREE.Group();
-  group.name = `${roadsideAssetDisplayLabel(config.type, config.routeClass)} ${side < 0 ? 'izquierdo' : 'derecho'}`;
+  group.name = `${roadsideAssetDisplayLabel(config.type, config.routeClass)} ${side === 'left' ? 'izquierdo' : 'derecho'}`;
   group.userData.roadsideAssetId = config.id;
-  group.userData.roadsideSide = side < 0 ? 'left' : 'right';
+  group.userData.roadsideSide = side;
   group.userData.roadsideDirection = config.direction || 'vuelta';
-  group.position.copy(sample.position).addScaledVector(normal, side * config.horizontalOffset);
+  group.position.copy(sample.position).addScaledVector(normal, sideSign * config.horizontalOffset);
   group.position.y = getRoadSurfaceHeight(
     group.position.x,
     group.position.z,
@@ -8721,11 +9226,11 @@ function createRoadsideAsset(path, config, side, attachToScene = true) {
     addMesh(
       new THREE.BoxGeometry(1.22, 0.065, 0.065),
       poleMaterial,
-      -side * 0.61,
+      sideSign * 0.61,
       height - 0.14,
       0
     );
-    const headX = -side * 1.18;
+    const headX = sideSign * 1.18;
     addMesh(
       new THREE.BoxGeometry(0.58, 0.11, 0.30),
       hardwareMaterial,
@@ -9107,11 +9612,11 @@ function rebuildRoadsideAssets(path) {
   }
   roadsideAssetConfigs.forEach(config => {
     if (config.side === 'left' || config.side === 'both') {
-      const group = createRoadsideAsset(path, config, -1);
+      const group = createRoadsideAsset(path, config, 'left');
       if (group) roadsideAssetGroups.push(group);
     }
     if (config.side === 'right' || config.side === 'both') {
-      const group = createRoadsideAsset(path, config, 1);
+      const group = createRoadsideAsset(path, config, 'right');
       if (group) roadsideAssetGroups.push(group);
     }
   });
@@ -13108,7 +13613,7 @@ function deleteSelectedObject() {
       label: 'eliminar árbol',
       undo: () => {
         roadsideTrees.splice(treeIndex, 0, tree);
-        scene.add(tree);
+        addRoadsideTreeToScene(tree);
       },
       redo: () => {
         const index = roadsideTrees.indexOf(tree);
@@ -15189,8 +15694,10 @@ $('guardrailEnd').addEventListener('input', event => {
 $('guardrailOffsetHorizontal').addEventListener('input', event => {
   event.target.dataset.userSet = 'true';
 });
+$('guardrailReference').addEventListener('change', updateGuardrailOffsetDefault);
 renderRoadsideAssetTypeOptions();
 updateRoadsideAssetHeight();
+populateVegetationTreeSpecies();
 $('btnAddTrees').addEventListener('click', async () => {
   if (activePath.length < 2) {
     setStatus('Carga un alineamiento antes de agregar árboles.');
@@ -15198,7 +15705,7 @@ $('btnAddTrees').addEventListener('click', async () => {
   }
   const before = roadsideTrees.slice();
   try {
-    const result = await addRoadsideTrees(activePath);
+    const result = await addRoadsideTrees(activePath, $('roadsideTreeSpecies').value);
     pushRoadsideTreeHistory('agregar árboles', before, roadsideTrees);
     const omittedNote = result.omittedWithoutGround
       ? ` Se omitieron ${result.omittedWithoutGround} fuera de la cobertura del terreno.`
@@ -15260,6 +15767,7 @@ function enhanceNetlifySelect(select) {
   listbox.className = 'netlify-select-listbox';
   if (select.id === 'vehicleType') listbox.classList.add('netlify-select-vehicle-options');
   listbox.id = `${select.id}Options`;
+  listbox.dataset.ownerSelectId = select.id;
   listbox.setAttribute('role', 'listbox');
   listbox.setAttribute('aria-label', labelText);
   listbox.hidden = true;
@@ -17397,12 +17905,22 @@ document.querySelectorAll('.ribbon-flyout-close').forEach(button => {
 });
 document.addEventListener('pointerdown', event => {
   const target = event.target;
-  const insideFlyout = ribbonFlyoutControls.some(({ flyoutId, buttonId }) =>
+  const listbox = target instanceof Element
+    ? target.closest('.netlify-select-listbox')
+    : null;
+  const ownerSelect = listbox?.dataset.ownerSelectId
+    ? $(listbox.dataset.ownerSelectId)
+    : null;
+  const insideToolSidebarListbox = Boolean(
+    ownerSelect && $('ribbonToolsFlyout').contains(ownerSelect)
+  );
+  const insideFlyout = insideToolSidebarListbox || ribbonFlyoutControls.some(({ flyoutId, buttonId }) =>
     $(flyoutId).contains(target) || $(buttonId).contains(target));
   if (!insideFlyout) closeRibbonFlyouts();
   if (!$('ribbonToolsFlyout').hidden &&
     !$('ribbonToolsFlyout').contains(target) &&
-    !$('app-ribbon').contains(target)) {
+    !$('app-ribbon').contains(target) &&
+    !insideToolSidebarListbox) {
     setToolSidebarOpen(false);
   }
 });
@@ -18233,6 +18751,8 @@ document.addEventListener('change', commitControlHistory, true);
 
 // ---------- Loop ----------
 let prevTime = performance.now();
+let lastRenderTime = 0;
+let frames = 0;
 function animate() {
   requestAnimationFrame(animate);
   const time = performance.now();
@@ -18265,6 +18785,7 @@ function animate() {
   syncDriveProgressToFollowedVehicle();
   updateCameraPath(delta);
   updateTrafficCamera(delta);
+  updateRoadsideTreeVisibility();
 
   const hudMode = $('hudMode');
   if (hudMode) {
@@ -18290,7 +18811,11 @@ function animate() {
 
   if (orbitControls.enabled) orbitControls.update();
 
-  renderer.render(scene, camera);
+  if (time - lastRenderTime >= 1000 / MAX_RENDER_FPS) {
+    renderer.render(scene, camera);
+    frames++;
+    lastRenderTime = time;
+  }
 }
 animate();
 
@@ -18315,9 +18840,8 @@ window.addEventListener('resize', () => {
 const fpsEl = document.createElement('div');
 fpsEl.style.cssText = 'position:absolute;bottom:10px;right:10px;color:#fff;background:rgba(0,0,0,0.5);padding:4px 8px;border-radius:4px;font-size:12px;z-index:10;';
 document.body.appendChild(fpsEl);
-let frames = 0, lastFps = performance.now();
+let lastFps = performance.now();
 function updateFps() {
-  frames++;
   const now = performance.now();
   if (now - lastFps >= 1000) {
     fpsEl.textContent = `FPS: ${frames}`;
