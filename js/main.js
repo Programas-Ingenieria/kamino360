@@ -8,8 +8,9 @@ import {
   alignmentModelOrigin, crossSectionSurfaceToMesh, crossSectionComponentMeshes, crossSectionRoadMarkings,
   surfaceModelOrigin, profileElevationAt, roadFootprintIndex, trimSurfaceMeshToRoad, corridorComponentStyles,
   corridorSlopeStyleKey,
-  corridorMaterialPresets, applyCorridorMaterialPreset, resetCorridorComponentMaterial
-} from './landxml.js?v=20261208-84';
+  corridorMaterialPresets, applyCorridorMaterialPreset, resetCorridorComponentMaterial,
+  resampleCrossSectionsAtInterval
+} from './landxml.js?v=20261215-16';
 import { addMarkingRibbons, DEFAULT_EDGE_INSET, resolveRoadMarkingSpec } from './markings.js?v=20261207-8';
 import { parseDXF, dxfToSurfaces, dxfToAlignments } from './dxf.js';
 import { loadAlignmentCSV, loadGLTFFile, loadGLTFUrl } from './loaders.js?v=20261214-2';
@@ -108,6 +109,11 @@ const CONFIG = {
 let modelOrigin = null;
 let activeAlignment = null;
 let corridorBaselines = [];
+let activeElementBaselineKey = null;
+let savedActiveElementBaselineKey = null;
+const corridorElementConfigurations = new Map();
+const corridorFrequencyProposals = new Map();
+const corridorFrequencyRenderCache = new WeakMap();
 let currentRoadwayName = '';
 let importedCorridorProfiles = [];
 const importedBaselineComponents = new Map();
@@ -118,11 +124,61 @@ const trafficRoadBoundsCache = new WeakMap();
 const pathSamplingCache = new WeakMap();
 let activeSurfaceData = null;
 let activePath = [];
+const importedAlignmentLines = [];
+function clearImportedAlignmentLines() {
+  importedAlignmentLines.forEach(line => {
+    scene.remove(line);
+    line.geometry.dispose();
+    line.material.dispose();
+  });
+  importedAlignmentLines.length = 0;
+}
+
+function addImportedAlignmentLine(points, name) {
+  if (!Array.isArray(points) || points.length < 2) return;
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(points),
+    new THREE.LineBasicMaterial({ color: 0x4a90d9, transparent: true, opacity: 0.9 })
+  );
+  line.name = `Alineamiento - ${name}`;
+  line.userData.source = 'Imported Alignment';
+  line.visible = $('chkShowAlign')?.checked ?? true;
+  scene.add(line);
+  importedAlignmentLines.push(line);
+}
+
 let currentProfile = null;
 let activeWorkType = 'highway';
 let currentProjectId = null;
 let currentProjectName = '';
 let currentProjectFiles = {};
+let activeCorridorPropertiesEntry = null;
+function projectFiles(value) {
+  if (value instanceof Blob) return [value];
+  if (value && typeof value[Symbol.iterator] === 'function') {
+    return Array.from(value).filter(file => file instanceof Blob);
+  }
+  return [];
+}
+
+function projectFileMapToList(fileMap) {
+  return Object.entries(fileMap || {}).flatMap(([key, value]) =>
+    projectFiles(value).map(file => ({ key, file }))
+  );
+}
+
+function mergeProjectFileMaps(current, incoming, replace = false) {
+  const merged = {};
+  Object.keys({ ...(replace ? {} : current), ...incoming }).forEach(key => {
+    const files = [
+      ...(replace ? [] : projectFiles(current?.[key])),
+      ...projectFiles(incoming[key])
+    ];
+    if (files.length) merged[key] = files;
+  });
+  return merged;
+}
+
 let selectedToolspaceKey = null;
 const toolspaceStyleOverrides = new Map();
 const toolspaceLockedEntries = new Map();
@@ -182,57 +238,181 @@ function inferAlignmentRegions(alignment) {
     .filter(section => Number.isFinite(section.station))
     .slice()
     .sort((a, b) => a.station - b.station);
-  const regions = [];
-  let current = null;
+  if (!sections.length) return [];
+  const surfaceNames = new Set();
+  const pointCodes = new Set();
+  const stations = [];
   sections.forEach(section => {
-    const surfaceNames = new Set();
-    const componentKeys = new Set();
+    if (!stations.length || Math.abs(section.station - stations[stations.length - 1]) > 1e-6) {
+      stations.push(section.station);
+    }
     (section.surfaces || []).forEach(surface => {
       const name = String(surface.name || '').trim();
-      if (name) {
-        surfaceNames.add(name);
-        componentKeys.add(`surface:${name.toLocaleLowerCase()}`);
-      }
+      if (name) surfaceNames.add(name);
       (surface.points || []).forEach(point => {
-        (point.codes || []).forEach(code => {
-          if (code) componentKeys.add(`point:${code.toLocaleLowerCase()}`);
+        const codes = point.codes || (point.code ? [point.code] : []);
+        codes.forEach(code => {
+          if (!code) return;
+          pointCodes.add(String(code).trim());
         });
       });
     });
-    const signature = Array.from(componentKeys).sort().join('|');
-    if (!current || current.signature !== signature) {
-      current = {
-        signature,
-        startStation: section.station,
-        endStation: section.station,
-        sectionCount: 0,
-        surfaceNames: []
-      };
-      regions.push(current);
-    }
-    current.endStation = section.station;
-    current.sectionCount++;
-    current.surfaceNames = Array.from(new Set([
-      ...current.surfaceNames,
-      ...surfaceNames
-    ]));
   });
-  return regions.map((region, index) => ({
-    ...region,
-    label: `Región ${index + 1}`
-  }));
+  return [{
+    startStation: stations[0],
+    endStation: stations[stations.length - 1],
+    sectionCount: stations.length,
+    surfaceNames: Array.from(surfaceNames),
+    pointCodes: Array.from(pointCodes),
+    stations,
+    label: 'Tramo completo (regiones no exportadas)'
+  }];
 }
 
-function setImportedCorridorData(data, origin) {
-  corridorBaselines = (data.alignments || [])
+function corridorBaselineKey(alignment, sourceName, index) {
+  const stationStart = Number.isFinite(alignment.stationStart) ? alignment.stationStart : 0;
+  const length = Number.isFinite(alignment.length) ? alignment.length : 0;
+  return [
+    'landxml',
+    toolspaceToken(sourceName || 'fuente'),
+    index,
+    toolspaceToken(alignment.name || 'baseline'),
+    stationStart.toFixed(3),
+    length.toFixed(3)
+  ].join(':');
+}
+
+function corridorDisplayAlignment(alignment) {
+  const baseline = corridorBaselines.find(record => record.alignment === alignment);
+  const frequency = baseline && corridorFrequencyProposals.get(baseline.key);
+  if (!Number.isFinite(frequency)) return alignment;
+  const cached = corridorFrequencyRenderCache.get(alignment);
+  const crossSections = cached?.frequency === frequency
+    ? cached.crossSections
+    : resampleCrossSectionsAtInterval(
+      alignment.crossSections,
+      frequency,
+      10000
+    );
+  if (cached?.frequency !== frequency) {
+    corridorFrequencyRenderCache.set(alignment, { frequency, crossSections });
+  }
+  return {
+    ...alignment,
+    crossSections,
+    corridorDisplayFrequency: frequency
+  };
+}
+
+function setImportedCorridorData(
+  data,
+  origin,
+  sourceName = 'LandXML'
+) {
+  const baselines = (data.alignments || [])
     .filter(alignment => alignment.points?.length > 1)
-    .map(alignment => ({
-      alignment,
-      path: alignmentToPoints(alignment, CONFIG.vertExag, origin),
-      regions: inferAlignmentRegions(alignment)
-    }));
-  currentRoadwayName = data.roadways?.find(roadway => roadway.name)?.name || '';
-  importedCorridorProfiles = data.profiles || [];
+    .map((alignment, index) => {
+      const key = corridorBaselineKey(alignment, sourceName, index);
+      return {
+        key,
+        alignment,
+        origin,
+        path: alignmentToPoints(alignment, CONFIG.vertExag, origin),
+        regions: inferAlignmentRegions(alignment)
+      };
+    });
+  corridorBaselines.push(...baselines);
+  if (!currentRoadwayName) {
+    currentRoadwayName = data.roadways?.find(roadway => roadway.name)?.name || '';
+  }
+  importedCorridorProfiles.push(...(data.profiles || []));
+}
+
+function copyElementConfigs(configs) {
+  return Array.isArray(configs)
+    ? configs
+      .filter(config => config && typeof config === 'object' && !Array.isArray(config))
+      .map(config => ({
+        ...config,
+        colorOverrides: config.colorOverrides && typeof config.colorOverrides === 'object'
+          ? { ...config.colorOverrides }
+          : config.colorOverrides
+      }))
+    : [];
+}
+
+function saveActiveElementConfiguration() {
+  const key = activeElementBaselineKey;
+  if (!key) return;
+  corridorElementConfigurations.set(key, {
+    trafficConfigs: copyElementConfigs(trafficConfigs),
+    guardrailConfigs: copyElementConfigs(guardrailConfigs),
+    roadsideAssetConfigs: copyElementConfigs(roadsideAssetConfigs),
+    treeSpecies: roadsideTreeSpecies
+  });
+}
+
+function loadElementConfiguration(record) {
+  const configuration = corridorElementConfigurations.get(record.key);
+  trafficConfigs = copyElementConfigs(configuration?.trafficConfigs);
+  guardrailConfigs = copyElementConfigs(configuration?.guardrailConfigs);
+  roadsideAssetConfigs = copyElementConfigs(configuration?.roadsideAssetConfigs);
+  roadsideTreeSpecies = typeof configuration?.treeSpecies === 'string'
+    ? configuration.treeSpecies
+    : null;
+}
+
+function selectCorridorBaseline(record, { announce = true, force = false } = {}) {
+  if (!record?.alignment || !record.key ||
+      !corridorBaselines.some(candidate => candidate.key === record.key)) return false;
+  selectedToolspaceKey = getAlignmentToolspaceKey(record.alignment);
+  if (announce) {
+    activateRibbonTab($('ribbonTabCreate'));
+    setToolSidebarOpen(true);
+  }
+  if (!force && activeElementBaselineKey === record.key &&
+      activeAlignment === record.alignment) {
+    renderToolspace();
+    return true;
+  }
+
+  saveActiveElementConfiguration();
+  clearRoadsideTrees();
+  const origin = modelOrigin || record.origin || alignmentModelOrigin(record.alignment);
+  activeAlignment = record.alignment;
+  activePath = alignmentToPoints(record.alignment, CONFIG.vertExag, origin);
+  activeElementBaselineKey = record.key;
+  loadElementConfiguration(record);
+  trafficBuildDiagnostic = '';
+  if (selectedObject?.userData?.roadsideAssetId !== undefined) clearSelection();
+  drive.setPoints(activePath);
+  if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
+  updateTrafficSpeedControls();
+  ['vehicleStation', 'roadsideAssetStation', 'guardrailStart', 'guardrailEnd'].forEach(id => {
+    const input = $(id);
+    if (input) delete input.dataset.userSet;
+  });
+  renderActiveBaselineSelector();
+  renderTrafficConfigList();
+  renderGuardrailConfigList();
+  renderRoadsideAssetConfigList();
+  createTraffic(activePath).catch(error => {
+    trafficBuildDiagnostic = `No se pudo crear el vehículo: ${error.message || error}`;
+    renderTrafficConfigList();
+    setStatus(trafficBuildDiagnostic);
+  });
+  rebuildGuardrails(activePath);
+  rebuildRoadsideAssets(activePath);
+  if (roadsideTreeSpecies) {
+    addRoadsideTrees(activePath, roadsideTreeSpecies).catch(error => {
+      setStatus(`No se pudieron cargar los árboles realistas: ${error.message}`);
+    });
+  }
+  renderToolspace();
+  if (announce) {
+    setStatus(`"${record.alignment.name || 'Alineamiento'}" seleccionado para configurar sus elementos viales.`);
+  }
+  return true;
 }
 
 function applyCurrentProfile(points) {
@@ -692,7 +872,7 @@ function parseLandXMLAsync(textOrFile) {
   return new Promise((resolve, reject) => {
     let worker;
     try {
-      worker = new Worker(new URL('./landxml-worker.js?v=20261208-46', import.meta.url), { type: 'module' });
+      worker = new Worker(new URL('./landxml-worker.js?v=20261215-7', import.meta.url), { type: 'module' });
     } catch (error) {
       reject(error);
       return;
@@ -977,6 +1157,8 @@ populateScene();
 
 // ---------- Vegetacion y trafico ----------
 let roadsideTrees = [];
+let roadsideTreeSpecies = null;
+let roadsideTreeBuildId = 0;
 const roadsideTreeLods = new WeakMap();
 let trafficVehicles = [];
 let trafficCameraMode = 'none';
@@ -3962,6 +4144,7 @@ function setTrafficVehicleColor(vehicle, color) {
 
 async function addRoadsideTrees(path, treeType) {
   if (!path || path.length < 2) return { added: 0, omittedWithoutGround: 0 };
+  const buildId = ++roadsideTreeBuildId;
   const species = vegetationTreeSpeciesById.get(treeType);
   if (!species) throw new Error('Selecciona un tipo de árbol válido.');
   const treeTemplate = await getTreeModel(treeType);
@@ -3969,7 +4152,8 @@ async function addRoadsideTrees(path, treeType) {
   const lowDetailTreeTemplate = treeType === 'low-poly'
     ? null
     : await getTreeModel('low-poly');
-  clearRoadsideTrees();
+  if (buildId !== roadsideTreeBuildId) return { added: 0, omittedWithoutGround: 0 };
+  clearRoadsideTreeObjects();
   let omittedWithoutGround = 0;
 
   const cumulative = [0];
@@ -4071,6 +4255,11 @@ function addRoadsideTreeToScene(tree) {
 }
 
 function clearRoadsideTrees() {
+  roadsideTreeBuildId++;
+  clearRoadsideTreeObjects();
+}
+
+function clearRoadsideTreeObjects() {
   roadsideTrees.forEach(tree => {
     scene.remove(tree);
   });
@@ -4080,6 +4269,7 @@ function clearRoadsideTrees() {
 function restoreRoadsideTreeState(trees) {
   clearRoadsideTrees();
   roadsideTrees = trees.slice();
+  roadsideTreeSpecies = roadsideTrees[0]?.userData?.vegetationType || null;
   roadsideTrees.forEach(addRoadsideTreeToScene);
 }
 
@@ -9848,6 +10038,7 @@ function saveRoadsideAssetConfig(configId = null) {
 
 // ---------- Corredor vial realista ----------
 let corridorMesh = null;
+let corridorFrequencySourceSurface = null;
 let corridorGapUnderlay = null;
 let sidewalkMeshes = [];
 let markingMesh = null;
@@ -9859,6 +10050,7 @@ let selectedCorridorComponentKeys = new Set();
 const corridorComponentVisibility = new Map();
 const corridorMaterialAssignments = new Map();
 const deletedCorridorComponentKeys = new Set();
+let preserveLoadedCorridorPresentation = false;
 const undoHistory = [];
 const redoHistory = [];
 const maxHistoryEntries = 100;
@@ -9890,10 +10082,19 @@ function pushSnapshotUndo(label, before, after, restore) {
   const beforeSnapshot = JSON.parse(JSON.stringify(before));
   const afterSnapshot = JSON.parse(JSON.stringify(after));
   if (JSON.stringify(beforeSnapshot) === JSON.stringify(afterSnapshot)) return;
+  const baselineKey = activeElementBaselineKey;
+  const restoreSnapshot = snapshot => {
+    if (baselineKey && activeElementBaselineKey !== baselineKey) {
+      const record = corridorBaselines.find(item => item.key === baselineKey);
+      if (record) selectCorridorBaseline(record, { announce: false });
+    }
+    restore(snapshot);
+    if (baselineKey) saveActiveElementConfiguration();
+  };
   pushUndoAction({
     label,
-    undo: () => restore(JSON.parse(JSON.stringify(beforeSnapshot))),
-    redo: () => restore(JSON.parse(JSON.stringify(afterSnapshot)))
+    undo: () => restoreSnapshot(JSON.parse(JSON.stringify(beforeSnapshot))),
+    redo: () => restoreSnapshot(JSON.parse(JSON.stringify(afterSnapshot)))
   });
 }
 
@@ -10193,6 +10394,14 @@ function inferCorridorMaterialPresetFromName(name) {
   if (/\b(subrasante|subgrade|sub grade)\b/.test(name)) return 'subgrade';
   if (/\b(subbase|sub base)\b/.test(name)) return 'subbase';
   if (/\b(base granular|road base|\bbase\b)\b/.test(name)) return 'base';
+  const hasGabionName = /\b(gavion(?:es)?|gabion(?:s)?)\b/.test(name);
+  const hasGabionMeshName = /\b(malla|alambre|mesh|wire)\b/.test(name);
+  if ((hasGabionName && hasGabionMeshName) ||
+      /\b(malla galvanizada|galvanized mesh|alambre galvanizado|galvanized wire)\b/.test(name)) {
+    return 'gabion-mesh';
+  }
+  if (hasGabionName) return 'gabion-cage';
+  if (/\b(enrocado|riprap|escollera|rockfill)\b/.test(name)) return 'riprap';
   if (/\btop\b/.test(name) && /\b(carril|eje|hombro|hd|hi)\b/.test(name)) return 'asphalt';
   if (/\bdatum\b/.test(name) && /\b(carril|eje|hombro|hd|hi)\b/.test(name)) return 'afirmado';
   if (/\b(flujo|agua|water|rio|river|arroyo|quebrada|stream)\b/.test(name)) return 'water';
@@ -10300,6 +10509,7 @@ function restoreCorridorMaterialAssignments(snapshot) {
         ?? inferCorridorMaterialPreset(component.label);
       applyCorridorMaterialPreset(component.mesh, materialKey);
     });
+  refreshFrequencyCorridorSurfaceMaterials(affectedKeys);
   renderCorridorComponentControls();
 }
 
@@ -10517,6 +10727,7 @@ function renderCorridorComponentControls() {
         corridorComponents
           .filter(item => component.keys.has(item.key))
           .forEach(item => applyCorridorMaterialPreset(item.mesh, materialKey));
+        refreshFrequencyCorridorSurfaceMaterials(component.keys);
         materialSelect.title = 'Material asignado manualmente a este elemento';
         const selectedPreset = corridorMaterialPresets.find(item => item.key === materialKey);
         swatch.style.backgroundColor = materialKey === 'original'
@@ -11346,18 +11557,30 @@ function updateCorridorVisibility(updateTerrainTrim = true) {
   const showCorridor = $('chkCorridor').checked;
   const showComponents = showCorridor && corridorComponents.length > 0 && $('chkComponents').checked;
   const hideGeneralCorridor = toolspaceStyleOverrides.get('corridor:general') === 'none';
+  const hasFrequencySurface = Boolean(corridorMesh?.userData?.frequencyGenerated);
   
   // Show/hide corridor mesh and components based on checkbox state
   if (corridorMesh) {
     const sharedSurfaceHidden = corridorMesh === terrainMesh &&
       toolspaceStyleOverrides.get(getSurfaceToolspaceKey(terrainMesh)) === 'none';
-    const corridorVisible = showCorridor && !showComponents && !hideGeneralCorridor &&
-      !sharedSurfaceHidden;
+    const corridorVisible = showCorridor && (!showComponents || hasFrequencySurface) &&
+      !hideGeneralCorridor && !sharedSurfaceHidden;
     corridorMesh.visible = corridorVisible;
     (corridorMesh.userData.lines || []).forEach(line => {
       line.visible = corridorVisible;
     });
   }
+  if (hasFrequencySurface) {
+    corridorMesh.children.forEach(copy => {
+      const key = copy.userData.frequencyComponentKey;
+      const component = corridorComponents.find(item => item.key === key);
+      const hiddenGroup = component &&
+        toolspaceStyleOverrides.get(corridorComponentToolspaceKey(component.key, component.label)) === 'none';
+      copy.visible = !showComponents ||
+        (isCorridorComponentVisible(key) && !hiddenGroup);
+    });
+  }
+  if (corridorFrequencySourceSurface) corridorFrequencySourceSurface.visible = false;
   sidewalkMeshes.forEach(mesh => {
     mesh.visible = showCorridor && !showComponents && !hideGeneralCorridor;
   });
@@ -11372,8 +11595,10 @@ function updateCorridorVisibility(updateTerrainTrim = true) {
     const subassemblyId = component.mesh?.userData?.subassemblyId;
     const hiddenSubassembly = subassemblyId &&
       toolspaceStyleOverrides.get(`subassembly:${toolspaceToken(subassemblyId)}`) === 'none';
+    const replacedByFrequencySurface = hasFrequencySurface &&
+      corridorMesh.visible && isFrequencySurfaceComponent(component);
     component.mesh.visible = showComponents && isCorridorComponentVisible(component.key) &&
-      !hiddenGroup && !hiddenSubassembly;
+      !hiddenGroup && !hiddenSubassembly && !replacedByFrequencySurface;
   });
   refreshCorridorComponentSelection();
 
@@ -11409,6 +11634,73 @@ function updateCorridorVisibility(updateTerrainTrim = true) {
   if (selectedObject && !isEffectivelyVisible(selectedObject)) clearSelection();
 }
 
+function isFrequencySurfaceComponent(component) {
+  const mesh = component.mesh;
+  if (mesh?.userData?.source !== 'LandXML Corridor Shape') return false;
+  const description = `${component.label || ''} ${mesh.name || ''}`;
+  const materialKey = corridorMaterialAssignments.get(component.key)
+    ?? inferCorridorMaterialPreset(description);
+  return /asfalto|asphalt|rodadura|pavement|carpeta/i.test(description) ||
+    materialKey.startsWith('asphalt');
+}
+
+function cloneCorridorMaterial(material) {
+  return Array.isArray(material)
+    ? material.map(item => item.clone())
+    : material.clone();
+}
+
+function refreshFrequencyCorridorSurfaceMaterials(affectedKeys = null) {
+  if (!corridorMesh?.userData?.frequencyGenerated) return;
+  corridorMesh.children.forEach(copy => {
+    const key = copy.userData.frequencyComponentKey;
+    if (affectedKeys && !affectedKeys.has(key)) return;
+    const component = corridorComponents.find(item =>
+      item.key === key && isFrequencySurfaceComponent(item)
+    );
+    if (!component) return;
+    if (Array.isArray(copy.material)) copy.material.forEach(material => material.dispose());
+    else copy.material?.dispose();
+    copy.material = cloneCorridorMaterial(component.mesh.material);
+  });
+}
+
+function createFrequencyCorridorSurface(components, alignment) {
+  const asphaltShapes = components.filter(isFrequencySurfaceComponent);
+  if (!asphaltShapes.length) return null;
+
+  const group = new THREE.Group();
+  group.name = `${alignment.name || 'Corredor'} · frecuencia 3D`;
+  group.userData.source = 'LandXML Frequency Corridor';
+  group.userData.frequencyGenerated = true;
+  asphaltShapes.forEach(component => {
+    const source = component.mesh;
+    const copy = source.clone();
+    copy.geometry = source.geometry.clone();
+    copy.material = cloneCorridorMaterial(source.material);
+    copy.visible = true;
+    copy.userData = {
+      ...source.userData,
+      source: 'LandXML Frequency Corridor',
+      frequencyComponentKey: component.key
+    };
+    group.add(copy);
+  });
+  return group;
+}
+
+function disposeCorridorDisplayObject(object) {
+  const geometries = new Set();
+  const materials = new Set();
+  object.traverse(child => {
+    if (child.geometry) geometries.add(child.geometry);
+    if (Array.isArray(child.material)) child.material.forEach(material => materials.add(material));
+    else if (child.material) materials.add(child.material);
+  });
+  geometries.forEach(geometry => geometry.dispose());
+  materials.forEach(material => material.dispose());
+}
+
 function buildCorridor(points, width, preserveComponents = false) {
   if (!preserveComponents) clearCorridorComponents();
   if (corridorMesh) {
@@ -11421,8 +11713,7 @@ function buildCorridor(points, width, preserveComponents = false) {
     });
     if (!sharedTerrainMesh) {
       scene.remove(corridorMesh);
-      corridorMesh.geometry.dispose();
-      corridorMesh.material.dispose();
+      disposeCorridorDisplayObject(corridorMesh);
     }
     corridorMesh = null;
     window.corridorMesh = null;
@@ -11790,13 +12081,18 @@ function clearRoadMarkings() {
 }
 
 function rebuildAlignmentCorridorComponents(alignment, origin) {
+  const sourceSectionCount = alignment.crossSectionsSourceCount ??
+    alignment.crossSections?.length ?? 0;
   const generatedComponents = crossSectionComponentMeshes(
     alignment,
     CONFIG.vertExag,
     origin,
     asphaltTex,
     $('chkInterpolateSlopeGaps').checked,
-    terrainMesh
+    terrainMesh,
+    sourceSectionCount <= 500
+      ? null
+      : { includePoints: true, includeLinks: true, includeShapes: true, includeSlopeFills: false }
   );
   const baselineKey = getAlignmentToolspaceKey(alignment);
   generatedComponents.forEach(component => {
@@ -11829,7 +12125,7 @@ function rebuildAlignmentCorridorComponents(alignment, origin) {
   corridorComponents.forEach(component => {
     if (component.mesh?.isLineSegments &&
       component.mesh.userData.source === 'LandXML Corridor Link' &&
-      component.key === 'link:top') {
+      component.key === 'link:top' && !corridorComponentVisibility.has(component.key)) {
       corridorComponentVisibility.set(component.key, false);
     }
   });
@@ -11872,17 +12168,24 @@ async function rebuildAdditionalBaselineComponents() {
     : null);
   for (let index = 0; index < additionalBaselines.length; index++) {
     const { alignment } = additionalBaselines[index];
+    const displayAlignment = corridorDisplayAlignment(alignment);
     setStatus(`Construyendo baseline "${alignment.name}" (${index + 2}/${corridorBaselines.length})...`);
     await new Promise(resolve => setTimeout(resolve, 0));
+    const baselineOrigin = origin || alignmentModelOrigin(alignment);
+    const sourceSectionCount = alignment.crossSectionsSourceCount ??
+      alignment.crossSections?.length ?? 0;
+    const baselineKey = getAlignmentToolspaceKey(alignment);
     const components = crossSectionComponentMeshes(
-      alignment,
+      displayAlignment,
       CONFIG.vertExag,
-      origin || alignmentModelOrigin(alignment),
+      baselineOrigin,
       asphaltTex,
       $('chkInterpolateSlopeGaps').checked,
-      terrainMesh
+      terrainMesh,
+      sourceSectionCount <= 500
+        ? null
+        : { includePoints: true, includeLinks: true, includeShapes: true, includeSlopeFills: false }
     );
-    const baselineKey = getAlignmentToolspaceKey(alignment);
     components.forEach(component => {
       component.baselineName = alignment.name;
       component.baselineKey = baselineKey;
@@ -11892,11 +12195,11 @@ async function rebuildAdditionalBaselineComponents() {
         ?? inferCorridorMaterialPreset(component.label);
       if (materialKey !== 'original') applyCorridorMaterialPreset(component.mesh, materialKey);
     });
-    trimCorridorSlopesToRoad(alignment, origin || alignmentModelOrigin(alignment), components);
+    trimCorridorSlopesToRoad(displayAlignment, baselineOrigin, components);
     components.forEach(component => {
       if (component.mesh?.isLineSegments &&
         component.mesh.userData.source === 'LandXML Corridor Link' &&
-        component.key === 'link:top') {
+        component.key === 'link:top' && !corridorComponentVisibility.has(component.key)) {
         corridorComponentVisibility.set(component.key, false);
       }
       scene.add(component.mesh);
@@ -11913,7 +12216,11 @@ async function rebuildAdditionalBaselineComponents() {
 function buildAlignmentVisualization(alignment) {
   clearImportedBaselineComponents();
   if (corridorMaterialAlignment !== alignment) {
-    corridorMaterialAssignments.clear();
+    if (!preserveLoadedCorridorPresentation) {
+      corridorMaterialAssignments.clear();
+      corridorComponentVisibility.clear();
+    }
+    preserveLoadedCorridorPresentation = false;
     deletedCorridorComponentKeys.clear();
     corridorMaterialAlignment = alignment;
     $('corridorComponentSearch').value = '';
@@ -11921,7 +12228,8 @@ function buildAlignmentVisualization(alignment) {
   clearSelection();
   const origin = modelOrigin || useModelOrigin(alignmentModelOrigin(alignment));
   if (currentProfile) alignment.externalProfile = currentProfile;
-  const naturalMesh = crossSectionSurfaceToMesh(alignment, /terreno natural|natural ground|existing ground/i, CONFIG.vertExag, origin);
+  const displayAlignment = corridorDisplayAlignment(alignment);
+  const naturalMesh = crossSectionSurfaceToMesh(displayAlignment, /terreno natural|natural ground|existing ground/i, CONFIG.vertExag, origin);
   if (naturalMesh && !hasImportedSurface) {
     setTerrain(naturalMesh, createSurfaceSampler(naturalMesh), false);
   } else if (naturalMesh) {
@@ -11938,16 +12246,35 @@ function buildAlignmentVisualization(alignment) {
   activePath = path;
   drive.setPoints(path);
   if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
+  corridorFrequencySourceSurface = null;
   buildCorridor([], parseFloat($('corrWidth').value));
-  corridorComponentVisibility.clear();
-  rebuildAlignmentCorridorComponents(alignment, origin);
+  rebuildAlignmentCorridorComponents(displayAlignment, origin);
 
   const importedCorridorSurface = hasImportedSurface && /corredor|corridor/i.test(terrainMesh?.name || '');
-  const corridorSurface = importedCorridorSurface
+  const hasAppliedFrequency = Number.isFinite(displayAlignment.corridorDisplayFrequency);
+  const corridorSurface = importedCorridorSurface && !hasAppliedFrequency
     ? null
-    : crossSectionSurfaceToMesh(alignment, /corredor general|^top$/i, CONFIG.vertExag, origin);
+    : crossSectionSurfaceToMesh(displayAlignment, /corredor general/i, CONFIG.vertExag, origin)
+      || crossSectionSurfaceToMesh(displayAlignment, /^top$/i, CONFIG.vertExag, origin);
+  const frequencyCorridorSurface = hasAppliedFrequency && !corridorSurface
+    ? createFrequencyCorridorSurface(corridorComponents, alignment)
+    : null;
+  const hasImportedTopData = (displayAlignment.crossSections || []).some(section =>
+    section.surfaces.some(surface =>
+      /corredor general|^top$/i.test(String(surface.name || ''))
+    )
+  );
   if (corridorSurface) {
+    if (importedCorridorSurface && hasAppliedFrequency) {
+      corridorFrequencySourceSurface = terrainMesh;
+    }
     corridorMesh = corridorSurface;
+    corridorMesh.visible = $('chkCorridor').checked;
+    scene.add(corridorMesh);
+    window.corridorMesh = corridorMesh;
+  } else if (frequencyCorridorSurface) {
+    if (importedCorridorSurface) corridorFrequencySourceSurface = terrainMesh;
+    corridorMesh = frequencyCorridorSurface;
     corridorMesh.visible = $('chkCorridor').checked;
     scene.add(corridorMesh);
     window.corridorMesh = corridorMesh;
@@ -11955,12 +12282,12 @@ function buildAlignmentVisualization(alignment) {
     corridorMesh = terrainMesh;
     corridorMesh.visible = $('chkCorridor').checked;
     window.corridorMesh = corridorMesh;
-  } else if (corridorComponents.length === 0) {
+  } else if (corridorComponents.length === 0 && !hasImportedTopData) {
     buildCorridor(path, parseFloat($('corrWidth').value), true);
   }
 
   if (corridorComponents.some(component => component.key === 'asphalt')) {
-    markingMesh = crossSectionRoadMarkings(alignment, CONFIG.vertExag, origin, currentRoadMarkingOptions());
+    markingMesh = crossSectionRoadMarkings(displayAlignment, CONFIG.vertExag, origin, currentRoadMarkingOptions());
     if (markingMesh) scene.add(markingMesh);
   }
   updateCorridorVisibility();
@@ -11975,20 +12302,37 @@ function buildAlignmentVisualization(alignment) {
   }
 
   const sectionTypes = new Set(corridorComponents.map(component => component.key));
-  const hasNaturalData = (alignment.crossSections || []).some(section =>
+  const hasNaturalData = (displayAlignment.crossSections || []).some(section =>
     section.surfaces.some(surface => /terreno natural|natural ground|existing ground/i.test(surface.name))
   );
   const sourceSections = alignment.crossSectionsSourceCount ?? alignment.crossSections?.length ?? 0;
-  const sectionSummary = sourceSections > (alignment.crossSections?.length || 0)
-    ? `${alignment.crossSections.length} de ${sourceSections} secciones transversales (optimizado para el rendimiento)`
-    : `${alignment.crossSections?.length || 0} secciones transversales`;
+  const sectionSummary = hasAppliedFrequency
+    ? `${displayAlignment.crossSections.length} secciones 3D a ${displayAlignment.corridorDisplayFrequency.toFixed(2)} m ` +
+      `(muestreadas desde ${sourceSections} secciones importadas)`
+    : sourceSections > (alignment.crossSections?.length || 0)
+      ? `${alignment.crossSections.length} de ${sourceSections} secciones transversales válidas`
+      : `${alignment.crossSections?.length || 0} secciones transversales`;
   return {
     points: path.length,
-    sections: alignment.crossSections?.length || 0,
+    sections: displayAlignment.crossSections?.length || 0,
     sectionSummary,
     sectionTypes: sectionTypes.size,
     hasNaturalData
   };
+}
+
+async function rebuildCorridorFrequencyPresentation(baseline) {
+  const displayAlignment = corridorDisplayAlignment(baseline.alignment);
+  if (baseline.alignment === activeAlignment) {
+    buildAlignmentVisualization(baseline.alignment);
+  }
+  if (corridorBaselines.length > 1) await rebuildAdditionalBaselineComponents();
+  const frequency = displayAlignment.corridorDisplayFrequency;
+  setStatus(frequency
+    ? `Corredor actualizado en 3D a ${frequency.toFixed(2)} m; ` +
+      `${displayAlignment.crossSections.length} secciones interpoladas. ` +
+      'Guarda el proyecto para conservar el cambio.'
+    : 'Se restauró la geometría con las secciones importadas. Guarda el proyecto para conservar el cambio.');
 }
 
 // ---------- Controles manuales ----------
@@ -14347,7 +14691,7 @@ function restoreObjectTransform(object, transform) {
 // ---------- File loading ----------
 const ribbonLoadFileIds = ['fileLandXML', 'fileTerrain', 'fileAlign', 'fileProfile', 'fileCorridor', 'fileModel'];
 const ribbonUploadCategories = [
-  ['fileLandXML', 'Proyecto completo / DWG, DXF, JSON'],
+  ['fileLandXML', 'LandXML / proyecto completo / DWG, DXF, JSON'],
   ['fileTerrain', 'Superficie TIN'],
   ['fileAlign', 'Alineamiento'],
   ['fileProfile', 'Perfil / rasante'],
@@ -14364,25 +14708,11 @@ async function categoryForUploadFile(file) {
   const extension = name.split('.').pop();
   if (['dwg', 'dxf', 'json'].includes(extension)) return 'fileLandXML';
   if (['glb', 'gltf'].includes(extension)) return 'fileModel';
+  if (extension === 'xml' || extension === 'landxml') return 'fileLandXML';
   if (/perfil|rasante|profile|vertical/i.test(name)) return 'fileProfile';
   if (/alineamiento|alignment|eje|axis/i.test(name)) return 'fileAlign';
   if (/superficie|surface|terreno|terrain|tin/i.test(name)) return 'fileTerrain';
   if (/corredor|corridor/i.test(name)) return 'fileCorridor';
-  if (extension === 'xml' || extension === 'landxml') {
-    const xml = await file.text();
-    const hasSurface = /<\s*(?:[\w.-]+:)?Surface\b/i.test(xml);
-    const hasAlignment = /<\s*(?:[\w.-]+:)?Alignment\b/i.test(xml);
-    const hasProfile = /<\s*(?:[\w.-]+:)?Profile\b/i.test(xml);
-    const hasCorridor = /<\s*(?:[\w.-]+:)?Corridor\b/i.test(xml);
-    const detected = [
-      [hasSurface, 'fileTerrain'],
-      [hasAlignment, 'fileAlign'],
-      [hasProfile, 'fileProfile'],
-      [hasCorridor, 'fileCorridor']
-    ].filter(([found]) => found).map(([, category]) => category);
-    if (detected.length === 1) return detected[0];
-    return 'fileLandXML';
-  }
   if (extension === 'csv' || extension === 'txt') {
     const sample = (await file.slice(0, 4096).text()).toLowerCase();
     if (/perfil|rasante|profile|vertical|elevaci[oó]n\s*(?:de\s*)?dise[nñ]o/.test(sample)) return 'fileProfile';
@@ -14397,7 +14727,7 @@ function syncRibbonUploadInputs() {
     if (!input) return;
     const assigned = ribbonUploadFiles.filter(item => item.category === id);
     const transfer = new DataTransfer();
-    if (assigned.length === 1) transfer.items.add(assigned[0].file);
+    assigned.forEach(item => transfer.items.add(item.file));
     input.files = transfer.files;
   });
 }
@@ -14457,9 +14787,6 @@ function renderRibbonUploadFiles() {
       option.setAttribute('role', 'option');
       option.setAttribute('aria-selected', String(item.category === value));
       option.textContent = label;
-      option.disabled = ribbonUploadFiles.some((other, otherIndex) =>
-        otherIndex !== index && other.category === value
-      );
       option.addEventListener('click', () => {
         item.category = value;
         syncRibbonUploadInputs();
@@ -14485,9 +14812,7 @@ function renderRibbonUploadFiles() {
 }
 
 async function addRibbonUploadFiles(files) {
-  const incoming = Array.from(files).filter(file =>
-    !ribbonUploadFiles.some(item => item.file.name === file.name && item.file.size === file.size)
-  );
+  const incoming = Array.from(files);
   const detected = await Promise.all(incoming.map(async file => ({
     file,
     category: await categoryForUploadFile(file)
@@ -14516,8 +14841,11 @@ if (ribbonUploadZone) {
 
 function validateRibbonLoadFiles() {
   const selected = ribbonLoadFileIds
-    .map(id => ({ input: $(id), file: $(id)?.files?.[0] }))
-    .filter(({ file }) => file);
+    .map(id => ({
+      input: $(id),
+      files: Array.from($(id)?.files || [])
+    }))
+    .flatMap(({ input, files }) => files.map(file => ({ input, file })));
   if (!selected.length) {
     return { valid: false, message: 'Selecciona al menos un archivo antes de cargar los datos.' };
   }
@@ -14542,60 +14870,69 @@ function validateRibbonLoadFiles() {
 }
 async function handleLoad(options = null) {
   const overrides = options?.files && typeof options.files === 'object' ? options.files : null;
-  const hasSelectedFiles = overrides
-    ? Object.values(overrides).some(Boolean)
-    : ['fileLandXML', 'fileTerrain', 'fileAlign', 'fileProfile', 'fileCorridor', 'fileModel']
-      .some(id => $(id).files[0]);
+  const fileFields = ['fileLandXML', 'fileTerrain', 'fileAlign', 'fileProfile', 'fileCorridor', 'fileModel'];
+  const filesForLoad = Object.fromEntries(fileFields.map(id => [
+    id,
+    projectFiles(overrides ? overrides[id] : $(id).files)
+  ]));
+  const hasSelectedFiles = Object.values(filesForLoad).some(files => files.length > 0);
   if (hasSelectedFiles || options?.projectSettings) resetApplicationHistory();
   if (options?.replaceProjectFiles && !options?.projectSettings) {
+    corridorElementConfigurations.clear();
+    activeElementBaselineKey = null;
+    savedActiveElementBaselineKey = null;
     toolspaceStyleOverrides.clear();
     toolspaceLockedEntries.clear();
     selectedToolspaceKey = null;
   }
   if (options?.replaceProjectFiles) {
     clearImportedBaselineComponents();
+    clearImportedAlignmentLines();
     corridorBaselines = [];
+    corridorFrequencyProposals.clear();
+    corridorMaterialAssignments.clear();
+    corridorComponentVisibility.clear();
+    preserveLoadedCorridorPresentation = false;
     currentRoadwayName = '';
     importedCorridorProfiles = [];
   }
   if (options?.projectSettings) applyProjectInputSettings(options.projectSettings);
-  const fileFields = ['fileLandXML', 'fileTerrain', 'fileAlign', 'fileProfile', 'fileCorridor', 'fileModel'];
-  const filesForLoad = overrides
-    ? { ...overrides }
-    : Object.fromEntries(fileFields.map(id => [id, $(id).files[0] || null]));
   if (overrides && options.replaceProjectFiles) {
-    currentProjectFiles = filesForLoad;
+    currentProjectFiles = mergeProjectFileMaps({}, filesForLoad, true);
     currentProjectId = options.projectId || null;
     currentProjectName = options.projectName || '';
-  } else if (overrides) {
-    currentProjectFiles = { ...currentProjectFiles, ...filesForLoad };
   } else {
     const selectedFiles = Object.fromEntries(
-      Object.entries(filesForLoad).filter(([, file]) => file)
+      Object.entries(filesForLoad).filter(([, files]) => files.length)
     );
-    currentProjectFiles = selectedFiles.fileLandXML && Object.keys(selectedFiles).length === 1
-      ? selectedFiles
-      : { ...currentProjectFiles, ...selectedFiles };
+    currentProjectFiles = mergeProjectFileMaps(currentProjectFiles, selectedFiles);
     currentProjectId = null;
     currentProjectName = '';
   }
-  const landFile = filesForLoad.fileLandXML || null;
-  const terrainFile = filesForLoad.fileTerrain || null;
-  const alignFile = filesForLoad.fileAlign || null;
-  const profileFile = filesForLoad.fileProfile || null;
-  const corridorFile = filesForLoad.fileCorridor || null;
-  const modelFile = filesForLoad.fileModel || null;
+  const landFiles = filesForLoad.fileLandXML;
+  const terrainFiles = filesForLoad.fileTerrain;
+  const alignFiles = filesForLoad.fileAlign;
+  const profileFiles = filesForLoad.fileProfile;
+  const corridorFiles = filesForLoad.fileCorridor;
+  const modelFiles = filesForLoad.fileModel;
   let separateTerrainLoaded = false;
+  let importedSurfaceLoaded = Boolean(terrainMesh && !terrainMesh.userData?.placeholder);
+  let alignmentNeedsRefresh = false;
+  const profilesToActivate = [];
+  const csvAlignmentPaths = [];
+  const loadErrors = [];
+  let redundantTinSurfacesSkipped = 0;
 
   // 1. Superficie
-  if (terrainFile) {
+  for (const terrainFile of terrainFiles) {
     try {
-      setStatus('Cargando superficie XML...');
+      setStatus(`Cargando superficie XML: ${terrainFile.name}...`);
       const data = await parseLandXMLAsync(terrainFile);
       if (data.surfaces.length > 0) {
         const origin = originForData(data);
-        const loadedSurfaces = loadLandXMLSurfaces(data.surfaces, origin);
+        const loadedSurfaces = loadLandXMLSurfaces(data.surfaces, origin, importedSurfaceLoaded);
         separateTerrainLoaded = true;
+        importedSurfaceLoaded = true;
         fitCameraToBox(visibleSceneBounds());
         setStatus(`${loadedSurfaces.map(({ surface, mesh }) =>
           surfaceLoadSummary(surface, mesh)
@@ -14604,77 +14941,64 @@ async function handleLoad(options = null) {
         setStatus('El XML no contiene superficie.');
       }
     } catch (e) {
-      setStatus('Error superficie XML: ' + e.message);
+      loadErrors.push(`${terrainFile.name}: ${e.message}`);
+      setStatus(`Error superficie XML (${terrainFile.name}): ${e.message}`);
     }
   }
 
   // 2. Alineamiento
-  if (alignFile) {
+  for (const alignFile of alignFiles) {
     try {
       const name = alignFile.name.toLowerCase();
       if (name.endsWith('.xml') || name.endsWith('.landxml')) {
-        setStatus('Cargando alineamiento XML...');
+        setStatus(`Cargando alineamiento XML: ${alignFile.name}...`);
         const data = await parseLandXMLAsync(alignFile);
         if (data.alignments.length > 0) {
           const origin = originForData(data);
-          setImportedCorridorData(data, origin);
+          setImportedCorridorData(data, origin, alignFile.name);
+          profilesToActivate.push(...data.profiles);
           if (data.surfaces.length) {
-            loadLandXMLSurfaces(data.surfaces, origin, separateTerrainLoaded);
+            loadLandXMLSurfaces(data.surfaces, origin, separateTerrainLoaded || importedSurfaceLoaded);
+            importedSurfaceLoaded = true;
           }
-          const a = corridorBaselines[0].alignment;
-          const result = buildAlignmentVisualization(a);
-          const hasExternalNaturalSurface = hasImportedSurface &&
-            !/corredor|corridor/i.test(terrainMesh?.name || '');
-          const terrainNote = result.hasNaturalData || hasExternalNaturalSurface
-            ? ''
-            : ' El XML no incluye terreno natural; se muestra solo la geometría del corredor.';
-          setStatus(`${currentRoadwayName ? `Corredor "${currentRoadwayName}"` : 'Alineamientos'}: ` +
-            `${corridorBaselines.length} baselines cargados (${result.sectionSummary}).${terrainNote}`);
+          alignmentNeedsRefresh = true;
+          setStatus(`Alineamiento "${alignFile.name}" leído.`);
         } else {
+          profilesToActivate.push(...data.profiles);
+          importedCorridorProfiles.push(...data.profiles);
           setStatus('El XML no contiene alineamiento.');
         }
       } else {
-        setStatus('Cargando alineamiento CSV...');
+        setStatus(`Cargando alineamiento CSV: ${alignFile.name}...`);
         const loaded = await loadAlignmentCSV(alignFile, modelOrigin);
         const origin = useModelOrigin(loaded.origin);
-        const pts = applyCurrentProfile(loaded.points);
         if (!origin) throw new Error('No se pudo determinar el origen del alineamiento.');
-        $('corridorComponentSearch').value = '';
-        clearRoadsideTrees();
-        activeAlignment = null;
-        updateTrafficSpeedControls();
-        corridorBaselines = [];
-        currentRoadwayName = '';
-        importedCorridorProfiles = [];
-        clearImportedBaselineComponents();
-        activePath = pts;
-        drive.setPoints(pts);
-        if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
-        buildCorridor(pts, parseFloat($('corrWidth').value));
-        rebuildAppliedSubassemblyComponents();
-        setStatus(`Alineamiento cargado (${pts.length} puntos).`);
+        csvAlignmentPaths.push({ name: alignFile.name, points: loaded.points });
+        setStatus(`Alineamiento "${alignFile.name}" leído (${loaded.points.length} puntos).`);
       }
     } catch (e) {
-      setStatus('Error alineamiento: ' + e.message);
+      loadErrors.push(`${alignFile.name}: ${e.message}`);
+      setStatus(`Error alineamiento (${alignFile.name}): ${e.message}`);
     }
   }
 
   // 3. Perfil / Rasante
-  if (profileFile) {
+  for (const profileFile of profileFiles) {
     try {
       const name = profileFile.name.toLowerCase();
       if (name.endsWith('.xml') || name.endsWith('.landxml')) {
-        setStatus('Cargando perfil XML...');
+        setStatus(`Cargando perfil XML: ${profileFile.name}...`);
         const data = await parseLandXMLAsync(profileFile);
         if (data.profiles.length > 0) {
-          const p = selectDesignProfile(data.profiles);
-          setCurrentProfile(p);
-          setStatus(`Perfil "${p.name}" cargado (${currentProfile.points.length} PVI).`);
+          importedCorridorProfiles.push(...data.profiles);
+          profilesToActivate.push(...data.profiles);
+          const profile = selectDesignProfile(data.profiles);
+          setStatus(`Perfil "${profile.name}" leído (${profile.points.length} PVI).`);
         } else {
           setStatus('El XML no contiene perfil.');
         }
       } else {
-        setStatus('Cargando perfil CSV...');
+        setStatus(`Cargando perfil CSV: ${profileFile.name}...`);
         const text = await profileFile.text();
         const lines = text.trim().split(/\r?\n/);
         const pts = [];
@@ -14688,19 +15012,22 @@ async function handleLoad(options = null) {
           pts.push({ station: st, elev: el });
         });
         if (pts.length >= 2) {
-          setCurrentProfile({ name: profileFile.name, points: pts });
-          setStatus(`Perfil cargado (${currentProfile.points.length} puntos).`);
+          const profile = { name: profileFile.name, points: pts };
+          importedCorridorProfiles.push(profile);
+          profilesToActivate.push(profile);
+          setStatus(`Perfil "${profile.name}" leído (${profile.points.length} puntos).`);
         } else {
           setStatus('Perfil inválido.');
         }
       }
     } catch (e) {
-      setStatus('Error perfil: ' + e.message);
+      loadErrors.push(`${profileFile.name}: ${e.message}`);
+      setStatus(`Error perfil (${profileFile.name}): ${e.message}`);
     }
   }
 
   // 4. Corredor (XML opcional)
-  if (corridorFile) {
+  for (const corridorFile of corridorFiles) {
     try {
       setStatus(`Leyendo e interpretando corredor XML (${(corridorFile.size / 1e6).toFixed(1)} MB)...`);
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -14712,45 +15039,38 @@ async function handleLoad(options = null) {
         const loadedSurfaces = loadLandXMLSurfaces(
           data.surfaces,
           origin,
-          separateTerrainLoaded
+          separateTerrainLoaded || importedSurfaceLoaded
         );
+        importedSurfaceLoaded = true;
         if (loadedSurfaces.length > 1) {
           setStatus(`${loadedSurfaces.length} superficies del LandXML cargadas.`);
         }
       }
       if (data.alignments.length > 0) {
-        setStatus('Generando secciones y taludes del corredor...');
-        await new Promise(resolve => setTimeout(resolve, 0));
-        setImportedCorridorData(data, origin);
-        const a = corridorBaselines[0].alignment;
-        const result = buildAlignmentVisualization(a);
-        const naturalTin = separateTerrainLoaded ||
-          data.surfaces.some(surface => !/corredor|corridor/i.test(surface.name));
-        const terrainNote = result.hasNaturalData || naturalTin
-          ? ''
-          : ' El XML no incluye terreno natural; solo contiene superficies del corredor.';
-        const regionCount = corridorBaselines.reduce(
-          (total, baseline) => total + baseline.regions.length,
-          0
-        );
-        setStatus(`Corredor "${currentRoadwayName || a.name}": ` +
-          `${corridorBaselines.length} baselines, ${regionCount} regiones inferidas; ` +
-          `${result.sectionSummary}; ${result.sectionTypes} capas detectadas.${terrainNote}`);
+        setImportedCorridorData(data, origin, corridorFile.name);
+        profilesToActivate.push(...data.profiles);
+        alignmentNeedsRefresh = true;
+        setStatus(`Corredor "${corridorFile.name}" leído.`);
       } else if (data.surfaces.length > 0) {
+        importedCorridorProfiles.push(...data.profiles);
+        profilesToActivate.push(...data.profiles);
         fitCameraToBox(visibleSceneBounds());
         setStatus(separateTerrainLoaded
           ? `Corredor sin eje; se conserva la superficie "${terrainMesh?.name || 'seleccionada'}".`
           : `Superficie de corredor "${data.surfaces[0].name}" cargada; el XML no contiene eje.`);
       } else {
+        importedCorridorProfiles.push(...data.profiles);
+        profilesToActivate.push(...data.profiles);
         setStatus('El LandXML no contiene superficies, alineamientos ni secciones transversales reconocibles.');
       }
     } catch (e) {
-      setStatus('Error corredor XML: ' + e.message);
+      loadErrors.push(`${corridorFile.name}: ${e.message}`);
+      setStatus(`Error corredor XML (${corridorFile.name}): ${e.message}`);
     }
   }
 
   // Todo en uno (DWG/DXF/LandXML)
-  if (landFile) {
+  for (const landFile of landFiles) {
     const name = landFile.name.toLowerCase();
     if (name.endsWith('.dwg')) {
       setStatus('Archivo .dwg detectado. Conviértelo a DXF con ODA File Converter (gratis: https://www.opendesign.com/guestfiles/oda_file_converter) y selecciona el .dxf resultante.');
@@ -14762,26 +15082,36 @@ async function handleLoad(options = null) {
         const origin = originForData(data);
         let msg = [];
         if (data.surfaces && data.surfaces.length > 0) {
-          const loadedSurfaces = loadLandXMLSurfaces(data.surfaces, origin);
+          const loadedSurfaces = loadLandXMLSurfaces(
+            data.surfaces,
+            origin,
+            separateTerrainLoaded || importedSurfaceLoaded
+          );
+          importedSurfaceLoaded = true;
           fitCameraToBox(visibleSceneBounds());
           msg.push(loadedSurfaces.map(({ surface, mesh }) =>
             surfaceLoadSummary(surface, mesh)
           ).join(' · '));
         }
         if (data.alignments && data.alignments.length > 0) {
-          setImportedCorridorData(data, origin);
-          const a = corridorBaselines[0].alignment;
-          const result = buildAlignmentVisualization(a);
-          msg.push(`${currentRoadwayName || 'Alineamientos'}: ${corridorBaselines.length} baselines (${result.points} pts en el activo)`);
+          setImportedCorridorData(
+            data,
+            origin,
+            landFile.name
+          );
+          alignmentNeedsRefresh = true;
+          msg.push(`${data.alignments.length} alineamientos leídos`);
         }
         if (data.profiles && data.profiles.length > 0) {
-          const p = selectDesignProfile(data.profiles, data.alignments?.[0]);
-          setCurrentProfile(p);
-          msg.push(`Perfil "${p.name}" (${p.points.length} PVI)`);
+          if (!data.alignments?.length) importedCorridorProfiles.push(...data.profiles);
+          profilesToActivate.push(...data.profiles);
+          const profile = selectDesignProfile(data.profiles, data.alignments?.[0]);
+          msg.push(`Perfil "${profile.name}" (${profile.points.length} PVI)`);
         }
         setStatus(msg.join(' | ') || 'JSON cargado sin elementos reconocidos.');
       } catch (e) {
-        setStatus('Error JSON: ' + e.message);
+        loadErrors.push(`${landFile.name}: ${e.message}`);
+        setStatus(`Error JSON (${landFile.name}): ${e.message}`);
       }
     } else if (name.endsWith('.dxf')) {
       try {
@@ -14794,41 +15124,32 @@ async function handleLoad(options = null) {
         let msg = [];
         const surfaces = dxfToSurfaces(data, CONFIG.vertExag, origin);
         const colors = [0x3a7d44, 0x8b7355, 0x696969, 0x2f4f4f, 0x8b4513];
-         surfaces.forEach((s, idx) => {
-           s.mesh.material.color.setHex(colors[idx % colors.length]);
-           if (idx === 0) { setTerrain(s.mesh, createSurfaceSampler(s.mesh)); }
-           else scene.add(s.mesh);
-           s.mesh.material.needsUpdate = true;
-           msg.push(`Superficie "${s.layer}" (${s.mesh.geometry.attributes.position.count} pts)`);
-         });
-         if (surfaces.length > 0) {
+        surfaces.forEach((surface, index) => {
+          surface.mesh.material.color.setHex(colors[index % colors.length]);
+          if (index === 0 && !separateTerrainLoaded && !importedSurfaceLoaded) {
+            setTerrain(surface.mesh, createSurfaceSampler(surface.mesh));
+            importedSurfaceLoaded = true;
+          } else {
+            addRetainedTerrainMesh(surface.mesh);
+          }
+          surface.mesh.material.needsUpdate = true;
+          msg.push(`Superficie "${surface.layer}" (${surface.mesh.geometry.attributes.position.count} pts)`);
+        });
+        if (surfaces.length) importedSurfaceLoaded = true;
+        if (surfaces.length > 0) {
           showBBox(surfaces[0].mesh);
           fitCameraToBox(visibleSceneBounds());
         }
-         const alignments = dxfToAlignments(data, CONFIG.vertExag, origin);
-         if (alignments.length > 0) {
-           const a = alignments[0];
-          clearRoadsideTrees();
-          activeAlignment = null;
-          updateTrafficSpeedControls();
-          corridorBaselines = [];
-          currentRoadwayName = '';
-          importedCorridorProfiles = [];
-          clearImportedBaselineComponents();
-          activePath = applyCurrentProfile(a.points);
-          drive.setPoints(activePath);
-          if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
-          buildCorridor(activePath, parseFloat($('corrWidth').value));
-          msg.push(`Alineamiento "${a.layer}" (${activePath.length} pts)`);
-          // centrar cámara
-          const c = new THREE.Vector3();
-          a.points.forEach(p => c.add(p));
-          c.divideScalar(a.points.length);
-          camera.position.set(c.x, c.y + CONFIG.eyeHeight, c.z);
-        }
+        const alignments = dxfToAlignments(data, CONFIG.vertExag, origin);
+        alignments.forEach(alignment => csvAlignmentPaths.push({
+          name: alignment.layer,
+          points: alignment.points
+        }));
+        if (alignments.length) msg.push(`${alignments.length} alineamientos leídos`);
         setStatus(msg.join(' | ') || 'DXF cargado sin elementos reconocidos.');
       } catch (e) {
-        console.error(e);
+        loadErrors.push(`${landFile.name}: ${e.message}`);
+        setStatus(`Error DXF (${landFile.name}): ${e.message}`);
       }
     } else {
       try {
@@ -14840,44 +15161,112 @@ async function handleLoad(options = null) {
         const origin = originForData(data);
         let msg = [];
         if (data.surfaces.length > 0) {
-          setStatus('Construyendo superficie LandXML...');
-          await new Promise(resolve => setTimeout(resolve, 0));
-          const loadedSurfaces = loadLandXMLSurfaces(data.surfaces, origin);
-          msg.push(loadedSurfaces.map(({ surface, mesh }) =>
-            surfaceLoadSummary(surface, mesh)
-          ).join(' · '));
+          const hasCrossSections = data.alignments.some(alignment =>
+            alignment.crossSections?.length
+          );
+          if (landFiles.length > 1 && importedSurfaceLoaded && hasCrossSections) {
+            redundantTinSurfacesSkipped += data.surfaces.length;
+          } else {
+            setStatus(`Construyendo superficie LandXML: ${landFile.name}...`);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            const loadedSurfaces = loadLandXMLSurfaces(
+              data.surfaces,
+              origin,
+              separateTerrainLoaded || importedSurfaceLoaded
+            );
+            importedSurfaceLoaded = true;
+            msg.push(loadedSurfaces.map(({ surface, mesh }) =>
+              surfaceLoadSummary(surface, mesh)
+            ).join(' · '));
+          }
         }
         if (data.alignments.length > 0) {
-          setStatus('Generando corredor y secciones...');
-          await new Promise(resolve => setTimeout(resolve, 0));
-          setImportedCorridorData(data, origin);
-          const a = corridorBaselines[0].alignment;
-          const result = buildAlignmentVisualization(a);
-          const regionCount = corridorBaselines.reduce(
-            (total, baseline) => total + baseline.regions.length,
-            0
-          );
-          msg.push(`${currentRoadwayName || 'Alineamientos'}: ${corridorBaselines.length} baselines, ` +
-            `${regionCount} regiones inferidas (${result.points} pts en el activo, ${result.sectionSummary})`);
+          setImportedCorridorData(data, origin, landFile.name);
+          alignmentNeedsRefresh = true;
+          msg.push(`${data.alignments.length} alineamientos leídos`);
         }
         if (data.profiles.length > 0) {
-          const p = selectDesignProfile(data.profiles, data.alignments?.[0]);
-          setCurrentProfile(p);
-          msg.push(`Perfil "${p.name}" (${p.points.length} PVI)`);
+          if (!data.alignments.length) importedCorridorProfiles.push(...data.profiles);
+          profilesToActivate.push(...data.profiles);
+          const profile = selectDesignProfile(data.profiles, data.alignments?.[0]);
+          msg.push(`Perfil "${profile.name}" (${profile.points.length} PVI)`);
         }
         if (data.surfaces.length > 0 && data.alignments.length === 0) {
           fitCameraToBox(visibleSceneBounds());
         }
         setStatus((msg.join(' | ') || 'LandXML cargado sin elementos reconocidos.') + ' (' + (t1-t0).toFixed(0) + ' ms)');
       } catch (e) {
-        setStatus('Error LandXML: ' + e.message);
+        loadErrors.push(`${landFile.name}: ${e.message}`);
+        setStatus(`Error LandXML (${landFile.name}): ${e.message}`);
       }
     }
   }
 
-  if (modelFile) {
+  if (profilesToActivate.length) {
+    const profile = selectDesignProfile(
+      profilesToActivate,
+      corridorBaselines[0]?.alignment || activeAlignment
+    );
+    if (profile) {
+      try {
+        setCurrentProfile(profile, alignmentNeedsRefresh);
+      } catch (error) {
+        setStatus(`Error al cargar perfil "${profile.name}": ${error.message}`);
+      }
+    }
+  }
+  let alignmentVisualizationFailed = false;
+  if (alignmentNeedsRefresh && corridorBaselines.length) {
+    setStatus(`Generando ${corridorBaselines.length} alineamientos y sus secciones...`);
+    await new Promise(resolve => setTimeout(resolve, 0));
     try {
-      setStatus('Cargando modelo...');
+      const alignment = corridorBaselines.find(record => record.alignment)?.alignment;
+      if (alignment) {
+        const result = buildAlignmentVisualization(alignment);
+        setStatus(`Corredor "${currentRoadwayName || alignment.name}": ` +
+          `${corridorBaselines.length} baselines; ${result.sectionSummary}; ` +
+          `${result.sectionTypes} capas detectadas.`);
+      }
+    } catch (error) {
+      alignmentVisualizationFailed = true;
+      const message = error instanceof Error ? error.message : String(error);
+      loadErrors.push(`Visualización 3D del corredor: ${message}`);
+      setStatus(`Error al generar la visualización 3D del corredor: ${message}`);
+    }
+  }
+  if (csvAlignmentPaths.length) {
+    csvAlignmentPaths.forEach(alignment => {
+      alignment.points = applyCurrentProfile(alignment.points);
+    });
+    const canGenerateCorridor = !alignmentNeedsRefresh &&
+      corridorBaselines.length === 0 &&
+      !activeAlignment &&
+      !corridorMesh;
+    if (canGenerateCorridor) {
+      const [first, ...additional] = csvAlignmentPaths;
+      $('corridorComponentSearch').value = '';
+      clearRoadsideTrees();
+      activeAlignment = null;
+      updateTrafficSpeedControls();
+      activePath = first.points;
+      drive.setPoints(activePath);
+      if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
+      buildCorridor(activePath, parseFloat($('corrWidth').value));
+      rebuildAppliedSubassemblyComponents();
+      additional.forEach(alignment => addImportedAlignmentLine(alignment.points, alignment.name));
+      setStatus(`Alineamiento "${first.name}" cargado; ${additional.length} alineamientos adicionales cargados.`);
+    } else {
+      csvAlignmentPaths.forEach(alignment =>
+        addImportedAlignmentLine(alignment.points, alignment.name)
+      );
+      setStatus(`${csvAlignmentPaths.length} alineamientos adicionales cargados.`);
+    }
+  }
+
+  let loadedModelCount = 0;
+  for (const modelFile of modelFiles) {
+    try {
+      setStatus(`Cargando modelo: ${modelFile.name}...`);
       const model = await loadGLTFFile(modelFile);
       const placement = sceneModelPlacement(
         Number.parseFloat($('sceneModelStation').value) || 0,
@@ -14896,23 +15285,46 @@ async function handleLoad(options = null) {
         label: modelFile.name,
         category: 'custom'
       }, model);
-      setStatus('Modelo añadido a la escena.');
+      loadedModelCount++;
     } catch (e) {
-      setStatus('Error modelo: ' + e.message);
+      loadErrors.push(`${modelFile.name}: ${e.message}`);
+      setStatus(`Error modelo (${modelFile.name}): ${e.message}`);
     }
   }
+  if (loadedModelCount) {
+    setStatus(loadedModelCount === 1
+      ? 'Modelo añadido a la escena.'
+      : `Se añadieron ${loadedModelCount} modelos a la escena.`);
+  }
 
-  if (corridorBaselines.length > 1) {
+  if (corridorBaselines.length > 1 && !alignmentVisualizationFailed) {
     try {
       await rebuildAdditionalBaselineComponents();
     } catch (error) {
+      loadErrors.push(`Baselines adicionales: ${error.message}`);
       setStatus(`Error al generar los baselines adicionales: ${error.message}`);
     }
   }
 
+  if (corridorBaselines.length && !alignmentVisualizationFailed) {
+    const selectedBaseline = corridorBaselines.find(record =>
+      record.key === savedActiveElementBaselineKey
+    ) || corridorBaselines.find(record => record.alignment === activeAlignment) ||
+      corridorBaselines[0];
+    selectCorridorBaseline(selectedBaseline, { announce: false, force: true });
+  }
+  savedActiveElementBaselineKey = null;
+
   if (options?.projectSettings) applyProjectDisplaySettings(options.projectSettings);
-  if (!landFile && !terrainFile && !alignFile && !profileFile && !corridorFile && !modelFile) setStatus('Selecciona al menos un archivo.');
-  if (Object.values(filesForLoad).some(Boolean)) {
+  if (loadErrors.length) {
+    setStatus(`${$('status').textContent} Errores: ${loadErrors.join(' · ')}`);
+  }
+  if (redundantTinSurfacesSkipped) {
+    setStatus(`${$('status').textContent} Se omitieron ${redundantTinSurfacesSkipped} TIN adicionales para evitar duplicar mallas grandes.`);
+  }
+  const hasFilesToLoad = Object.values(filesForLoad).some(files => files.length > 0);
+  if (!hasFilesToLoad) setStatus('Selecciona al menos un archivo.');
+  if (hasFilesToLoad) {
     try {
       await storeCurrentProjectAsRecent();
       await refreshRecentProjects();
@@ -14920,13 +15332,13 @@ async function handleLoad(options = null) {
       setFileMenuStatus(`No se pudo actualizar Recientes: ${error.message}`);
     }
   }
-  if (Object.values(filesForLoad).some(Boolean) && retainedTerrainMeshes.size) {
+  if (hasFilesToLoad && retainedTerrainMeshes.size) {
     const count = retainedTerrainMeshes.size;
     setStatus(`${$('status').textContent} Se conserva${count === 1 ? '' : 'n'} ${count} superficie${count === 1 ? '' : 's'} previamente cargada${count === 1 ? '' : 's'}.`);
   }
   if (!overrides) {
     fileFields.forEach(id => {
-      if (filesForLoad[id]) $(id).value = '';
+      if (filesForLoad[id].length) $(id).value = '';
     });
   }
   renderToolspace();
@@ -14965,7 +15377,7 @@ function drawProfile(points) {
   ctx.fillText(maxSt.toFixed(0), w-pad-30, h-2);
 }
 
-function setCurrentProfile(profile) {
+function setCurrentProfile(profile, deferSceneUpdate = false) {
   const points = (profile.points || [])
     .filter(point => Number.isFinite(point.station) && Number.isFinite(point.elev))
     .map(point => ({ station: point.station, elev: point.elev }))
@@ -14985,6 +15397,7 @@ function setCurrentProfile(profile) {
   currentProfile = { name: profile.name || 'Rasante', points, curves };
   drawProfile(profileToPoints(currentProfile));
 
+  if (deferSceneUpdate) return;
   if (activeAlignment) {
     activeAlignment.externalProfile = currentProfile;
     buildAlignmentVisualization(activeAlignment);
@@ -15004,6 +15417,7 @@ function makeProjectId() {
 }
 
 function getProjectSettings() {
+  saveActiveElementConfiguration();
   return {
     workType: $('workType').value,
     corridorWidth: Number($('corrWidth').value),
@@ -15016,6 +15430,18 @@ function getProjectSettings() {
     wireframe: $('chkWireframe').checked,
     surfaceStyle: activeSurfaceStyle,
     surfaceDetailLevel,
+    corridorFrequencyProposals: Object.fromEntries(corridorFrequencyProposals),
+    activeElementBaselineKey,
+    corridorElementConfigurations: Object.fromEntries(
+      Array.from(corridorElementConfigurations, ([key, configuration]) => [key, {
+        trafficConfigs: copyElementConfigs(configuration.trafficConfigs),
+        guardrailConfigs: copyElementConfigs(configuration.guardrailConfigs),
+        roadsideAssetConfigs: copyElementConfigs(configuration.roadsideAssetConfigs),
+        treeSpecies: configuration.treeSpecies || null
+      }])
+    ),
+    corridorMaterialAssignments: Object.fromEntries(corridorMaterialAssignments),
+    corridorComponentVisibility: Object.fromEntries(corridorComponentVisibility),
     toolspaceStyles: Object.fromEntries(toolspaceStyleOverrides),
     toolspaceLockedEntries: Array.from(toolspaceLockedEntries.keys()),
     showAlignment: $('chkShowAlign').checked,
@@ -15047,7 +15473,7 @@ function getVehicleMonitorSnapshot() {
   return {
     type: 'scene-init',
     files: Object.fromEntries(Object.entries(currentProjectFiles)
-      .filter(([, file]) => file instanceof Blob)),
+      .map(([key, files]) => [key, projectFiles(files)])),
     settings: getProjectSettings(),
     trafficConfigs: trafficConfigs.map(config => ({ ...config })),
     projectName: currentProjectName || 'Proyecto en vivo'
@@ -15149,6 +15575,71 @@ function setProjectSelect(id, value) {
 
 function applyProjectInputSettings(settings) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return;
+  corridorElementConfigurations.clear();
+  activeElementBaselineKey = null;
+  savedActiveElementBaselineKey =
+    typeof settings.activeElementBaselineKey === 'string' &&
+    settings.activeElementBaselineKey.length <= 320
+      ? settings.activeElementBaselineKey
+      : null;
+  if (settings.corridorElementConfigurations &&
+      typeof settings.corridorElementConfigurations === 'object' &&
+      !Array.isArray(settings.corridorElementConfigurations)) {
+    Object.entries(settings.corridorElementConfigurations).forEach(([key, configuration]) => {
+      if (!key || key.length > 320 || !configuration ||
+          typeof configuration !== 'object' || Array.isArray(configuration)) return;
+      corridorElementConfigurations.set(key, {
+        trafficConfigs: copyElementConfigs(configuration.trafficConfigs),
+        guardrailConfigs: copyElementConfigs(configuration.guardrailConfigs),
+        roadsideAssetConfigs: copyElementConfigs(configuration.roadsideAssetConfigs),
+        treeSpecies: typeof configuration.treeSpecies === 'string'
+          ? configuration.treeSpecies
+          : null
+      });
+    });
+    const savedAssetIds = Array.from(corridorElementConfigurations.values())
+      .flatMap(configuration => configuration.roadsideAssetConfigs)
+      .map(configuration => configuration.id)
+      .filter(id => Number.isInteger(id) && id > 0);
+    if (savedAssetIds.length) {
+      nextRoadsideAssetId = savedAssetIds.reduce((maximum, id) => Math.max(maximum, id), 0) + 1;
+    }
+  }
+  corridorFrequencyProposals.clear();
+  corridorMaterialAssignments.clear();
+  corridorComponentVisibility.clear();
+  let hasSavedCorridorPresentation = false;
+  if (settings.corridorFrequencyProposals &&
+      typeof settings.corridorFrequencyProposals === 'object' &&
+      !Array.isArray(settings.corridorFrequencyProposals)) {
+    Object.entries(settings.corridorFrequencyProposals).forEach(([key, value]) => {
+      if (key.length <= 320 && Number.isFinite(value) && value >= 0.01 && value <= 1000) {
+        corridorFrequencyProposals.set(key, value);
+      }
+    });
+  }
+  if (settings.corridorMaterialAssignments &&
+      typeof settings.corridorMaterialAssignments === 'object' &&
+      !Array.isArray(settings.corridorMaterialAssignments)) {
+    Object.entries(settings.corridorMaterialAssignments).forEach(([key, value]) => {
+      if (key.length > 0 && key.length <= 320 &&
+          (value === 'original' || corridorMaterialPresets.some(preset => preset.key === value))) {
+        corridorMaterialAssignments.set(key, value);
+      }
+    });
+    hasSavedCorridorPresentation = true;
+  }
+  if (settings.corridorComponentVisibility &&
+      typeof settings.corridorComponentVisibility === 'object' &&
+      !Array.isArray(settings.corridorComponentVisibility)) {
+    Object.entries(settings.corridorComponentVisibility).forEach(([key, value]) => {
+      if (key.length > 0 && key.length <= 320 && typeof value === 'boolean') {
+        corridorComponentVisibility.set(key, value);
+      }
+    });
+    hasSavedCorridorPresentation = true;
+  }
+  preserveLoadedCorridorPresentation = hasSavedCorridorPresentation;
   toolspaceStyleOverrides.clear();
   toolspaceLockedEntries.clear();
   selectedToolspaceKey = null;
@@ -15265,13 +15756,11 @@ function setFileMenuStatus(message) {
 }
 
 function getCurrentProjectRecord() {
-  const files = Object.entries(currentProjectFiles)
-    .filter(([, file]) => file instanceof Blob)
-    .map(([key, file]) => ({ key, file }));
+  const files = projectFileMapToList(currentProjectFiles);
   if (files.length === 0) throw new Error('Primero carga o importa datos para guardar un proyecto.');
   if (!currentProjectId) currentProjectId = makeProjectId();
   if (!currentProjectName) {
-    const mainFile = currentProjectFiles.fileLandXML || files[0].file;
+    const mainFile = projectFiles(currentProjectFiles.fileLandXML)[0] || files[0].file;
     currentProjectName = mainFile.name.replace(/\.[^.]+$/, '') || 'Proyecto MIU';
   }
   return {
@@ -15483,6 +15972,20 @@ $('surfacePropertiesDialog').addEventListener('close', () => {
     .find(node => node.dataset.toolspaceKey === entry.key);
   row?.focus();
 });
+$('corridorPropertiesClose').addEventListener('click', closeCorridorProperties);
+$('corridorPropertiesDone').addEventListener('click', closeCorridorProperties);
+$('corridorPropertiesEdit3d').addEventListener('click', openCorridorPresentationControls);
+$('corridorPropertiesSave').addEventListener('click', saveProject);
+$('corridorPropertiesDialog').addEventListener('click', event => {
+  if (event.target === $('corridorPropertiesDialog')) closeCorridorProperties();
+});
+$('corridorPropertiesDialog').addEventListener('close', () => {
+  const entry = activeCorridorPropertiesEntry;
+  activeCorridorPropertiesEntry = null;
+  const row = entry && Array.from($('toolspaceTree').querySelectorAll('.toolspace-node'))
+    .find(node => node.dataset.toolspaceKey === entry.key);
+  row?.focus();
+});
 $('surfacePropertiesApply').addEventListener('click', () => {
   if (!activeSurfacePropertiesEntry) return;
   setToolspaceEntryStyle(activeSurfacePropertiesEntry, $('surfacePropertiesStyle').value);
@@ -15601,16 +16104,21 @@ $('fileMenuImport').addEventListener('click', () => {
   $('fileMenuImportInput').click();
 });
 $('fileMenuImportInput').addEventListener('change', async event => {
-  const file = event.target.files[0];
+  const files = Array.from(event.target.files || []);
   event.target.value = '';
-  if (!file) return;
-  const name = file.name.toLowerCase();
-  const field = /\.(?:glb|gltf)$/.test(name)
-    ? 'fileModel'
-    : /\.(?:csv|txt)$/.test(name)
-      ? 'fileAlign'
-      : 'fileLandXML';
-  await handleLoad({ files: { [field]: file } });
+  if (!files.length) return;
+  const groupedFiles = {};
+  for (const file of files) {
+    const category = await categoryForUploadFile(file);
+    if (!category) continue;
+    if (!groupedFiles[category]) groupedFiles[category] = [];
+    groupedFiles[category].push(file);
+  }
+  if (!Object.keys(groupedFiles).length) {
+    setFileMenuStatus('No se encontraron archivos con formatos compatibles.');
+    return;
+  }
+  await handleLoad({ files: groupedFiles });
   showNoticeToast('Importación', $('status').textContent || 'Datos importados.');
 });
 document.addEventListener('pointerdown', event => {
@@ -15645,6 +16153,12 @@ $('btnLoad').addEventListener('click', async () => {
   }
   await handleLoad();
   showNoticeToast('Carga de datos', $('status').textContent || 'Proceso de carga finalizado.');
+});
+$('activeBaselineSelect').addEventListener('change', event => {
+  const record = corridorBaselines.find(item => item.key === event.target.value);
+  if (!record || !selectCorridorBaseline(record)) {
+    setStatus('No se pudo seleccionar ese alineamiento para configurar sus elementos.');
+  }
 });
 $('btnAddTraffic').addEventListener('click', addTrafficConfig);
 $('btnAddGuardrail').addEventListener('click', addGuardrailConfig);
@@ -15706,6 +16220,7 @@ $('btnAddTrees').addEventListener('click', async () => {
   const before = roadsideTrees.slice();
   try {
     const result = await addRoadsideTrees(activePath, $('roadsideTreeSpecies').value);
+    if (result.added > 0) roadsideTreeSpecies = $('roadsideTreeSpecies').value;
     pushRoadsideTreeHistory('agregar árboles', before, roadsideTrees);
     const omittedNote = result.omittedWithoutGround
       ? ` Se omitieron ${result.omittedWithoutGround} fuera de la cobertura del terreno.`
@@ -15718,6 +16233,7 @@ $('btnAddTrees').addEventListener('click', async () => {
 $('btnClearTrees').addEventListener('click', () => {
   const before = roadsideTrees.slice();
   clearRoadsideTrees();
+  roadsideTreeSpecies = null;
   pushRoadsideTreeHistory('quitar árboles', before, roadsideTrees);
   setStatus('Se quitaron los árboles de la escena.');
 });
@@ -16824,6 +17340,22 @@ function getAlignmentToolspaceKey(alignment = activeAlignment) {
   return `alignment:${toolspaceToken(alignment?.name || 'Alineamiento activo')}`;
 }
 
+function renderActiveBaselineSelector() {
+  const control = $('activeBaselineControl');
+  const select = $('activeBaselineSelect');
+  if (!control || !select) return;
+  const records = corridorBaselines.filter(record => record.alignment);
+  control.hidden = records.length === 0;
+  select.replaceChildren();
+  records.forEach((record, index) => {
+    const option = document.createElement('option');
+    option.value = record.key;
+    option.textContent = record.alignment.name || `Alineamiento ${index + 1}`;
+    select.append(option);
+  });
+  select.value = activeElementBaselineKey || records[0]?.key || '';
+}
+
 function getProfileToolspaceKey(profile) {
   if (!profile || typeof profile !== 'object') return 'profile:unknown';
   if (toolspaceProfileKeys.has(profile)) return toolspaceProfileKeys.get(profile);
@@ -16877,6 +17409,9 @@ function applyToolspaceVisibilityOverrides(updateCorridor = true) {
     if (mesh !== corridorMesh) mesh.visible = !isToolspaceEntryHidden(mesh.userData.toolspaceKey);
   });
   if ($('chkShowAlign')) {
+    importedAlignmentLines.forEach(line => {
+      line.visible = $('chkShowAlign').checked;
+    });
     drive.setShowLine(
       $('chkShowAlign').checked && !isToolspaceEntryHidden(getAlignmentToolspaceKey())
     );
@@ -16890,6 +17425,7 @@ function applyToolspaceVisibilityOverrides(updateCorridor = true) {
   placedSceneModels.forEach(({ object, key }) => {
     object.visible = !isToolspaceEntryHidden(key);
   });
+  if (corridorFrequencySourceSurface) corridorFrequencySourceSurface.visible = false;
   if (updateCorridor) updateCorridorVisibility(false);
 }
 
@@ -17017,6 +17553,223 @@ function removeToolspaceSceneModel(entry) {
   setStatus(`"${entry.label}" quitado de la escena.`);
 }
 
+function regionFrequencySummary(region) {
+  const stations = Array.isArray(region.stations) ? region.stations : [];
+  const intervals = stations
+    .slice(1)
+    .map((station, index) => station - stations[index])
+    .filter(interval => Number.isFinite(interval) && interval > 1e-4)
+    .sort((a, b) => a - b);
+  if (!intervals.length) return 'No calculable';
+  const middle = Math.floor(intervals.length / 2);
+  const median = intervals.length % 2
+    ? intervals[middle]
+    : (intervals[middle - 1] + intervals[middle]) / 2;
+  const minimum = intervals[0];
+  const maximum = intervals[intervals.length - 1];
+  if (maximum - minimum <= 0.01) return `Cada ${median.toFixed(2)} m`;
+  return `Mediana ${median.toFixed(2)} m · rango ${minimum.toFixed(2)}–${maximum.toFixed(2)} m`;
+}
+
+function openCorridorPresentationControls() {
+  closeCorridorProperties();
+  if ($('ribbonRouteFlyout').hidden) $('hudRouteSettings').click();
+  const componentDetails = $('corridorComponentDetails');
+  if (componentDetails) componentDetails.open = true;
+  const search = $('corridorComponentSearch');
+  search?.focus();
+  search?.scrollIntoView({ block: 'nearest' });
+}
+
+function openCorridorProperties(entry) {
+  if (entry.kind !== 'corridor') return;
+  activeCorridorPropertiesEntry = entry;
+  $('corridorPropertiesName').textContent = entry.label;
+  const rows = $('corridorPropertiesRows');
+  const metrics = $('corridorPropertiesMetrics');
+  rows.replaceChildren();
+  metrics.replaceChildren();
+
+  const baselineRecords = (entry.baselines || []).filter(record => record.alignment);
+  const allRegions = baselineRecords.flatMap(record => record.regions || []);
+  const surfaceNames = new Set(allRegions.flatMap(region => region.surfaceNames || []));
+  const pointCodes = new Set(allRegions.flatMap(region => region.pointCodes || []));
+  const startStation = allRegions.reduce(
+    (minimum, region) => Math.min(minimum, region.startStation),
+    Infinity
+  );
+  const endStation = allRegions.reduce(
+    (maximum, region) => Math.max(maximum, region.endStation),
+    -Infinity
+  );
+  const metricValues = [
+    { label: 'Baselines', value: baselineRecords.length },
+    {
+      label: 'Secciones importadas',
+      value: allRegions.reduce((count, region) => count + region.sectionCount, 0)
+    },
+    { label: 'Componentes identificados', value: surfaceNames.size + pointCodes.size },
+    {
+      label: 'PK disponible',
+      value: Number.isFinite(startStation) && Number.isFinite(endStation)
+        ? `${formatStationValue(startStation)}–${formatStationValue(endStation)}`
+        : 'No disponible'
+    }
+  ];
+  metricValues.forEach(metric => {
+    const card = document.createElement('div');
+    card.className = 'corridor-properties-metric';
+    const value = document.createElement('strong');
+    value.textContent = String(metric.value);
+    const label = document.createElement('span');
+    label.textContent = metric.label;
+    card.append(value, label);
+    metrics.append(card);
+  });
+
+  baselineRecords.forEach((baseline, baselineIndex) => {
+    const { alignment, regions } = baseline;
+    const baselineKey = baseline.key || corridorBaselineKey(alignment, '', baselineIndex);
+    (regions || []).forEach(region => {
+      const row = document.createElement('tr');
+      const componentCell = document.createElement('td');
+      const componentDetails = document.createElement('details');
+      componentDetails.className = 'corridor-properties-components';
+      const componentSummary = document.createElement('summary');
+      const regionSurfaces = region.surfaceNames || [];
+      const regionCodes = region.pointCodes || [];
+      componentSummary.textContent =
+        `${regionSurfaces.length} superficies · ${regionCodes.length} códigos`;
+      componentDetails.append(componentSummary);
+      [
+        { label: 'Superficies', values: regionSurfaces },
+        { label: 'Códigos de puntos', values: regionCodes }
+      ].forEach(group => {
+        if (!group.values.length) return;
+        const groupRow = document.createElement('div');
+        groupRow.className = 'corridor-properties-component-group';
+        const groupLabel = document.createElement('strong');
+        groupLabel.textContent = group.label;
+        const chips = document.createElement('div');
+        chips.className = 'corridor-properties-component-chips';
+        group.values.forEach(item => {
+          const chip = document.createElement('span');
+          chip.className = 'corridor-properties-component-chip';
+          chip.textContent = item;
+          chips.append(chip);
+        });
+        groupRow.append(groupLabel, chips);
+        componentDetails.append(groupRow);
+      });
+      componentCell.append(componentDetails);
+
+      const targetNames = Array.isArray(alignment.targets) && alignment.targets.length
+        ? alignment.targets.map(target => String(target)).join(', ')
+        : 'No exportados en LandXML';
+      const values = [
+        alignment.name || 'Baseline',
+        region.label,
+        formatStationValue(region.startStation),
+        formatStationValue(region.endStation),
+        region.sectionCount,
+        regionFrequencySummary(region),
+        targetNames
+      ];
+      values.forEach((value, index) => {
+        const cell = document.createElement('td');
+        cell.textContent = value;
+        row.append(cell);
+      });
+      row.insertBefore(componentCell, row.children[2]);
+
+      const proposalCell = document.createElement('td');
+      const proposalField = document.createElement('label');
+      proposalField.className = 'corridor-frequency-proposal';
+      const proposalInput = document.createElement('input');
+      proposalInput.type = 'number';
+      proposalInput.min = '0.01';
+      proposalInput.max = '1000';
+      proposalInput.step = '0.01';
+      proposalInput.placeholder = 'Sin definir';
+      proposalInput.value = corridorFrequencyProposals.has(baselineKey)
+        ? String(corridorFrequencyProposals.get(baselineKey))
+        : '';
+      proposalInput.setAttribute(
+        'aria-label',
+        `Frecuencia 3D para ${alignment.name || 'Baseline'} en metros`
+      );
+      proposalInput.addEventListener('input', () => proposalInput.setCustomValidity(''));
+      proposalInput.addEventListener('change', () => {
+        const oldValue = corridorFrequencyProposals.get(baselineKey);
+        if (!proposalInput.value.trim()) {
+          if (!Number.isFinite(oldValue)) return;
+          corridorFrequencyProposals.delete(baselineKey);
+          corridorFrequencyRenderCache.delete(alignment);
+          rebuildCorridorFrequencyPresentation(baseline).catch(error => {
+            console.error('No se pudo restaurar la geometría del corredor.', error);
+            setStatus(`No se pudo restaurar el corredor: ${error.message}`);
+          });
+          return;
+        }
+        const value = proposalInput.valueAsNumber;
+        if (!proposalInput.checkValidity() || !Number.isFinite(value) ||
+            value < 0.01 || value > 1000) {
+          proposalInput.setCustomValidity('Ingresa una frecuencia entre 0,01 y 1000 m.');
+          proposalInput.reportValidity();
+          proposalInput.value = Number.isFinite(oldValue) ? String(oldValue) : '';
+          proposalInput.setCustomValidity('');
+          return;
+        }
+        if (value === oldValue) return;
+        corridorFrequencyProposals.set(baselineKey, value);
+        corridorFrequencyRenderCache.delete(alignment);
+        try {
+          corridorDisplayAlignment(alignment);
+        } catch (error) {
+          if (Number.isFinite(oldValue)) corridorFrequencyProposals.set(baselineKey, oldValue);
+          else corridorFrequencyProposals.delete(baselineKey);
+          corridorFrequencyRenderCache.delete(alignment);
+          if (!(error instanceof RangeError)) throw error;
+          proposalInput.setCustomValidity(error.message);
+          proposalInput.reportValidity();
+          proposalInput.value = Number.isFinite(oldValue) ? String(oldValue) : '';
+          proposalInput.setCustomValidity('');
+          return;
+        }
+        rebuildCorridorFrequencyPresentation(baseline).catch(error => {
+          console.error('No se pudo regenerar la geometría del corredor.', error);
+          setStatus(`No se pudo regenerar el corredor: ${error.message}`);
+        });
+      });
+      const unit = document.createElement('span');
+      unit.textContent = 'm';
+      proposalField.append(proposalInput, unit);
+      proposalCell.append(proposalField);
+      row.insertBefore(proposalCell, row.lastElementChild);
+      rows.append(row);
+    });
+  });
+
+  if (!rows.childElementCount) {
+    const row = document.createElement('tr');
+    const cell = document.createElement('td');
+    cell.colSpan = 9;
+    cell.className = 'corridor-properties-empty';
+    cell.textContent = 'No hay secciones transversales suficientes para calcular el tramo y la frecuencia.';
+    row.append(cell);
+    rows.append(row);
+  }
+  $('corridorPropertiesSummary').textContent =
+    `${baselineRecords.length} baselines · vista inicial con todas las secciones importadas; frecuencia 3D opcional`;
+  $('corridorPropertiesDialog').showModal();
+  $('corridorPropertiesClose').focus();
+}
+
+function closeCorridorProperties() {
+  const dialog = $('corridorPropertiesDialog');
+  if (dialog.open) dialog.close();
+}
+
 function openSurfaceProperties(entry) {
   if (entry.kind !== 'surface' || !entry.isTin) return;
   activeSurfacePropertiesEntry = entry;
@@ -17102,6 +17855,10 @@ function selectToolspaceEntry(entry) {
     return;
   }
   selectedToolspaceKey = entry.key || null;
+  if (entry.kind === 'alignment' && entry.baseline?.key) {
+    selectCorridorBaseline(entry.baseline);
+    return;
+  }
   const selectionObject = getToolspaceEntryLockTarget(entry);
   if (selectionObject) {
     enableOrbitMode(true);
@@ -17188,6 +17945,10 @@ function showToolspaceContextMenu(event, entry) {
     menu.append(heading);
   };
 
+  if (entry.kind === 'corridor') {
+    addItem('Propiedades del corredor', () => openCorridorProperties(entry), { disabled: locked });
+    addSeparator();
+  }
   addItem('Seleccionar', () => selectToolspaceEntry(entry), { disabled: locked });
   addItem('Zoom a', () => zoomToToolspaceEntry(entry), { disabled: !canZoomOrPan });
   addItem('Desplazar a', () => panToToolspaceEntry(entry), { disabled: !canZoomOrPan });
@@ -17245,6 +18006,9 @@ function focusToolspaceEntry(entry) {
     setStatus(`"${entry.label}" está bloqueado. Desbloquéalo desde Toolspace para seleccionarlo.`);
     return;
   }
+  if (entry.kind === 'alignment' && entry.baseline?.key) {
+    selectCorridorBaseline(entry.baseline);
+  }
   if (entry.object) {
     enableOrbitMode(true);
     selectObject(entry.object);
@@ -17279,6 +18043,7 @@ function focusToolspaceEntry(entry) {
 function renderToolspace() {
   const tree = $('toolspaceTree');
   if (!tree) return;
+  renderActiveBaselineSelector();
   const previousOpenState = new Map(
     Array.from(tree.querySelectorAll('.toolspace-category')).map(category => [
       category.dataset.category,
@@ -17311,21 +18076,26 @@ function renderToolspace() {
           regions: []
         }]
         : [];
-  const alignments = baselineRecords.map(({ alignment, path, regions }) => {
+  const alignments = baselineRecords.map((record, index) => {
+    const { alignment, path, regions } = record;
     const sectionCount = alignment?.crossSectionsSourceCount ??
       alignment?.crossSections?.length ?? 0;
     const regionSummary = regions.length === 1
-      ? '1 región inferida'
-      : `${regions.length} regiones inferidas`;
+      ? '1 tramo LandXML'
+      : `${regions.length} tramos LandXML`;
     const sectionSummary = `${sectionCount} ${sectionCount === 1 ? 'sección' : 'secciones'}`;
+    const isActive = record.key === activeElementBaselineKey;
     return {
       label: alignment?.name || 'Alineamiento activo',
-      meta: `${regionSummary} · ${sectionSummary}`,
+      meta: `${isActive ? 'Para configurar · ' : ''}${regionSummary} · ${sectionSummary}`,
       kind: 'alignment',
       key: getAlignmentToolspaceKey(alignment || activeAlignment),
       icon: '⌁',
       path,
-      regions
+      regions,
+      baseline: record,
+      baselineIndex: index,
+      isActive
     };
   });
   const profileMap = new Map();
@@ -17362,7 +18132,8 @@ function renderToolspace() {
       icon: '▰',
       kind: 'corridor',
       key: 'corridor:general',
-      object: corridorFocusMesh
+      object: corridorFocusMesh,
+      baselines: baselineRecords.filter(record => record.alignment)
     }]
     : [];
   const sourceKindLabels = {
@@ -17373,9 +18144,8 @@ function renderToolspace() {
     fileCorridor: 'Corredor',
     fileModel: 'Modelo 3D'
   };
-  const sourceEntries = Object.entries(currentProjectFiles)
-    .filter(([, file]) => file instanceof Blob)
-    .map(([key, file]) => ({
+  const sourceEntries = projectFileMapToList(currentProjectFiles)
+    .map(({ key, file }) => ({
       label: file.name || 'Archivo de proyecto',
       meta: sourceKindLabels[key] || 'Fuente'
     }));
@@ -17504,7 +18274,9 @@ function renderToolspace() {
         row.dataset.toolspaceKey = entry.key || '';
         row.title = locked
           ? `${entry.label} está bloqueado. Usa el menú contextual para desbloquearlo.`
-          : entry.object || entry.kind ? `Enfocar ${entry.label}` : entry.label;
+          : entry.kind === 'alignment'
+            ? `Seleccionar ${entry.label} para configurar elementos viales`
+            : entry.object || entry.kind ? `Enfocar ${entry.label}` : entry.label;
         const override = toolspaceStyleOverrides.get(entry.key);
         const hiddenBySharedCorridor = entry.kind === 'surface' &&
           entry.object === corridorMesh && isToolspaceEntryHidden('corridor:general');
@@ -17547,10 +18319,10 @@ function renderToolspace() {
         if (entry.regions?.length) {
           const regionList = document.createElement('div');
           regionList.className = 'toolspace-region-list';
-          regionList.title = 'Regiones estimadas a partir de cambios en las secciones; el LandXML no incluye sus límites originales.';
+          regionList.title = 'LandXML no incluye los límites originales de las regiones Civil 3D.';
           const note = document.createElement('div');
           note.className = 'toolspace-region-note';
-          note.textContent = 'Regiones inferidas de las secciones';
+          note.textContent = 'Tramos importados · regiones Civil 3D no exportadas';
           regionList.append(note);
           entry.regions.forEach(region => {
             const regionRow = document.createElement('div');
@@ -17854,23 +18626,28 @@ sceneModelAddButton.addEventListener('click', async () => {
   }
 });
 modelFileInput.addEventListener('change', () => {
-  const file = modelFileInput.files[0];
-  addModelButton.disabled = !file;
-  modelStatus.textContent = file ? `${file.name} listo para agregar.` : 'Selecciona un archivo GLB/GLTF.';
+  const files = Array.from(modelFileInput.files || []);
+  addModelButton.disabled = !files.length;
+  modelStatus.textContent = files.length === 1
+    ? `${files[0].name} listo para agregar.`
+    : files.length
+      ? `${files.length} modelos listos para agregar.`
+      : 'Selecciona archivos GLB/GLTF.';
 });
 addModelButton.addEventListener('click', async () => {
-  const file = modelFileInput.files[0];
-  if (!file) {
-    modelStatus.textContent = 'Selecciona un archivo GLB/GLTF antes de continuar.';
+  const files = Array.from(modelFileInput.files || []);
+  if (!files.length) {
+    modelStatus.textContent = 'Selecciona archivos GLB/GLTF antes de continuar.';
     return;
   }
   addModelButton.disabled = true;
-  modelStatus.textContent = `Cargando ${file.name}...`;
+  modelStatus.textContent = `Cargando ${files.length} modelo${files.length === 1 ? '' : 's'}...`;
   try {
-    await handleLoad({ files: { fileModel: file } });
+    await handleLoad({ files: { fileModel: files } });
     const result = $('status').textContent;
     modelStatus.textContent = result;
-    if (result.startsWith('Modelo añadido a la escena.')) {
+    if ((result.startsWith('Modelo añadido a la escena.') ||
+        result.startsWith('Se añadieron ')) && !result.includes(' Errores:')) {
       modelFileInput.value = '';
     } else {
       addModelButton.disabled = false;
@@ -18005,6 +18782,9 @@ $('eyeOffsetX').addEventListener('input', e => {
 });
 $('chkFollow').addEventListener('change', e => { drive.follow = e.target.checked; });
 $('chkShowAlign').addEventListener('change', e => {
+  importedAlignmentLines.forEach(line => {
+    line.visible = e.target.checked;
+  });
   drive.setShowLine(e.target.checked && !isToolspaceEntryHidden(getAlignmentToolspaceKey()));
 });
 $('btnFocus').addEventListener('click', () => {

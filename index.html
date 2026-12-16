@@ -15,6 +15,8 @@
       }
     </script>
     <link rel="stylesheet" href="css/tailwind.css?v=20261211-15" />
+
+    <link rel="stylesheet" href="css/style.css?v=20261215-7" />
     <link rel="stylesheet" href="css/style.css?v=20261215-3" />
 </head>
 
@@ -354,6 +356,11 @@
         <div id="toolWorkspacePages">
             <section id="toolPageCreate" class="tool-workspace-page" role="tabpanel" aria-labelledby="ribbonTabCreate">
                 <div class="tool-grid tool-create-grid">
+                    <div id="activeBaselineControl" class="active-baseline-control tool-card" hidden>
+                        <label for="activeBaselineSelect">Corredor para configurar:</label>
+                        <select id="activeBaselineSelect" aria-label="Corredor para configurar"></select>
+                        <small>Los vehículos, guardavías, postes, señales y árboles se guardan por alineamiento.</small>
+                    </div>
                     <div id="toolVegetationCard" class="tool-card"></div>
                     <div id="toolTrafficCard" class="tool-card"></div>
                     <div id="toolGuardrailCard" class="tool-card"></div>
@@ -362,7 +369,7 @@
                         <details id="modelAssetDetails" open>
                             <summary>Modelo 3D</summary>
                             <label class="ribbon-file-field tool-model-file-field" for="fileModel">Archivo GLB/GLTF
-                                <input type="file" id="fileModel" accept=".glb,.gltf" />
+                                <input type="file" id="fileModel" accept=".glb,.gltf" multiple />
                             </label>
                             <button id="toolAddModelButton" type="button" disabled>
                                 Agregar modelo a la escena
@@ -519,11 +526,11 @@
             <p class="ribbon-upload-help">Detectamos la categoría según el nombre y el contenido; puedes corregirla si hace falta.</p>
         </div>
         <div hidden aria-hidden="true">
-            <input type="file" id="fileTerrain" accept=".xml,.landxml" />
-            <input type="file" id="fileAlign" accept=".xml,.landxml,.csv,.txt" />
-            <input type="file" id="fileProfile" accept=".xml,.landxml,.csv,.txt" />
-            <input type="file" id="fileCorridor" accept=".xml,.landxml" />
-            <input type="file" id="fileLandXML" accept=".dwg,.dxf,.xml,.landxml,.json" />
+            <input type="file" id="fileTerrain" accept=".xml,.landxml" multiple />
+            <input type="file" id="fileAlign" accept=".xml,.landxml,.csv,.txt" multiple />
+            <input type="file" id="fileProfile" accept=".xml,.landxml,.csv,.txt" multiple />
+            <input type="file" id="fileCorridor" accept=".xml,.landxml" multiple />
+            <input type="file" id="fileLandXML" accept=".dwg,.dxf,.xml,.landxml,.json" multiple />
         </div>
         <div class="ribbon-flyout-footer">
             <small>Los modelos BIM Revit deben exportarse a GLB/GLTF.</small>
@@ -660,8 +667,62 @@
             <button id="surfacePropertiesApply" type="button">Aplicar</button>
         </footer>
     </dialog>
+    <dialog id="corridorPropertiesDialog" class="surface-properties-dialog corridor-properties-dialog"
+        aria-labelledby="corridorPropertiesTitle" aria-describedby="corridorPropertiesDescription">
+        <header class="surface-properties-header">
+            <div>
+                <span class="surface-properties-kicker">CORREDOR</span>
+                <h2 id="corridorPropertiesTitle">Propiedades del corredor</h2>
+                <p id="corridorPropertiesName"></p>
+            </div>
+            <button id="corridorPropertiesClose" type="button" aria-label="Cerrar propiedades del corredor">
+                ×
+            </button>
+        </header>
+        <div class="surface-properties-content corridor-properties-content">
+            <p id="corridorPropertiesSummary" class="corridor-properties-summary" role="status"></p>
+            <div id="corridorPropertiesMetrics" class="corridor-properties-metrics"
+                aria-label="Resumen del corredor"></div>
+            <section class="corridor-properties-presentation" aria-label="Presentación 3D del corredor">
+                <div>
+                    <strong>Presentación 3D</strong>
+                    <p>Controla la visibilidad y los materiales de Links, Points y Shapes en la escena.</p>
+                </div>
+                <button id="corridorPropertiesEdit3d" type="button">Editar componentes y materiales</button>
+            </section>
+            <div class="corridor-properties-table-wrap">
+                <table class="corridor-properties-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">Baseline</th>
+                            <th scope="col">Región / tramo importado</th>
+                            <th scope="col">Componentes observados</th>
+                            <th scope="col">Inicio</th>
+                            <th scope="col">Fin</th>
+                            <th scope="col">Secciones</th>
+                            <th scope="col">Separación observada</th>
+                            <th scope="col">Frecuencia 3D (m)</th>
+                            <th scope="col">Targets</th>
+                        </tr>
+                    </thead>
+                    <tbody id="corridorPropertiesRows"></tbody>
+                </table>
+            </div>
+            <p id="corridorPropertiesDescription">
+                LandXML no incluye las regiones, targets ni la configuración explícita de frecuencias de Civil 3D.
+                La vista inicial conserva todas las secciones transversales importadas y calcula la separación
+                observada entre ellas. Si defines una frecuencia 3D, la vista se interpola desde esas secciones;
+                el cambio es aproximado y no modifica los datos importados.
+                Guarda el proyecto para conservar la frecuencia y los estilos.
+            </p>
+        </div>
+        <footer class="surface-properties-footer">
+            <button id="corridorPropertiesSave" type="button">Guardar cambios</button>
+            <button id="corridorPropertiesDone" type="button">Cerrar</button>
+        </footer>
+    </dialog>
     <input id="fileOpenProject" type="file" accept=".miu.json,application/json" hidden />
-    <input id="fileMenuImportInput" type="file" accept=".dwg,.dxf,.xml,.landxml,.json,.csv,.txt,.glb,.gltf" hidden />
+    <input id="fileMenuImportInput" type="file" accept=".dwg,.dxf,.xml,.landxml,.json,.csv,.txt,.glb,.gltf" multiple hidden />
     <div id="viewport-tools">
         <button id="toolSelect" title="Seleccionar">↖</button>
         <button id="toolMove" title="Mover">↔</button>
@@ -1504,6 +1565,10 @@
                 <summary id="corridorComponentSummary">
                     Componentes y materiales del corredor
                 </summary>
+                <p class="corridor-material-help">
+                    Cambia la visibilidad y el material por componente para mejorar la vista 3D;
+                    usa Guardar para conservar estos ajustes en el proyecto.
+                </p>
                 <label><input type="checkbox" id="chkInterpolateSlopeGaps" /> Interpolar
                     huecos de taludes</label>
                 <p class="corridor-material-help">
@@ -1782,7 +1847,10 @@
 			rel="noopener noreferrer">Esri, Vantor, Earthstar Geographics y GIS User Community</a>
 	</div>
 <div id="toastRegion" aria-live="polite" aria-atomic="false"></div>
+
+<script type="module" src="js/main.js?v=20261215-35"></script>
 <script type="module" src="js/main.js?v=20261215-1"></script>
+
 </body>
 
 </html>

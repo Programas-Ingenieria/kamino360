@@ -1,6 +1,32 @@
 // Parser LandXML basado en regex (sin DOMParser, sin dependencias)
-const UNIFORM_CROSS_SECTION_SAMPLE_COUNT = 800;
-const MAX_CURVE_CROSS_SECTION_SAMPLES = 800;
+export function decodeLandXML(buffer) {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  const hasUtf16LeBom = bytes[0] === 0xff && bytes[1] === 0xfe;
+  const hasUtf16BeBom = bytes[0] === 0xfe && bytes[1] === 0xff;
+  const looksUtf16Le = bytes[0] === 0x3c && bytes[1] === 0x00;
+  const looksUtf16Be = bytes[0] === 0x00 && bytes[1] === 0x3c;
+  let encoding = hasUtf16BeBom || looksUtf16Be
+    ? 'utf-16be'
+    : hasUtf16LeBom || looksUtf16Le
+      ? 'utf-16le'
+      : 'utf-8';
+
+  if (encoding === 'utf-8') {
+    const declaration = new TextDecoder('windows-1252').decode(bytes.subarray(0, 512));
+    const declaredEncoding = declaration.match(/^\uFEFF?\s*<\?xml\b[^>]*\bencoding\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (declaredEncoding) {
+      const normalizedEncoding = declaredEncoding.trim().toLowerCase().replace(/_/g, '-');
+      if (normalizedEncoding === 'utf-16') encoding = 'utf-16le';
+      else if (/^(?:iso-8859-1|latin-1|latin1|windows-1252|cp1252)$/.test(normalizedEncoding)) {
+        encoding = 'windows-1252';
+      } else {
+        encoding = normalizedEncoding;
+      }
+    }
+  }
+
+  return new TextDecoder(encoding).decode(bytes);
+}
 
 function profileLowerBound(points, target) {
   let low = 0;
@@ -94,51 +120,204 @@ export function sampleProfileAtStation(profile, station) {
   return linearElevationAt(station);
 }
 
-function nearestStationIndex(stations, targetStation) {
-  let low = 0;
-  let high = stations.length - 1;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (stations[middle] < targetStation) low = middle + 1;
-    else high = middle;
-  }
-  if (low > 0 &&
-    Math.abs(stations[low - 1] - targetStation) <= Math.abs(stations[low] - targetStation)) {
-    return low - 1;
-  }
-  return low;
-}
+export function resampleCrossSectionsAtInterval(
+  crossSections,
+  interval,
+  maxSections = 10000,
+  options = {}
+) {
+  const sections = (crossSections || [])
+    .filter(section => Number.isFinite(section.station))
+    .slice()
+    .sort((a, b) => a.station - b.station);
+  if (sections.length < 2 || !Number.isFinite(interval) || interval <= 0) return sections;
 
-function curvedCrossSectionIndices(alignmentPoints, sectionStations) {
-  if (alignmentPoints.length < 3 || !sectionStations.length ||
-    sectionStations.some((station, index) =>
-      !Number.isFinite(station) || (index > 0 && station < sectionStations[index - 1])
-    )) {
-    return [];
+  const start = sections[0].station;
+  const end = sections[sections.length - 1].station;
+  if (!(end > start)) return sections;
+
+  const sameSectionSignature = (left, right) => {
+    const leftSurfaces = left.surfaces || [];
+    const rightSurfaces = right.surfaces || [];
+    if (leftSurfaces.length !== rightSurfaces.length) return false;
+    for (let surfaceIndex = 0; surfaceIndex < leftSurfaces.length; surfaceIndex++) {
+      const leftSurface = leftSurfaces[surfaceIndex];
+      const rightSurface = rightSurfaces[surfaceIndex];
+      if ((leftSurface.name || '') !== (rightSurface.name || '') ||
+        (leftSurface.trackName || '') !== (rightSurface.trackName || '') ||
+        Boolean(leftSurface.relative) !== Boolean(rightSurface.relative) ||
+        Boolean(leftSurface.closedArea) !== Boolean(rightSurface.closedArea)) return false;
+    }
+    return true;
+  };
+  const stations = new Set([start, end]);
+  const regularSteps = Math.floor((end - start) / interval);
+  if (regularSteps + 1 > maxSections) {
+    const minimumInterval = (end - start) / (maxSections - 1);
+    throw new RangeError(
+      `Esta frecuencia generaría más de ${maxSections} secciones. ` +
+      `Usa ${minimumInterval.toFixed(2)} m o más para este baseline.`
+    );
   }
-  const indices = new Set();
-  const minimumTurnAngle = 0.01 * Math.PI / 180;
-  for (let index = 1; index < alignmentPoints.length - 1; index++) {
-    const previous = alignmentPoints[index - 1];
-    const current = alignmentPoints[index];
-    const next = alignmentPoints[index + 1];
-    const incomingX = current.x - previous.x;
-    const incomingY = current.y - previous.y;
-    const outgoingX = next.x - current.x;
-    const outgoingY = next.y - current.y;
-    const turnAngle = Math.abs(Math.atan2(
-      incomingX * outgoingY - incomingY * outgoingX,
-      incomingX * outgoingX + incomingY * outgoingY
-    ));
-    if (turnAngle < minimumTurnAngle || !Number.isFinite(current.station)) continue;
-    indices.add(nearestStationIndex(sectionStations, current.station));
+  for (let step = 1; step <= regularSteps; step++) {
+    const station = start + step * interval;
+    if (station < end - 1e-6) stations.add(station);
   }
-  const candidates = Array.from(indices).sort((a, b) => a - b);
-  if (candidates.length <= MAX_CURVE_CROSS_SECTION_SAMPLES) return candidates;
-  return Array.from({ length: MAX_CURVE_CROSS_SECTION_SAMPLES }, (_, index) =>
-    candidates[Math.round(index * (candidates.length - 1) /
-      (MAX_CURVE_CROSS_SECTION_SAMPLES - 1))]
-  );
+  for (let index = 1; index < sections.length; index++) {
+    if (!sameSectionSignature(sections[index - 1], sections[index])) {
+      stations.add(sections[index - 1].station);
+      stations.add(sections[index].station);
+    }
+  }
+  if (stations.size > maxSections) {
+    throw new RangeError(
+      `Los cambios de componentes requieren más de ${maxSections} secciones para este baseline.`
+    );
+  }
+
+  const pointCodes = point => point.codes || (point.code ? [point.code] : []);
+  const compatibleSurfaceKey = surface => JSON.stringify([
+    surface.name || '',
+    surface.trackName || '',
+    Boolean(surface.relative),
+    Boolean(surface.closedArea)
+  ]);
+  const samePoint = (a, b) =>
+    Math.hypot(a.offset - b.offset, a.elevation - b.elevation) <= 1e-5;
+  const alignClosedPoints = (before, after) => {
+    const beforeClosed = before.length > 2 && samePoint(before[0], before[before.length - 1]);
+    const afterClosed = after.length > 2 && samePoint(after[0], after[after.length - 1]);
+    const ringA = beforeClosed ? before.slice(0, -1) : before;
+    const ringB = afterClosed ? after.slice(0, -1) : after;
+    if (ringA.length !== ringB.length) return null;
+    const center = ring => ring.reduce((result, point) => ({
+      offset: result.offset + point.offset / ring.length,
+      elevation: result.elevation + point.elevation / ring.length
+    }), { offset: 0, elevation: 0 });
+    const centerA = center(ringA);
+    const centerB = center(ringB);
+    const codesMatch = (a, b) =>
+      JSON.stringify(pointCodes(a).slice().sort()) ===
+      JSON.stringify(pointCodes(b).slice().sort());
+    let bestIndices = null;
+    let bestCost = Infinity;
+    for (const reverse of [false, true]) {
+      for (let shift = 0; shift < ringA.length; shift++) {
+        const indices = [];
+        let cost = 0;
+        for (let index = 0; index < ringA.length; index++) {
+          const nextIndex = reverse
+            ? (shift - index + ringA.length) % ringA.length
+            : (index + shift) % ringA.length;
+          const a = ringA[index];
+          const b = ringB[nextIndex];
+          if (!codesMatch(a, b)) {
+            cost = Infinity;
+            break;
+          }
+          const offset = (a.offset - centerA.offset) - (b.offset - centerB.offset);
+          const elevation = (a.elevation - centerA.elevation) - (b.elevation - centerB.elevation);
+          cost += offset * offset + elevation * elevation;
+          indices.push(nextIndex);
+        }
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestIndices = indices;
+        }
+      }
+    }
+    return bestIndices
+      ? { before: ringA, after: bestIndices.map(index => ringB[index]), close: beforeClosed }
+      : null;
+  };
+  const interpolateSurface = (before, after, fraction) => {
+    let beforePoints = before.points || [];
+    let afterPoints = after.points || [];
+    const isClosed = before.closedArea || after.closedArea ||
+      (beforePoints.length > 2 && samePoint(beforePoints[0], beforePoints[beforePoints.length - 1])) ||
+      (afterPoints.length > 2 && samePoint(afterPoints[0], afterPoints[afterPoints.length - 1]));
+    let closeOutput = false;
+    if (isClosed) {
+      const aligned = alignClosedPoints(beforePoints, afterPoints);
+      if (!aligned) return null;
+      beforePoints = aligned.before;
+      afterPoints = aligned.after;
+      closeOutput = aligned.close;
+    } else if (beforePoints.length !== afterPoints.length) {
+      return null;
+    }
+    const points = [];
+    for (let index = 0; index < beforePoints.length; index++) {
+      const a = beforePoints[index];
+      const b = afterPoints[index];
+      if (!Number.isFinite(a.offset) || !Number.isFinite(a.elevation) ||
+        !Number.isFinite(b.offset) || !Number.isFinite(b.elevation)) return null;
+      points.push({
+        ...a,
+        offset: a.offset + (b.offset - a.offset) * fraction,
+        elevation: a.elevation + (b.elevation - a.elevation) * fraction
+      });
+    }
+    if (closeOutput && points.length) points.push({ ...points[0] });
+    return { ...before, closedArea: isClosed, points };
+  };
+  const interpolateSection = (before, after, station) => {
+    const span = after.station - before.station;
+    if (span <= 0) return { station, surfaces: [] };
+    const fraction = (station - before.station) / span;
+    const afterByKey = new Map();
+    (after.surfaces || []).forEach(surface => {
+      const key = compatibleSurfaceKey(surface);
+      const matches = afterByKey.get(key) || [];
+      matches.push(surface);
+      afterByKey.set(key, matches);
+    });
+    const used = new Map();
+    const surfaces = (before.surfaces || []).flatMap(surface => {
+      const key = compatibleSurfaceKey(surface);
+      const matches = afterByKey.get(key) || [];
+      const matchIndex = used.get(key) || 0;
+      const next = matches[matchIndex];
+      used.set(key, matchIndex + 1);
+      if (!next) return [];
+      const interpolated = interpolateSurface(surface, next, fraction);
+      return interpolated ? [interpolated] : [];
+    });
+    return { station, surfaces };
+  };
+
+  const sampled = [];
+  const selectedSections = new Set();
+  let rightIndex = 0;
+  Array.from(stations).sort((a, b) => a - b).forEach(station => {
+    while (rightIndex < sections.length && sections[rightIndex].station < station - 1e-6) {
+      rightIndex++;
+    }
+    const exact = sections[rightIndex];
+    if (exact && Math.abs(exact.station - station) <= 1e-6) {
+      if (!selectedSections.has(rightIndex)) {
+        sampled.push(exact);
+        selectedSections.add(rightIndex);
+      }
+      return;
+    }
+    const before = sections[rightIndex - 1];
+    const after = sections[rightIndex];
+    if (options.interpolate === false && before && after) {
+      const selectedIndex = station - before.station < after.station - station
+        ? rightIndex - 1
+        : rightIndex;
+      if (!selectedSections.has(selectedIndex)) {
+        sampled.push(sections[selectedIndex]);
+        selectedSections.add(selectedIndex);
+      }
+      return;
+    }
+    sampled.push(before && after
+      ? interpolateSection(before, after, station)
+      : { station, surfaces: [] });
+  });
+  return sampled;
 }
 
 function deriveWallSurface(surfaces) {
@@ -264,27 +443,16 @@ function deriveBenchSlopeSurfaces(surfaces) {
   });
 }
 
-function crossSectionComponentKeys(sectionBody) {
-  const keys = new Set();
-  const surfaceRegex = /<(CrossSectSurf|DesignCrossSectSurf)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
-  let surface;
-  while ((surface = surfaceRegex.exec(sectionBody)) !== null) {
-    const name = (surface[2].match(/\bname="([^"]*)"/i) || [])[1]?.trim();
-    if (name) keys.add(`surface:${name.toLocaleLowerCase()}`);
-    const pointCodeRegex = /<CrossSectPnt\b([^>]*)>/gi;
-    let point;
-    while ((point = pointCodeRegex.exec(surface[3])) !== null) {
-      const codeText = (point[1].match(/\bcode\s*=\s*["']([^"']*)["']/i) || [])[1] || '';
-      codeText.split(/[;,|]/)
-        .map(code => code.trim().toLocaleLowerCase())
-        .filter(Boolean)
-        .forEach(code => keys.add(`point:${code}`));
-    }
-  }
-  return keys;
-}
-
-export function parseLandXML(text) {
+export function parseLandXML(sourceText) {
+  const needsMarkupNormalization = /<\/?[\w.-]+:|\s[\w.-]+\s*=\s*'/.test(sourceText);
+  const text = needsMarkupNormalization
+    ? sourceText.replace(/<[^>]*>/g, tag => {
+      if (tag.startsWith('<?') || tag.startsWith('<!')) return tag;
+      return tag
+        .replace(/(^<\/?)[\w.-]+:/, '$1')
+        .replace(/(\s[\w.-]+\s*=\s*)'([^']*)'/g, '$1"$2"');
+    })
+    : sourceText;
   const result = { surfaces: [], alignments: [], profiles: [], roadways: [] };
   const sectionNameCache = new Map();
   const trackNameCache = new Map();
@@ -437,49 +605,10 @@ export function parseLandXML(text) {
     const length = parseFloat((am[0].match(/\blength="([^"]+)"/i) || [])[1]) || 0;
     const crossSections = [];
     let sourceCrossSectionCount = 0;
-    const sourceCrossSectionStations = [];
-    const selectedCrossSectionIndices = new Set();
     const crossSectRegex = /<CrossSect\b([^>]*)>([\s\S]*?)<\/CrossSect>/gi;
     let csm;
-    let previousComponentKeys = new Set();
     while ((csm = crossSectRegex.exec(body)) !== null) {
-      const currentComponentKeys = crossSectionComponentKeys(csm[2]);
-      currentComponentKeys.forEach(key => {
-        if (!previousComponentKeys.has(key) && sourceCrossSectionCount > 0) {
-          selectedCrossSectionIndices.add(sourceCrossSectionCount - 1);
-        }
-      });
-      previousComponentKeys.forEach(key => {
-        if (!currentComponentKeys.has(key)) {
-          selectedCrossSectionIndices.add(sourceCrossSectionCount - 1);
-        }
-      });
-      if (currentComponentKeys.size !== previousComponentKeys.size ||
-        [...currentComponentKeys].some(key => !previousComponentKeys.has(key))) {
-        selectedCrossSectionIndices.add(sourceCrossSectionCount);
-      }
-      previousComponentKeys = currentComponentKeys;
-      sourceCrossSectionStations.push(
-        parseFloat((csm[1].match(/\bsta="([^"]+)"/i) || [])[1])
-      );
       sourceCrossSectionCount++;
-    }
-    if (sourceCrossSectionCount > 0) selectedCrossSectionIndices.add(sourceCrossSectionCount - 1);
-    const sampledCrossSectionCount = Math.min(
-      sourceCrossSectionCount,
-      UNIFORM_CROSS_SECTION_SAMPLE_COUNT
-    );
-    curvedCrossSectionIndices(pts, sourceCrossSectionStations)
-      .forEach(sourceIndex => selectedCrossSectionIndices.add(sourceIndex));
-    for (let sampleIndex = 0; sampleIndex < sampledCrossSectionCount; sampleIndex++) {
-      const sourceIndex = sampledCrossSectionCount === 1
-        ? 0
-        : Math.round(sampleIndex * (sourceCrossSectionCount - 1) / (sampledCrossSectionCount - 1));
-      selectedCrossSectionIndices.add(sourceIndex);
-    }
-    let sourceSectionIndex = 0;
-    while ((csm = crossSectRegex.exec(body)) !== null) {
-      if (!selectedCrossSectionIndices.has(sourceSectionIndex++)) continue;
       const station = parseFloat((csm[1].match(/\bsta="([^"]+)"/i) || [])[1]);
       if (!Number.isFinite(station)) continue;
       const surfaces = [];
@@ -554,7 +683,7 @@ export function parseLandXML(text) {
       surfaces.push(...deriveBenchSlopeSurfaces(surfaces));
       const inferredWall = deriveWallSurface(surfaces);
       if (inferredWall) surfaces.push(inferredWall);
-      if (surfaces.length) crossSections.push({ station, surfaces });
+      crossSections.push({ station, surfaces });
     }
 
     const alignmentProfiles = [];
