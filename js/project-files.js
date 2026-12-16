@@ -167,24 +167,21 @@ export async function importProjectDocument(file) {
   if (document?.format !== PROJECT_FORMAT || document.version !== PROJECT_VERSION) {
     throw new Error('Formato de proyecto no reconocido o versión incompatible.');
   }
-  if (!Array.isArray(document.files) || document.files.length === 0 || document.files.length > FILE_FIELDS.size) {
+  if (!Array.isArray(document.files) || document.files.length === 0) {
     throw new Error('La lista de archivos del proyecto no es válida.');
   }
 
-  const seenFields = new Set();
   const files = [];
   for (const entry of document.files) {
     if (
       !entry ||
       !FILE_FIELDS.has(entry.key) ||
-      seenFields.has(entry.key) ||
       typeof entry.name !== 'string' ||
       typeof entry.data !== 'string' ||
       !['text', 'base64'].includes(entry.encoding)
     ) {
       throw new Error('El proyecto contiene una referencia de archivo inválida.');
     }
-    seenFields.add(entry.key);
     const contents = entry.encoding === 'text' ? entry.data : base64ToBytes(entry.data);
     const importedFile = new File([contents], entry.name, {
       type: typeof entry.type === 'string' ? entry.type : '',
@@ -205,5 +202,9 @@ export async function importProjectDocument(file) {
 }
 
 export function projectFilesToMap(files) {
-  return Object.fromEntries(files.map(({ key, file }) => [key, file]));
+  return files.reduce((result, { key, file }) => {
+    if (!result[key]) result[key] = [];
+    result[key].push(file);
+    return result;
+  }, {});
 }

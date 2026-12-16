@@ -1,5 +1,10 @@
-import { parseLandXML, sampleProfileAtStation } from './landxml-parser.js?v=20261208-46';
+import {
+  parseLandXML,
+  resampleCrossSectionsAtInterval,
+  sampleProfileAtStation
+} from './landxml-parser.js?v=20261215-9';
 export { parseLandXML, corridorComponentStyles };
+export { resampleCrossSectionsAtInterval };
 
 import * as THREE from 'three';
 import { Water as Water2 } from 'three/addons/objects/Water2.js';
@@ -727,7 +732,77 @@ function componentSurfaceTexture(family) {
     context.globalAlpha = 1;
   };
 
-  if (family === 'water') {
+  if (family === 'gabion-cage') {
+    const stoneColors = ['#aaa79d', '#c1bba9', '#d0c8b7', '#919891', '#a29d92', '#bbb5a8'];
+    const columns = 8;
+    const rows = 8;
+    const cellWidth = size / columns;
+    const cellHeight = size / rows;
+    context.fillStyle = '#575b56';
+    context.fillRect(0, 0, size, size);
+    for (let row = 0; row < rows; row++) {
+      for (let column = 0; column < columns; column++) {
+        const centerX = (column + 0.5) * cellWidth;
+        const centerY = (row + 0.5) * cellHeight;
+        const points = Array.from({ length: 8 }, (_, index) => {
+          const angle = index * Math.PI / 4;
+          const radius = cellWidth * (0.39 + random() * 0.06);
+          return {
+            x: centerX + Math.cos(angle) * radius,
+            y: centerY + Math.sin(angle) * radius
+          };
+        });
+        const gradient = context.createLinearGradient(
+          centerX - cellWidth * 0.4,
+          centerY - cellHeight * 0.4,
+          centerX + cellWidth * 0.4,
+          centerY + cellHeight * 0.4
+        );
+        const stoneColor = stoneColors[Math.floor(random() * stoneColors.length)];
+        gradient.addColorStop(0, '#e0d8c6');
+        gradient.addColorStop(0.18, stoneColor);
+        gradient.addColorStop(1, '#6d7069');
+        context.beginPath();
+        points.forEach((point, index) => {
+          if (index === 0) context.moveTo(point.x, point.y);
+          else context.lineTo(point.x, point.y);
+        });
+        context.closePath();
+        context.fillStyle = gradient;
+        context.fill();
+        context.strokeStyle = 'rgba(35,38,35,0.76)';
+        context.lineWidth = 2.5;
+        context.stroke();
+        context.save();
+        context.clip();
+        speckles(18, 0.5, 2.2, ['#e1dac9', '#656962', '#454a46'], 0.14, 0.36);
+        context.restore();
+      }
+    }
+
+    const meshSpacing = 24;
+    for (let offset = 0; offset <= size; offset += meshSpacing) {
+      context.strokeStyle = 'rgba(26,30,31,0.9)';
+      context.lineWidth = 4;
+      context.beginPath();
+      context.moveTo(offset, 0);
+      context.lineTo(offset, size);
+      context.moveTo(0, offset);
+      context.lineTo(size, offset);
+      context.stroke();
+      context.strokeStyle = 'rgba(203,210,210,0.94)';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.moveTo(offset - 1, 0);
+      context.lineTo(offset - 1, size);
+      context.moveTo(0, offset - 1);
+      context.lineTo(size, offset - 1);
+      context.stroke();
+    }
+    context.strokeStyle = 'rgba(224,228,225,0.95)';
+    context.lineWidth = 3;
+    context.strokeRect(2, 2, size - 4, size - 4);
+  } else if (family === 'water') {
     const imageData = context.createImageData(size, size);
     const data = imageData.data;
     const tau = Math.PI * 2;
@@ -1342,6 +1417,9 @@ export const corridorMaterialPresets = [
   { key: 'concrete-stone', label: 'Losas de piedra', color: 0xaaa89f, textureFamily: 'concrete-stone', roughness: 0.84, bumpScale: 0.025 },
   { key: 'ceramic', label: 'Cerámica', color: 0xd8d4ca, textureFamily: 'ceramic', roughness: 0.3, bumpScale: 0.01, physical: { clearcoat: 0.45, clearcoatRoughness: 0.22 } },
   { key: 'glazing', label: 'Acristalamiento', color: 0x9ecbd8, roughness: 0.08, transparent: true, opacity: 0.3, physical: { transmission: 0.55, ior: 1.52, thickness: 0.08, clearcoat: 0.9 } },
+  { key: 'gabion-mesh', label: 'Malla galvanizada de gavión', color: 0x89969d, roughness: 0.46, metalness: 0.76 },
+  { key: 'gabion-cage', label: 'Gavión: piedra y malla visible', color: 0xffffff, textureFamily: 'gabion-cage', roughness: 0.94, bumpScale: 0.035 },
+  { key: 'gabion-rock', label: 'Piedra para gaviones', color: 0x777970, textureFamily: 'rock-01', roughness: 0.98, bumpScale: 0.055 },
   { key: 'masonry', label: 'Mampostería', color: 0xa34b39, textureFamily: 'brick', roughness: 0.9, bumpScale: 0.03 },
   { key: 'metal', label: 'Metal', color: 0x87939b, roughness: 0.32, metalness: 0.88, physical: { envMapIntensity: 1.2 } },
   { key: 'metallic-paint', label: 'Pintura metálica', color: 0x718493, roughness: 0.24, metalness: 0.62, physical: { clearcoat: 0.85, clearcoatRoughness: 0.16 } },
@@ -1416,6 +1494,7 @@ export const corridorMaterialPresets = [
   { key: 'shell-gravel', label: 'Piso con conchas marinas', color: 0xb8ad9a, textureFamily: 'shell-gravel', roughness: 0.94, bumpScale: 0.026 },
   { key: 'snow-floor', label: 'Nieve compactada', color: 0xe2e6e6, textureFamily: 'snow-floor', roughness: 0.92, bumpScale: 0.018 },
   { key: 'cliff-rock', label: 'Roca de acantilado', color: 0x817768, textureFamily: 'cliff-rock', roughness: 0.96, bumpScale: 0.05 },
+  { key: 'riprap', label: 'Enrocado de protección', color: 0x777970, textureFamily: 'rocks-ground', roughness: 0.98, bumpScale: 0.06 },
   { key: 'gray-rocks', label: 'Rocas grises', color: 0x777970, textureFamily: 'gray-rocks', roughness: 0.96, bumpScale: 0.05 },
   { key: 'rock-01', label: 'Roca tipo 1', color: 0x7b7971, textureFamily: 'rock-01', roughness: 0.96, bumpScale: 0.05 },
   { key: 'rocks-ground', label: 'Terreno rocoso', color: 0x817b70, textureFamily: 'rocks-ground', roughness: 0.97, bumpScale: 0.052 },
@@ -1706,11 +1785,26 @@ function closedProfile(surface) {
   return ring.slice(start).concat(ring.slice(0, start));
 }
 
-function splitClosedSectionProfiles(surface) {
-  const parts = [];
-  let current = [];
+function forEachSplitClosedSectionProfile(surface, callback) {
   const isSamePoint = (a, b) =>
     Math.hypot(a.offset - b.offset, a.elevation - b.elevation) <= 1e-5;
+  let segmentStart = 0;
+  let closedParts = 0;
+  for (let index = 3; index < surface.points.length; index++) {
+    if (!isSamePoint(surface.points[segmentStart], surface.points[index])) continue;
+    closedParts++;
+    segmentStart = index + 1;
+    if (closedParts > 1) break;
+  }
+  const hasMultipleParts = closedParts > 1 ||
+    (closedParts === 1 && surface.points.length - segmentStart >= 2);
+  if (!hasMultipleParts) {
+    callback(surface);
+    return;
+  }
+
+  const parts = [];
+  let current = [];
 
   surface.points.forEach(point => {
     current.push(point);
@@ -1720,9 +1814,11 @@ function splitClosedSectionProfiles(surface) {
     }
   });
   if (current.length >= 2) parts.push(current);
-  if (parts.length <= 1) return [surface];
-
-  return parts.map(points => ({
+  if (parts.length <= 1) {
+    callback(surface);
+    return;
+  }
+  parts.forEach(points => callback({
     ...surface,
     points,
     closedArea: points.length > 2 && isSamePoint(points[0], points[points.length - 1])
@@ -1962,6 +2058,22 @@ function matchesComponentStyle(style, surface) {
   if (style.key === 'ground-fill' && /talud[\s_-]*relleno|^t[\s_-]*relleno$/i.test(surface.name)) return false;
   if (style.key === 'ground-fill' && /ground[\s_-]*fill/i.test(surface.name)) return false;
   return style.pattern.test(surface.name);
+}
+
+function createComponentStyleMatcher() {
+  const cache = new Map();
+  return (style, surface) => {
+    let styleCache = cache.get(style.key);
+    if (!styleCache) {
+      styleCache = new Map();
+      cache.set(style.key, styleCache);
+    }
+    const name = surface.name;
+    if (!styleCache.has(name)) {
+      styleCache.set(name, matchesComponentStyle(style, surface));
+    }
+    return styleCache.get(name);
+  };
 }
 
 function sampleProfileEnvelope(groups, offset) {
@@ -2600,9 +2712,11 @@ function loftWaterRun(alignment, sections, style, trackLabel, vertExag, origin) 
 }
 
 function loftComponentRun(alignment, sections, style, trackLabel, vertExag, origin, asphaltMap, columnCount = 48) {
-  if ((alignment.crossSections?.length || 0) > 2000) {
-    columnCount = Math.min(columnCount, 24);
-  }
+  const sectionCount = Math.max(
+    alignment.crossSections?.length || 0,
+    alignment.crossSectionsSourceCount || 0
+  );
+  if (sectionCount > 500) columnCount = Math.min(columnCount, 4);
   const path = alignment.points || [];
   const textureFamily = componentTextureFamily(style);
   const surfaceMap = textureFamily ? componentSurfaceTexture(textureFamily) : null;
@@ -2620,7 +2734,9 @@ function loftComponentRun(alignment, sections, style, trackLabel, vertExag, orig
   const sameBreakpointCount = preparedSections.every(
     section => section.envelope.length === preparedSections[0].envelope.length && section.envelope.length <= 24
   );
-  const effectiveCols = sameBreakpointCount ? preparedSections[0].envelope.length : columnCount;
+  const effectiveCols = sameBreakpointCount
+    ? Math.min(preparedSections[0].envelope.length, columnCount)
+    : columnCount;
 
   const firstStation = preparedSections[0].station;
   const isRibbon = preparedSections.every(section =>
@@ -2871,12 +2987,9 @@ function subtractProjectedTriangle(polygon, triangle) {
 }
 
 function collectDesignStations(allSections) {
-  const hasAnyDesignSurface = allSections.some(section =>
-    section.surfaces.some(surface => surface.relative)
-  );
   const stations = [];
   allSections.forEach(section => {
-    if (hasAnyDesignSurface && !section.surfaces.some(surface => surface.relative)) return;
+    if (!Number.isFinite(section.station)) return;
     if (!stations.length || Math.abs(section.station - stations[stations.length - 1]) > 1e-6) {
       stations.push(section.station);
     }
@@ -3464,7 +3577,7 @@ function shoulderEdgeLineSegments(alignment, stationGroups, style, trackLabel, v
     const groupB = stationGroups[i + 1];
     const vertsA = uniqueVertices(groupA);
     const vertsB = uniqueVertices(groupB);
-    const pairCount = Math.min(vertsA.length, vertsB.length);
+    const pairCount = vertsA.length === vertsB.length ? vertsA.length : 0;
     for (let k = 0; k < pairCount; k++) {
       const a = toWorld(groupA.station, vertsA[k]);
       const b = toWorld(groupB.station, vertsB[k]);
@@ -3864,11 +3977,16 @@ function codedTrackRuns(
     if (previous) {
       const gap = group.station - previous.station;
       const hasMissingStation = hasMissingIntermediateStation(previous.station, group.station);
-      if (gap > maxGap || (hasMissingStation && (
+      if (previous.surfaceCount !== group.surfaces.length ||
+        gap > maxGap || (hasMissingStation && (
         !interpolateGaps || gap > maxInterpolationGap
       ))) flush();
     }
-    current.push({ station: group.station, surface: group.surfaces[slot] });
+    current.push({
+      station: group.station,
+      surface: group.surfaces[slot],
+      surfaceCount: group.surfaces.length
+    });
   });
   flush();
   return runs;
@@ -3953,7 +4071,8 @@ function codedLinkLineMesh(alignment, stationGroups, style, vertExag, origin, de
   for (let groupIndex = 1; groupIndex < stationGroups.length; groupIndex++) {
     const previous = stationGroups[groupIndex - 1];
     const current = stationGroups[groupIndex];
-    if (current.station - previous.station > maxGap ||
+    if (previous.surfaces.length !== current.surfaces.length ||
+      current.station - previous.station > maxGap ||
       hasMissingIntermediateStation(previous.station, current.station)) continue;
     const slotCount = Math.min(previous.surfaces.length, current.surfaces.length);
     for (let slot = 0; slot < slotCount; slot++) {
@@ -3993,7 +4112,8 @@ function codedCorridorComponents(
   asphaltMap,
   interpolateSlopeGaps,
   maxInterpolationGap,
-  sampleTerrain
+  sampleTerrain,
+  options = {}
 ) {
   const path = alignment.points || [];
   if (path.length < 2) return [];
@@ -4006,40 +4126,61 @@ function codedCorridorComponents(
   const maxGap = Number.isFinite(typicalStep) ? Math.max(typicalStep * 4, 40) : Infinity;
   const pointTracks = new Map();
   const surfaceTracks = new Map();
-
-  sections.forEach(section => (section.surfaces || []).forEach(surface => {
-    surface.points.forEach(point => {
-      const codes = point.codes || (point.code ? [point.code] : []);
-      codes.forEach(code => {
-        const name = code.trim();
-        if (!name) return;
-        if (!pointTracks.has(name.toLowerCase())) pointTracks.set(name.toLowerCase(), { name, points: new Map() });
-        const track = pointTracks.get(name.toLowerCase());
-        const pointKey = [
-          designStationKey(section.station),
-          Math.round(point.offset * 1e4),
-          Math.round(point.elevation * 1e4)
-        ].join(':');
-        if (!track.points.has(pointKey)) {
-          track.points.set(pointKey, { station: section.station, point, relative: surface.relative });
-        }
-      });
-    });
-
-    if (surface.points.length < 2) return;
-    const pointCodes = [...new Set(surface.points.flatMap(point => point.codes || []))];
-    const name = String(surface.trackName || surface.name || '').trim() || pointCodes.join(' / ');
+  const matchesStyle = createComponentStyleMatcher();
+  const addPointCode = (code, stationKey, section, point, surface) => {
+    const name = code.trim();
     if (!name) return;
-    const hasCodedPoints = pointCodes.length > 0;
-    if (!hasCodedPoints && activeStyles.some(style => matchesComponentStyle(style, surface))) return;
-    const kind = closedProfile(surface) ? 'shape' : 'link';
-    const side = componentSide(surface);
-    const key = `${kind}\u0000${name.toLowerCase()}\u0000${side}`;
-    if (!surfaceTracks.has(key)) {
-      surfaceTracks.set(key, { kind, name, entries: [] });
+    const key = name.toLowerCase();
+    if (!pointTracks.has(key)) pointTracks.set(key, { name, points: new Map() });
+    const track = pointTracks.get(key);
+    const pointKey =
+      `${stationKey}:${Math.round(point.offset * 1e4)}:${Math.round(point.elevation * 1e4)}`;
+    if (!track.points.has(pointKey)) {
+      track.points.set(pointKey, { station: section.station, point, relative: surface.relative });
     }
-    surfaceTracks.get(key).entries.push({ station: section.station, surface });
-  }));
+  };
+
+  for (const section of sections) {
+    const stationKey = designStationKey(section.station);
+    for (const surface of section.surfaces || []) {
+      if (options.includePoints !== false) {
+        for (const point of surface.points) {
+          if (point.codes) {
+            for (const code of point.codes) addPointCode(code, stationKey, section, point, surface);
+          } else if (point.code) {
+            addPointCode(point.code, stationKey, section, point, surface);
+          }
+        }
+      }
+
+      if (surface.points.length < 2) continue;
+      let name = String(surface.trackName || surface.name || '').trim();
+      const pointCodes = name ? null : new Set();
+      if (pointCodes) {
+        for (const point of surface.points) {
+          (point.codes || []).forEach(code => pointCodes.add(code));
+        }
+      }
+      if (pointCodes) {
+        name = Array.from(pointCodes).join(' / ');
+      }
+      if (!name) continue;
+      const matchingStyle = activeStyles.find(style => matchesStyle(style, surface));
+      const waterShapeProfile = matchingStyle?.key === 'water'
+        ? closedProfile(surface)
+        : null;
+      if (matchingStyle && !waterShapeProfile) continue;
+      const kind = waterShapeProfile || closedProfile(surface) ? 'shape' : 'link';
+      if (kind === 'shape' && options.includeShapes === false) continue;
+      if (kind === 'link' && options.includeLinks === false) continue;
+      const side = componentSide(surface);
+      const key = `${kind}\u0000${name.toLowerCase()}\u0000${side}`;
+      if (!surfaceTracks.has(key)) {
+        surfaceTracks.set(key, { kind, name, entries: [] });
+      }
+      surfaceTracks.get(key).entries.push({ station: section.station, surface });
+    }
+  }
 
   const components = [];
   pointTracks.forEach(track => {
@@ -4083,55 +4224,57 @@ function codedCorridorComponents(
     const groups = codedSurfaceGroups(track.entries);
     const style = codedComponentStyle(track.kind, track.name);
     if (track.kind === 'link') {
-      const slopeStyles = new Map(activeStyles
-        .filter(componentStyle => ['cut-slope', 'fill-slope'].includes(componentStyle.key))
-        .map(componentStyle => [componentStyle.key, componentStyle]));
-      ['cut-slope', 'fill-slope'].forEach(slopeKind => {
-        const slopeStyle = slopeStyles.get(slopeKind);
-        const slopeEntries = slopeStyle
-          ? track.entries.filter(entry => codedSlopeKind(
-            entry.surface, entry.station, alignment, sampleTerrain, vertExag, origin
-          ) === slopeKind)
-          : [];
-        if (!slopeEntries.length) return;
-        const slopeGroups = codedSurfaceGroups(slopeEntries);
-        const slotCount = Math.max(...slopeGroups.map(group => group.surfaces.length));
-        const fillLabel = slopeKind === 'fill-slope'
-          ? 'Link: Talud de Relleno'
-          : 'Link: Talud de Corte';
-        const fillKey = `${style.key}:${slopeKind}-fill`;
-        for (let slot = 0; slot < slotCount; slot++) {
-          codedTrackRuns(
-            slopeGroups,
-            slot,
-            designStations,
-            maxGap,
-            interpolateSlopeGaps,
-            maxInterpolationGap
-          ).forEach(run => {
-            if (run.length < 2) return;
-            const mesh = loftComponentRun(
-              alignment, run, slopeStyle, track.name, vertExag, origin, asphaltMap
-            );
-            if (!mesh) return;
-            mesh.position.y += 0.025 * vertExag;
-            mesh.name = `${fillLabel} - ${alignment.name || 'Corredor'}`;
-            mesh.userData.source = 'LandXML Corridor Link Fill';
-            mesh.userData.componentKey = fillKey;
-            mesh.userData.codeType = 'Link';
-            mesh.userData.generatedFromLink = true;
-            mesh.userData.slopeStyleKey = slopeStyle.key;
-            applyCorridorMaterialPreset(mesh, 'earth');
-            components.push({
-              key: fillKey,
-              label: fillLabel,
-              color: slopeStyle.color,
-              sectionCount: run.length,
-              mesh
+      if (options.includeSlopeFills !== false) {
+        const slopeStyles = new Map(activeStyles
+          .filter(componentStyle => ['cut-slope', 'fill-slope'].includes(componentStyle.key))
+          .map(componentStyle => [componentStyle.key, componentStyle]));
+        ['cut-slope', 'fill-slope'].forEach(slopeKind => {
+          const slopeStyle = slopeStyles.get(slopeKind);
+          const slopeEntries = slopeStyle
+            ? track.entries.filter(entry => codedSlopeKind(
+              entry.surface, entry.station, alignment, sampleTerrain, vertExag, origin
+            ) === slopeKind)
+            : [];
+          if (!slopeEntries.length) return;
+          const slopeGroups = codedSurfaceGroups(slopeEntries);
+          const slotCount = Math.max(...slopeGroups.map(group => group.surfaces.length));
+          const fillLabel = slopeKind === 'fill-slope'
+            ? 'Link: Talud de Relleno'
+            : 'Link: Talud de Corte';
+          const fillKey = `${style.key}:${slopeKind}-fill`;
+          for (let slot = 0; slot < slotCount; slot++) {
+            codedTrackRuns(
+              slopeGroups,
+              slot,
+              designStations,
+              maxGap,
+              interpolateSlopeGaps,
+              maxInterpolationGap
+            ).forEach(run => {
+              if (run.length < 2) return;
+              const mesh = loftComponentRun(
+                alignment, run, slopeStyle, track.name, vertExag, origin, asphaltMap
+              );
+              if (!mesh) return;
+              mesh.position.y += 0.025 * vertExag;
+              mesh.name = `${fillLabel} - ${alignment.name || 'Corredor'}`;
+              mesh.userData.source = 'LandXML Corridor Link Fill';
+              mesh.userData.componentKey = fillKey;
+              mesh.userData.codeType = 'Link';
+              mesh.userData.generatedFromLink = true;
+              mesh.userData.slopeStyleKey = slopeKind;
+              applyCorridorMaterialPreset(mesh, 'earth');
+              components.push({
+                key: fillKey,
+                label: fillLabel,
+                color: slopeStyle.color,
+                sectionCount: run.length,
+                mesh
+              });
             });
-          });
-        }
-      });
+          }
+        });
+      }
       const mesh = codedLinkLineMesh(
         alignment, groups, style, vertExag, origin, designStations, maxGap
       );
@@ -4176,7 +4319,8 @@ export function crossSectionComponentMeshes(
   origin = alignmentModelOrigin(alignment),
   asphaltMap = null,
   interpolateSlopeGaps = false,
-  terrainMesh = null
+  terrainMesh = null,
+  codedComponentOptions = null
 ) {
   const allSections = (alignment.crossSections || []).slice().sort((a, b) => a.station - b.station);
   const path = alignment.points || [];
@@ -4217,6 +4361,7 @@ export function crossSectionComponentMeshes(
   const designStations = collectDesignStations(allSections);
 
   const components = [];
+  const matchesStyle = createComponentStyleMatcher();
 
   // Filtrar estilos según el tipo de trabajo activo
   const workTypeConfig = workTypeStyles[activeWorkType] || workTypeStyles.highway;
@@ -4226,32 +4371,33 @@ export function crossSectionComponentMeshes(
 
   activeStyles.forEach(style => {
     const tracks = new Map();
+    const addSurface = (section, surface) => {
+      if (surface.points.length < 2) return;
+      const hasPointCodes = surface.points.some(point =>
+        (point.codes || []).length > 0 || Boolean(point.code)
+      );
+      if (hasPointCodes &&
+        (style.key === 'cut-slope' || style.key === 'fill-slope') &&
+        codedSlopeKind(
+          surface, section.station, alignment, sampleTerrain, vertExag, origin
+        ) === style.key) return;
+      const side = componentSide(surface);
+      const trackKey = `${componentTrackName(surface)}\u0000${side}`;
+      if (!tracks.has(trackKey)) tracks.set(trackKey, { side, sections: [] });
+      tracks.get(trackKey).sections.push({ station: section.station, surface });
+    };
+    const splitProfiles = style.key === 'fill-slope' || style.key === 'ground-fill';
     sectionsWithGutterWater.forEach(section => {
-      section.surfaces
-        .flatMap(surface =>
-          ['fill-slope', 'ground-fill'].includes(style.key)
-            ? splitClosedSectionProfiles(surface)
-            : [surface]
-        )
-        .filter(surface => {
-          if (surface.points.length < 2 || !matchesComponentStyle(style, surface)) return false;
-          const hasPointCodes = surface.points.some(point =>
-            (point.codes || []).length > 0 || Boolean(point.code)
+      section.surfaces.forEach(surface => {
+        if (surface.points.length < 2 || !matchesStyle(style, surface)) return;
+        if (splitProfiles) {
+          forEachSplitClosedSectionProfile(surface, candidate =>
+            addSurface(section, candidate)
           );
-          return !(
-            hasPointCodes &&
-            ['cut-slope', 'fill-slope'].includes(style.key) &&
-            codedSlopeKind(
-              surface, section.station, alignment, sampleTerrain, vertExag, origin
-            ) === style.key
-          );
-        })
-        .forEach(surface => {
-          const side = componentSide(surface);
-          const trackKey = `${componentTrackName(surface)}\u0000${side}`;
-          if (!tracks.has(trackKey)) tracks.set(trackKey, { side, sections: [] });
-          tracks.get(trackKey).sections.push({ station: section.station, surface });
-        });
+        } else {
+          addSurface(section, surface);
+        }
+      });
     });
 
     tracks.forEach(({ side, sections }) => {
@@ -4306,7 +4452,8 @@ export function crossSectionComponentMeshes(
         if (previous) {
           const gap = group.station - previous.station;
           const hasMissingStation = hasMissingIntermediateStation(previous.station, group.station);
-          if (gap > maxGap || (hasMissingStation && (
+          if (previous.surfaces.length !== group.surfaces.length ||
+            gap > maxGap || (hasMissingStation && (
             !interpolateStyleGaps || gap > maxSlopeInterpolationGap
           ))) {
             flushContiguous();
@@ -4361,17 +4508,20 @@ export function crossSectionComponentMeshes(
     });
   });
 
-  codedCorridorComponents(
-    alignment,
-    sectionsWithGutterWater,
-    activeStyles,
-    vertExag,
-    origin,
-    asphaltMap,
-    interpolateSlopeGaps,
-    maxSlopeInterpolationGap,
-    sampleTerrain
-  ).forEach(component => components.push(component));
+  if (codedComponentOptions !== false) {
+    codedCorridorComponents(
+      alignment,
+      sectionsWithGutterWater,
+      activeStyles,
+      vertExag,
+      origin,
+      asphaltMap,
+      interpolateSlopeGaps,
+      maxSlopeInterpolationGap,
+      sampleTerrain,
+      codedComponentOptions || {}
+    ).forEach(component => components.push(component));
+  }
 
   if (sampleTerrain) {
     terrainTieInComponents(
@@ -4548,14 +4698,64 @@ export function crossSectionRoadMarkings(alignment, vertExag = 1, origin = align
 }
 
 export function crossSectionSurfaceToMesh(alignment, namePattern, vertExag = 1, origin = alignmentModelOrigin(alignment)) {
-  const sections = (alignment.crossSections || [])
-    .map(section => ({
-      station: section.station,
-      surface: section.surfaces.find(item => namePattern.test(item.name))
-    }))
-    .filter(section => section.surface && section.surface.points.length >= 2)
+  const designSections = (alignment.crossSections || [])
+    .filter(section => Number.isFinite(section.station))
+    .slice()
     .sort((a, b) => a.station - b.station);
-  if (sections.length < 2) return null;
+  if (designSections.length < 2) return null;
+
+  const stationSteps = designSections.slice(1)
+    .map((section, index) => section.station - designSections[index].station)
+    .filter(step => step > 0)
+    .sort((a, b) => a - b);
+  const typicalStep = stationSteps.length
+    ? stationSteps[Math.floor(stationSteps.length / 2)]
+    : Infinity;
+  const maxGap = Number.isFinite(typicalStep) ? Math.max(typicalStep * 4, 40) : Infinity;
+  const sections = designSections.map(section => {
+    const candidates = [];
+    (section.surfaces || []).forEach(surface => {
+      if (typeof surface.name !== 'string' || !Array.isArray(surface.points) ||
+        !namePattern.test(surface.name) ||
+        surface.points.length < 2 ||
+        candidates.some(existing => sameSurfaceProfile(existing, surface))) return;
+      candidates.push(surface);
+    });
+    return {
+      station: section.station,
+      surface: candidates.length === 1 ? candidates[0] : null
+    };
+  });
+  const designStations = designSections.map(section => section.station);
+  const presentStations = sections.filter(section => section.surface)
+    .map(section => section.station);
+  const hasMissingIntermediateStation = createMissingStationChecker(
+    designStations,
+    presentStations
+  );
+  const runs = [];
+  let currentRun = [];
+  const flushRun = () => {
+    if (currentRun.length >= 2) runs.push(currentRun);
+    currentRun = [];
+  };
+  sections.forEach(section => {
+    if (!section.surface) {
+      flushRun();
+      return;
+    }
+    const previous = currentRun[currentRun.length - 1];
+    if (previous) {
+      const gap = section.station - previous.station;
+      if (gap <= 0 || gap > maxGap ||
+        hasMissingIntermediateStation(previous.station, section.station)) {
+        flushRun();
+      }
+    }
+    currentRun.push(section);
+  });
+  flushRun();
+  if (!runs.length) return null;
 
   const path = alignment.points || [];
   if (path.length < 2) return null;
@@ -4579,53 +4779,56 @@ export function crossSectionSurfaceToMesh(alignment, namePattern, vertExag = 1, 
   const colors = [];
   let minElevation = Infinity;
   let maxElevation = -Infinity;
-  sections.forEach(section => section.surface.points.forEach(point => {
+  runs.forEach(run => run.forEach(section => section.surface.points.forEach(point => {
     minElevation = Math.min(minElevation, point.elevation);
     maxElevation = Math.max(maxElevation, point.elevation);
-  }));
+  })));
   const range = Math.max(maxElevation - minElevation, 1);
   const low = new THREE.Color(0x687a4b);
   const middle = new THREE.Color(0x9ca86a);
   const high = new THREE.Color(0xb7aa8a);
 
-  sections.forEach((section, row) => {
-    const profile = section.surface.points.slice().sort((a, b) => a.offset - b.offset);
-    const minOffset = profile[0].offset;
-    const maxOffset = profile[profile.length - 1].offset;
-    const { position, tangent } = pathPointAt(section.station);
-    const right = alignmentOffsetVector(tangent, origin);
+  runs.forEach(run => {
+    const runStart = positions.length / 3;
+    run.forEach((section, row) => {
+      const profile = section.surface.points.slice().sort((a, b) => a.offset - b.offset);
+      const minOffset = profile[0].offset;
+      const maxOffset = profile[profile.length - 1].offset;
+      const { position, tangent } = pathPointAt(section.station);
+      const right = alignmentOffsetVector(tangent, origin);
 
-    for (let column = 0; column < columnCount; column++) {
-      const offset = THREE.MathUtils.lerp(minOffset, maxOffset, column / (columnCount - 1));
-      let next = profile.findIndex(point => point.offset >= offset);
-      if (next < 0) next = profile.length - 1;
-      const p1 = profile[Math.max(0, next - 1)];
-      const p2 = profile[next];
-      const span = p2.offset - p1.offset;
-      const t = span > 0 ? (offset - p1.offset) / span : 0;
-      const elevation = THREE.MathUtils.lerp(p1.elevation, p2.elevation, t)
-        + (section.surface.relative ? profileElevationAt(alignment, section.station) : 0);
-      positions.push(
-        position.x + right.x * offset - origin.x,
-        (elevation - origin.elevation) * vertExag,
-        position.y + right.y * offset - origin.y
-      );
-      const elevationT = THREE.MathUtils.clamp((elevation - minElevation) / range, 0, 1);
-      const color = elevationT < 0.6
-        ? low.clone().lerp(middle, elevationT / 0.6)
-        : middle.clone().lerp(high, (elevationT - 0.6) / 0.4);
-      colors.push(color.r, color.g, color.b);
-    }
-
-    if (row > 0) {
-      const previous = (row - 1) * columnCount;
-      const current = row * columnCount;
-      for (let column = 0; column < columnCount - 1; column++) {
-        const a = previous + column;
-        const b = current + column;
-        indices.push(a, b, a + 1, a + 1, b, b + 1);
+      for (let column = 0; column < columnCount; column++) {
+        const offset = THREE.MathUtils.lerp(minOffset, maxOffset, column / (columnCount - 1));
+        let next = profile.findIndex(point => point.offset >= offset);
+        if (next < 0) next = profile.length - 1;
+        const p1 = profile[Math.max(0, next - 1)];
+        const p2 = profile[next];
+        const span = p2.offset - p1.offset;
+        const t = span > 0 ? (offset - p1.offset) / span : 0;
+        const elevation = THREE.MathUtils.lerp(p1.elevation, p2.elevation, t)
+          + (section.surface.relative ? profileElevationAt(alignment, section.station) : 0);
+        positions.push(
+          position.x + right.x * offset - origin.x,
+          (elevation - origin.elevation) * vertExag,
+          position.y + right.y * offset - origin.y
+        );
+        const elevationT = THREE.MathUtils.clamp((elevation - minElevation) / range, 0, 1);
+        const color = elevationT < 0.6
+          ? low.clone().lerp(middle, elevationT / 0.6)
+          : middle.clone().lerp(high, (elevationT - 0.6) / 0.4);
+        colors.push(color.r, color.g, color.b, 1);
       }
-    }
+
+      if (row > 0) {
+        const previous = runStart + (row - 1) * columnCount;
+        const current = runStart + row * columnCount;
+        for (let column = 0; column < columnCount - 1; column++) {
+          const a = previous + column;
+          const b = current + column;
+          indices.push(a, b, a + 1, a + 1, b, b + 1);
+        }
+      }
+    });
   });
 
   const geometry = new THREE.BufferGeometry();
@@ -4641,7 +4844,7 @@ export function crossSectionSurfaceToMesh(alignment, namePattern, vertExag = 1, 
     side: THREE.DoubleSide
   });
   const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = sections[0].surface.name;
+  mesh.name = runs[0][0].surface.name;
   mesh.userData.source = 'LandXML CrossSectSurf';
   mesh.castShadow = true;
   mesh.receiveShadow = true;
