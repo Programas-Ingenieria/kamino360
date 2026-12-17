@@ -453,7 +453,15 @@ export function parseLandXML(sourceText) {
         .replace(/(\s[\w.-]+\s*=\s*)'([^']*)'/g, '$1"$2"');
     })
     : sourceText;
-  const result = { surfaces: [], alignments: [], profiles: [], roadways: [] };
+  const result = {
+    surfaces: [],
+    alignments: [],
+    profiles: [],
+    roadways: [],
+    featureLines: [],
+    solids: [],
+    pipeNetworks: []
+  };
   const sectionNameCache = new Map();
   const trackNameCache = new Map();
   const pointCodeCache = new Map();
@@ -466,14 +474,21 @@ export function parseLandXML(sourceText) {
   }
 
   // --- Superficies ---
-  const surfRegex = /<Surface\b[^>]*name="([^"]*)"[^>]*>([\s\S]*?)<\/Surface>/gi;
+  const surfRegex = /<Surface\b([^>]*)>([\s\S]*?)<\/Surface>/gi;
   let sm;
   while ((sm = surfRegex.exec(text)) !== null) {
-    const name = sm[1] || 'Surface';
+    const attrs = sm[1];
+    const name = (attrs.match(/\bname="([^"]*)"/i) || [])[1] || 'Surface';
     const body = sm[2];
+    const metadata = {
+      description: (attrs.match(/\b(?:desc|description)="([^"]*)"/i) || [])[1] || '',
+      type: (attrs.match(/\b(?:type|surfType)="([^"]*)"/i) || [])[1] || '',
+      layer: (attrs.match(/\blayer="([^"]*)"/i) || [])[1] || '',
+      state: (attrs.match(/\bstate="([^"]*)"/i) || [])[1] || ''
+    };
     const points = [];
     const idMap = {};
-    const pntsMatch = body.match(/<Pnts>([\s\S]*?)<\/Pnts>/i);
+    const pntsMatch = body.match(/<Pnts\b[^>]*>([\s\S]*?)<\/Pnts>/i);
     if (pntsMatch) {
       const pRegex = /<P\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/P>/gi;
       let pm;
@@ -486,9 +501,49 @@ export function parseLandXML(sourceText) {
         }
       }
     }
+    if (!points.length) {
+      const pntListMatch = body.match(/<PntList3D\b[^>]*>([\s\S]*?)<\/PntList3D>/i);
+      if (pntListMatch) {
+        const values = pntListMatch[1].trim().split(/\s+/).map(Number);
+        for (let index = 0; index + 2 < values.length; index += 3) {
+          if (![values[index], values[index + 1], values[index + 2]].every(Number.isFinite)) continue;
+          const id = String(points.length + 1);
+          points.push({
+            id,
+            x: values[index],
+            y: values[index + 1],
+            z: values[index + 2]
+          });
+          idMap[id] = points.length - 1;
+        }
+      }
+      if (!points.length) {
+        const pointRegex = /<(?:Pnt|Point)\b([^>]*)>([\s\S]*?)<\/(?:Pnt|Point)>/gi;
+        let pointMatch;
+        while ((pointMatch = pointRegex.exec(body)) !== null) {
+          const pointAttrs = pointMatch[1];
+          const pointBody = pointMatch[2];
+          const attrValue = name => (pointAttrs.match(new RegExp(`\\b${name}="([^"]*)"`, 'i')) || [])[1];
+          const attrCoordinate = name => Number(attrValue(name));
+          let x = attrCoordinate('x');
+          let y = attrCoordinate('y');
+          let z = attrCoordinate('z');
+          if (![x, y, z].every(Number.isFinite)) {
+            const coordinateMatch = pointBody.match(/<Coord\b[^>]*>([\s\S]*?)<\/Coord>/i);
+            const values = (coordinateMatch?.[1] || pointBody)
+              .trim().split(/\s+/).map(Number);
+            [x, y, z] = values;
+          }
+          if (![x, y, z].every(Number.isFinite)) continue;
+          const id = attrValue('id') || String(points.length + 1);
+          points.push({ id, x, y, z });
+          idMap[id] = points.length - 1;
+        }
+      }
+    }
     const faces = [];
     let hasHiddenFaces = false;
-    const facesMatch = body.match(/<Faces>([\s\S]*?)<\/Faces>/i);
+    const facesMatch = body.match(/<Faces\b[^>]*>([\s\S]*?)<\/Faces>/i);
     if (facesMatch) {
       const fRegex = /<F([^>]*)>([\s\S]*?)<\/F>/gi;
       let fm;
@@ -506,7 +561,175 @@ export function parseLandXML(sourceText) {
         }
       }
     }
-    if (points.length > 0) result.surfaces.push({ name, points, faces, hasHiddenFaces });
+    if (!faces.length) {
+      const triangleRegex = /<(?:F|Face|Triangle)\b([^>]*)>([\s\S]*?)<\/(?:F|Face|Triangle)>/gi;
+      let triangleMatch;
+      while ((triangleMatch = triangleRegex.exec(body)) !== null) {
+        const ids = triangleMatch[2].trim().split(/\s+/);
+        if (ids.length < 3) continue;
+        const indices = ids.slice(0, 3).map(id => idMap[id]);
+        if (indices.every(index => Number.isInteger(index))) faces.push(indices);
+      }
+    }
+    if (points.length > 0) {
+      const searchableMetadata = [
+        name,
+        metadata.description,
+        metadata.type,
+        metadata.layer,
+        metadata.state
+      ].join(' ');
+      const isGradingSurface = /(?:explanaci[oó]n|plataforma|grading|grade|terrapl[eé]n|subrasante|relleno|desmonte|finished\s*ground|existing\s*ground)/i
+        .test(searchableMetadata);
+      result.surfaces.push({
+        name,
+        points,
+        faces,
+        hasHiddenFaces,
+        ...metadata,
+        isGradingSurface
+      });
+    }
+  }
+
+  const attributeValue = (attrs, name) =>
+    (attrs.match(new RegExp(`\\b${name}="([^"]*)"`, 'i')) || [])[1] || '';
+
+  const parsePointList = body => {
+    const list = body.match(/<PntList3D\b[^>]*>([\s\S]*?)<\/PntList3D>/i);
+    if (!list) return [];
+    const values = list[1].trim().split(/\s+/).map(Number);
+    const points = [];
+    for (let index = 0; index + 2 < values.length; index += 3) {
+      if (![values[index], values[index + 1], values[index + 2]].every(Number.isFinite)) continue;
+      points.push({ x: values[index], y: values[index + 1], z: values[index + 2] });
+    }
+    return points;
+  };
+
+  const featureRegex = /<FeatureLine\b([^>]*)>([\s\S]*?)<\/FeatureLine>/gi;
+  let featureMatch;
+  while ((featureMatch = featureRegex.exec(text)) !== null) {
+    const attrs = featureMatch[1];
+    const points = parsePointList(featureMatch[2]);
+    if (points.length < 2) continue;
+    result.featureLines.push({
+      name: attributeValue(attrs, 'name') || 'Feature Line',
+      description: attributeValue(attrs, 'desc') || attributeValue(attrs, 'description'),
+      type: attributeValue(attrs, 'type') || attributeValue(attrs, 'featureType'),
+      layer: attributeValue(attrs, 'layer'),
+      points
+    });
+  }
+
+  const solidRegex = /<Solid\b([^>]*)>([\s\S]*?)<\/Solid>/gi;
+  let solidMatch;
+  while ((solidMatch = solidRegex.exec(text)) !== null) {
+    const attrs = solidMatch[1];
+    const body = solidMatch[2];
+    const points = parsePointList(body);
+    const faces = [];
+    const faceRegex = /<(?:F|Face|Triangle)\b[^>]*>([\s\S]*?)<\/(?:F|Face|Triangle)>/gi;
+    let faceMatch;
+    while ((faceMatch = faceRegex.exec(body)) !== null) {
+      const ids = faceMatch[1].trim().split(/\s+/).map(Number);
+      if (ids.length >= 3 && ids.slice(0, 3).every(Number.isInteger)) {
+        faces.push(ids.slice(0, 3).map(index => index - 1));
+      }
+    }
+    if (points.length < 3) continue;
+    result.solids.push({
+      name: attributeValue(attrs, 'name') || 'Solid',
+      description: attributeValue(attrs, 'desc') || attributeValue(attrs, 'description'),
+      type: attributeValue(attrs, 'type') || attributeValue(attrs, 'solidType'),
+      layer: attributeValue(attrs, 'layer'),
+      points,
+      faces
+    });
+  }
+
+  const pipeNetworkRegex = /<PipeNetwork\b([^>]*)>([\s\S]*?)<\/PipeNetwork>/gi;
+  let networkMatch;
+  while ((networkMatch = pipeNetworkRegex.exec(text)) !== null) {
+    const networkAttrs = networkMatch[1];
+    const body = networkMatch[2];
+    const pipes = [];
+    const pipeRegex = /<Pipe\b([^>]*)>([\s\S]*?)<\/Pipe>/gi;
+    let pipeMatch;
+    while ((pipeMatch = pipeRegex.exec(body)) !== null) {
+      const attrs = pipeMatch[1];
+      const pipeBody = pipeMatch[2];
+      const points = parsePointList(pipeBody);
+      if (!points.length) {
+        const parseChildPoint = tag => {
+          const match = pipeBody.match(
+            new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i')
+          );
+          if (!match) return null;
+          const text = match[1];
+          const coordinate = text.match(/<Coord\b[^>]*>([\s\S]*?)<\/Coord>/i);
+          const point = text.match(/<(?:Pnt|Point)\b[^>]*>([\s\S]*?)<\/(?:Pnt|Point)>/i);
+          const values = (coordinate?.[1] || point?.[1] || text)
+            .trim().split(/\s+/).map(Number);
+          if (values.length < 2 || !values.slice(0, 2).every(Number.isFinite)) return null;
+          return { x: values[0], y: values[1], z: Number.isFinite(values[2]) ? values[2] : 0 };
+        };
+        const startPoint = parseChildPoint('Start');
+        const endPoint = parseChildPoint('End');
+        if (startPoint) points.push(startPoint);
+        if (endPoint) points.push(endPoint);
+      }
+      const start = points[0] || null;
+      const end = points[points.length - 1] || null;
+      if (!start || !end) continue;
+      pipes.push({
+        name: attributeValue(attrs, 'name') || `Pipe ${pipes.length + 1}`,
+        type: attributeValue(attrs, 'type') || attributeValue(attrs, 'pipeType'),
+        size: attributeValue(attrs, 'size') || attributeValue(attrs, 'diameter'),
+        material: attributeValue(attrs, 'material'),
+        slope: attributeValue(attrs, 'slope'),
+        length: attributeValue(attrs, 'length'),
+        upstreamInvert: attributeValue(attrs, 'upstreamInvert') ||
+          attributeValue(attrs, 'invertStart'),
+        downstreamInvert: attributeValue(attrs, 'downstreamInvert') ||
+          attributeValue(attrs, 'invertEnd'),
+        start,
+        end
+      });
+    }
+    const structures = [];
+    const structureRegex = /<(?:Structure|Struct)\b([^>]*)>([\s\S]*?)<\/(?:Structure|Struct)>/gi;
+    let structureMatch;
+    while ((structureMatch = structureRegex.exec(body)) !== null) {
+      const attrs = structureMatch[1];
+      const structureBody = structureMatch[2];
+      const center = structureBody.match(/<Center\b[^>]*>([\s\S]*?)<\/Center>/i);
+      const values = (center?.[1] || '').trim().split(/\s+/).map(Number);
+      if (values.length < 2 || !values.slice(0, 2).every(Number.isFinite)) continue;
+      structures.push({
+        name: attributeValue(attrs, 'name') || `Structure ${structures.length + 1}`,
+        type: attributeValue(attrs, 'type') || attributeValue(attrs, 'structureType'),
+        rimElevation: attributeValue(attrs, 'rimElevation') ||
+          attributeValue(attrs, 'rim'),
+        sumpElevation: attributeValue(attrs, 'sumpElevation') ||
+          attributeValue(attrs, 'sump'),
+        invertElevation: attributeValue(attrs, 'invertElevation') ||
+          attributeValue(attrs, 'invert'),
+        x: values[0],
+        y: values[1],
+        z: Number.isFinite(values[2]) ? values[2] : 0
+      });
+    }
+    if (pipes.length || structures.length) {
+      result.pipeNetworks.push({
+        name: attributeValue(networkAttrs, 'name') || 'Pipe Network',
+        description: attributeValue(networkAttrs, 'desc') ||
+          attributeValue(networkAttrs, 'description'),
+        type: attributeValue(networkAttrs, 'type'),
+        pipes,
+        structures
+      });
+    }
   }
 
   // --- Alineamientos ---

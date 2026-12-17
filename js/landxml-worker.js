@@ -1,4 +1,4 @@
-import { decodeLandXML, parseLandXML } from './landxml-parser.js?v=20261215-9';
+import { decodeLandXML, parseLandXML } from './landxml-parser.js?v=20261216-13';
 
 self.onmessage = async event => {
   try {

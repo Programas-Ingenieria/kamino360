@@ -2,13 +2,13 @@ import {
   parseLandXML,
   resampleCrossSectionsAtInterval,
   sampleProfileAtStation
-} from './landxml-parser.js?v=20261215-9';
+} from './landxml-parser.js?v=20261216-13';
 export { parseLandXML, corridorComponentStyles };
 export { resampleCrossSectionsAtInterval };
 
 import * as THREE from 'three';
 import { Water as Water2 } from 'three/addons/objects/Water2.js';
-import { addMarkingRibbons, DEFAULT_EDGE_INSET, resolveRoadMarkingSpec } from './markings.js?v=20261207-8';
+import { addMarkingRibbons, DEFAULT_EDGE_INSET, resolveRoadMarkingSpec } from './markings.js?v=20261216-6';
 
 let water2RenderInProgress = false;
 const WATER2_REFRESH_INTERVAL = 8;
@@ -247,6 +247,7 @@ export function surfaceToMesh(surface, vertExag = 1, modelOrigin = null, options
   mesh.name = surface.name || 'Superficie LandXML';
   mesh.userData.source = 'LandXML TIN';
   mesh.userData.coordinateOrigin = { x: cx, y: cy };
+  mesh.userData.coordinateElevation = cz;
   mesh.userData.filteredTriangles = faces.length - renderFaces.length;
   if (farGroups.length && visibleFaceCount > 0) {
     const mainIndexCount = visibleFaceCount * 3;
@@ -355,6 +356,9 @@ export function profileToPoints(profile) {
 }
 
 function designProfile(alignment) {
+  if (alignment.corridorReferenceProfile?.points?.length) {
+    return alignment.corridorReferenceProfile;
+  }
   if (alignment.externalProfile?.points?.length) return alignment.externalProfile;
   const profiles = alignment.profiles || [];
   return profiles.find(profile => /rs|rasante|design|proyecto/i.test(profile.name)) || profiles[0];
@@ -478,6 +482,7 @@ const componentTextureSeeds = {
   sand: 27,
   'natural-soil': 28,
   concrete: 41,
+  'rigid-concrete-pavement': 1441,
   'concrete-floor': 42,
   'concrete-painted': 44,
   'concrete-moss': 45,
@@ -608,8 +613,6 @@ const suppliedSurfaceTextureFiles = {
   'shell-gravel': 'miu_shell_floor_01_diff_4k.jpg',
   'snow-floor': 'miu_snow_floor_diff_4k.jpg',
   'grass-ground': 'miu_grass_ground_diff_4k.jpg',
-  'concrete-pavers': 'miu_concrete_pavers_diff_1k.jpg',
-  'concrete-pavement': 'miu_concrete_pavers_diff_1k.jpg',
   afirmado: 'miu_gravel_sandy_diff_1k.jpg',
   earth: 'miu_soil_diff_1k.jpg',
   'borrow-earth': 'miu_gravel_sandy_diff_1k.jpg',
@@ -874,6 +877,47 @@ function componentSurfaceTexture(family) {
       context.lineTo(size, y + (random() - 0.5) * 6);
       context.stroke();
     }
+  } else if (family === 'rigid-concrete-pavement') {
+    context.fillStyle = '#aeb1b0';
+    context.fillRect(0, 0, size, size);
+    speckles(900, 4, 18, ['#9da19f', '#c4c6c3', '#a5a9a7'], 0.035, 0.12);
+    speckles(7200, 0.35, 1.2, ['#858a88', '#d2d4d1', '#9ba09d'], 0.06, 0.2);
+    context.lineWidth = 0.55;
+    for (let y = 1; y < size; y += 5) {
+      context.strokeStyle = random() > 0.5
+        ? 'rgba(77,81,80,0.075)'
+        : 'rgba(236,237,233,0.09)';
+      context.beginPath();
+      context.moveTo(0, y);
+      for (let x = 0; x < size; x += 64) {
+        context.lineTo(x + 64, y + (random() - 0.5) * 1.2);
+      }
+      context.stroke();
+    }
+    context.strokeStyle = 'rgba(57,61,60,0.42)';
+    context.lineWidth = 1.2;
+    context.beginPath();
+    context.moveTo(0, 0);
+    context.lineTo(0, size);
+    context.moveTo(size, 0);
+    context.lineTo(size, size);
+    context.moveTo(0, 0);
+    context.lineTo(size, 0);
+    context.moveTo(0, size);
+    context.lineTo(size, size);
+    context.stroke();
+    context.strokeStyle = 'rgba(235,236,232,0.24)';
+    context.lineWidth = 0.7;
+    context.beginPath();
+    context.moveTo(2, 0);
+    context.lineTo(2, size);
+    context.moveTo(size - 2, 0);
+    context.lineTo(size - 2, size);
+    context.moveTo(0, 2);
+    context.lineTo(size, 2);
+    context.moveTo(0, size - 2);
+    context.lineTo(size, size - 2);
+    context.stroke();
   } else if (family === 'ceramic') {
     context.fillStyle = '#aaa69c';
     context.fillRect(0, 0, size, size);
@@ -1110,6 +1154,7 @@ function componentSurfaceTexture(family) {
   texture.wrapT = THREE.RepeatWrapping;
   texture.anisotropy = 8;
   texture.colorSpace = THREE.SRGBColorSpace;
+  if (family === 'rigid-concrete-pavement') texture.repeat.set(0.5, 0.5);
   componentTextures.set(family, texture);
   return texture;
 }
@@ -1256,6 +1301,7 @@ function componentRoughnessTexture(family) {
   texture.generateMipmaps = true;
   texture.anisotropy = 8;
   texture.colorSpace = THREE.NoColorSpace;
+  if (family === 'rigid-concrete-pavement') texture.repeat.set(0.5, 0.5);
   texture.needsUpdate = true;
   componentRoughnessTextures.set(family, texture);
   return texture;
@@ -1340,6 +1386,19 @@ function componentBumpTexture(family) {
         context.stroke();
       }
     }
+  } else if (family === 'rigid-concrete-pavement') {
+    context.strokeStyle = '#686868';
+    context.lineWidth = 1.3;
+    context.beginPath();
+    context.moveTo(0, 0);
+    context.lineTo(0, size);
+    context.moveTo(size, 0);
+    context.lineTo(size, size);
+    context.moveTo(0, 0);
+    context.lineTo(size, 0);
+    context.moveTo(0, size);
+    context.lineTo(size, size);
+    context.stroke();
   } else if (family === 'wood') {
     context.strokeStyle = 'rgba(48,35,25,0.28)';
     context.lineWidth = 2;
@@ -1357,6 +1416,7 @@ function componentBumpTexture(family) {
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.anisotropy = 8;
+  if (family === 'rigid-concrete-pavement') texture.repeat.set(0.5, 0.5);
   componentBumpTextures.set(family, texture);
   return texture;
 }
@@ -1379,6 +1439,7 @@ function componentTextureFamily(style) {
   if (style.key === 'concrete-debris') return 'concrete-debris';
   if (style.key === 'concrete-gravel') return 'concrete-gravel';
   if (style.key === 'concrete-rock') return 'concrete-rock';
+  if (style.key === 'rigid-pavement') return 'rigid-concrete-pavement';
   if (style.key === 'concrete-terrazzo') return 'concrete-terrazzo';
   if (style.key === 'concrete-stone') return 'concrete-stone';
   if (['gutter', 'wall-footing', 'wall-coping', 'wall-toe', 'concrete'].includes(style.key)) return 'concrete';
@@ -1431,7 +1492,8 @@ export const corridorMaterialPresets = [
   { key: 'concrete-pavers', label: 'Adoquín de concreto', color: 0xaaa9a2, textureFamily: 'concrete-pavers', roughness: 0.84, bumpScale: 0.032 },
   { key: 'brick-pavement', label: 'Adoquín / Emboquillado', color: 0x9f5a43, textureFamily: 'brick-pavement', roughness: 0.88, bumpScale: 0.035 },
   { key: 'stone-wall', label: 'Piedra de muro', color: 0x918575, textureFamily: 'stone-wall', roughness: 0.92, bumpScale: 0.05 },
-  { key: 'concrete-pavement', label: 'Pavimento de concreto', color: 0xa9aaa4, textureFamily: 'concrete-pavement', roughness: 0.86, bumpScale: 0.028 },
+  { key: 'concrete-pavement', label: 'Pavimento semirrígido', color: 0xa9aaa4, textureFamily: 'concrete-pavement', roughness: 0.86, bumpScale: 0.012 },
+  { key: 'rigid-pavement', label: 'Pavimento rígido de concreto', color: 0xb9bbb8, textureFamily: 'rigid-concrete-pavement', roughness: 0.92, bumpScale: 0.008 },
   { key: 'clay-roof-tiles', label: 'Tejas / Enchape cerámico', color: 0xb56d45, textureFamily: 'clay-roof-tiles', roughness: 0.72, bumpScale: 0.025 },
   { key: 'wall-paint', label: 'Pintura de muro', color: 0xd5cfbf, roughness: 0.91 },
   { key: 'water', label: 'Agua', ...waterMaterialProperties },
@@ -1615,6 +1677,8 @@ function componentTileSize(textureFamily, style) {
   if (style.key === 'wall') return WALL_PANEL_LENGTH_METERS;
   if (textureFamily === 'water') return 7;
   if (['base', 'subbase', 'subgrade', 'aggregate', 'compacted-gravel', 'river-gravel', 'sandy-gravel'].includes(textureFamily)) return 1.2;
+  if (textureFamily === 'concrete-pavement') return 18.0;
+  if (textureFamily === 'rigid-concrete-pavement') return 2.0;
   if (textureFamily === 'concrete' || String(textureFamily).startsWith('concrete-') || ['plaster', 'stucco', 'terrazzo'].includes(textureFamily)) return 2.0;
   if (['asphalt', 'asphalt-weathered', 'asphalt-new', 'asphalt-floor', 'asphalt-snow'].includes(textureFamily)) return 2.5;
   if (textureFamily === 'sand') return 4.0;
@@ -2132,7 +2196,7 @@ function componentMaterial(style, asphaltMap, surfaceMap, hasWallTexture) {
     : hasAsphaltMap ? 0.015
       : ['cut-slope', 'ground-removed'].includes(style.key) ? 0.075
         : ['base', 'subbase', 'subgrade', 'aggregate'].includes(textureFamily) ? 0.022
-          : textureFamily === 'concrete' ? 0.012
+          : ['concrete', 'concrete-pavement', 'rigid-concrete-pavement'].includes(textureFamily) ? 0.01
             : bumpFamily ? 0.035 : 0;
   const material = new THREE.MeshStandardMaterial({
     color: hasWallTexture || hasAsphaltMap || hasSuppliedTexture ||
@@ -4569,6 +4633,41 @@ function topElevationAt(points, offset) {
   const span = b.offset - a.offset;
   const t = span > 0 ? THREE.MathUtils.clamp((offset - a.offset) / span, 0, 1) : 0;
   return THREE.MathUtils.lerp(a.elevation, b.elevation, t);
+}
+
+export function roadSurfaceElevationAt(alignment, station, offset) {
+  const sections = (alignment?.crossSections || [])
+    .slice()
+    .filter(section => Number.isFinite(section.station))
+    .sort((a, b) => a.station - b.station);
+  if (!sections.length) return null;
+
+  const elevationAtSection = section => {
+    const profileElevation = profileElevationAt(alignment, section.station);
+    const points = section.surfaces
+      .filter(surface => /asfalto|asphalt|pavimento|concreto.?pavimento|corredor.?general|^top$/i.test(surface.name))
+      .flatMap(surface => surface.points.map(point => ({
+        offset: point.offset,
+        elevation: point.elevation + (surface.relative ? profileElevation : 0)
+      })));
+    return points.length ? topElevationAt(points, offset) : null;
+  };
+
+  if (station <= sections[0].station) return elevationAtSection(sections[0]);
+  if (station >= sections[sections.length - 1].station) return elevationAtSection(sections[sections.length - 1]);
+
+  let next = sections.findIndex(section => section.station >= station);
+  if (next < 1) next = 1;
+  const before = sections[next - 1];
+  const after = sections[next];
+  const span = after.station - before.station;
+  const t = span > 0 ? THREE.MathUtils.clamp((station - before.station) / span, 0, 1) : 0;
+  const elevationBefore = elevationAtSection(before);
+  const elevationAfter = elevationAtSection(after);
+  if (elevationBefore !== null && elevationAfter !== null) {
+    return THREE.MathUtils.lerp(elevationBefore, elevationAfter, t);
+  }
+  return elevationBefore ?? elevationAfter;
 }
 
 export function crossSectionRoadMarkings(alignment, vertExag = 1, origin = alignmentModelOrigin(alignment), markingOptions = {}) {

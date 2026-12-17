@@ -3,15 +3,24 @@ import { PointerLockControls } from 'three/addons/controls/PointerLockControls.j
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { clone as cloneWithSkeletons } from 'three/addons/utils/SkeletonUtils.js';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import {
   parseLandXML, surfaceToMesh, alignmentToPoints, profileToPoints,
   alignmentModelOrigin, crossSectionSurfaceToMesh, crossSectionComponentMeshes, crossSectionRoadMarkings,
-  surfaceModelOrigin, profileElevationAt, roadFootprintIndex, trimSurfaceMeshToRoad, corridorComponentStyles,
+  surfaceModelOrigin, profileElevationAt, roadSurfaceElevationAt, roadFootprintIndex, trimSurfaceMeshToRoad, corridorComponentStyles,
   corridorSlopeStyleKey,
   corridorMaterialPresets, applyCorridorMaterialPreset, resetCorridorComponentMaterial,
   resampleCrossSectionsAtInterval
-} from './landxml.js?v=20261215-16';
-import { addMarkingRibbons, DEFAULT_EDGE_INSET, resolveRoadMarkingSpec } from './markings.js?v=20261207-8';
+} from './landxml.js?v=20261216-5';
+import {
+  addMarkingRibbons, buildManualRoadMarkingShapes, DEFAULT_EDGE_INSET, MARKING_COLORS,
+  markingRibbonMaterial, roadMarkingFrameAtStation,
+  MANUAL_ROAD_MARKING_TYPES, manualRoadMarkingFootprint,
+  pedestrianCrossingDepthForStripeCount, resolveRoadMarkingSpec,
+  SPEED_LIMIT_RING_SEGMENTS
+} from './markings.js?v=20261216-33';
 import { parseDXF, dxfToSurfaces, dxfToAlignments } from './dxf.js';
 import { loadAlignmentCSV, loadGLTFFile, loadGLTFUrl } from './loaders.js?v=20261214-2';
 import {
@@ -37,14 +46,14 @@ import {
   guardrailLateralOffset,
   roadSideSign
 } from './roadside-placement.js?v=20261214-2';
-import { DriveController } from './drive.js?v=20261206-186';
+import { DriveController } from './drive.js?v=20261216-2';
 import { RouteSectionView } from './route-section-view.js?v=20261208-19';
 import { LongitudinalProfileView } from './longitudinal-profile.js?v=20261208-26';
 import { createWorldImagery } from './satellite.js?v=20261203-1';
 import {
   exportProjectDocument, getRecentProject, importProjectDocument,
   listRecentProjects, projectFilesToMap, saveRecentProject
-} from './project-files.js?v=20261203-2';
+} from './project-files.js?v=20261216-3';
 
 const $ = id => document.getElementById(id);
 
@@ -113,6 +122,7 @@ let activeElementBaselineKey = null;
 let savedActiveElementBaselineKey = null;
 const corridorElementConfigurations = new Map();
 const corridorFrequencyProposals = new Map();
+const corridorReferenceProfileOverrides = new Map();
 const corridorFrequencyRenderCache = new WeakMap();
 let currentRoadwayName = '';
 let importedCorridorProfiles = [];
@@ -125,6 +135,46 @@ const pathSamplingCache = new WeakMap();
 let activeSurfaceData = null;
 let activePath = [];
 const importedAlignmentLines = [];
+const importedFeatureLines = [];
+const importedSolids = [];
+const importedPipeNetworks = [];
+let alignmentLabelRoot = null;
+const alignmentStyleSettings = new Map();
+const alignmentLabelSettings = new Map();
+const DEFAULT_ALIGNMENT_STYLE = {
+  color: '#00a9c7',
+  lineType: 'solid',
+  lineWidth: 2
+};
+const DEFAULT_ALIGNMENT_LABEL_STYLE = {
+  interval: 20,
+  offset: 0,
+  color: '#111111',
+  visible: true
+};
+const surveyPointGroups = [];
+const surveyPointsRoot = new THREE.Group();
+surveyPointsRoot.name = 'Puntos topográficos importados';
+surveyPointsRoot.userData.toolspaceKey = 'survey-points:all';
+let nextSurveyPointGroupId = 1;
+let surveyPointEditorRenderedGroupKey = null;
+let surveyPointEditorPage = 0;
+let surveyPointEditorSearch = '';
+const surveyPointEditorDrafts = new Map();
+const SURVEY_POINT_EDITOR_PAGE_SIZE = 50;
+const surveyPointStyleSettings = new Map();
+const SURVEY_POINT_LABEL_LIMIT = 5000;
+let surveyPointSelectionMesh = null;
+const surveyPointMarkerTextures = new Map();
+const DEFAULT_SURVEY_POINT_STYLE = {
+  markerStyle: 'topographic',
+  labelStyle: 'id-elevation-description',
+  shrinkOnZoom: true,
+  markerColor: '#b6a500',
+  idColor: '#111111',
+  elevationColor: '#168b20',
+  descriptionColor: '#1834be'
+};
 function clearImportedAlignmentLines() {
   importedAlignmentLines.forEach(line => {
     scene.remove(line);
@@ -132,16 +182,103 @@ function clearImportedAlignmentLines() {
     line.material.dispose();
   });
   importedAlignmentLines.length = 0;
+  clearAlignmentLabels();
+}
+
+function clearImportedLandXMLEntities() {
+  const selectedEntity = [...importedFeatureLines, ...importedSolids, ...importedPipeNetworks]
+    .some(object => object === selectedObject || object.getObjectById(selectedObject?.id) === selectedObject);
+  if (selectedEntity) clearSelection();
+  [importedFeatureLines, importedSolids, importedPipeNetworks].forEach(collection => {
+    collection.forEach(object => {
+      scene.remove(object);
+      object.traverse?.(child => {
+        child.geometry?.dispose();
+        if (Array.isArray(child.material)) {
+          child.material.forEach(material => material.dispose());
+        } else {
+          child.material?.dispose();
+        }
+      });
+    });
+    collection.length = 0;
+  });
+}
+
+function normalizeAlignmentStyle(style = {}) {
+  const color = typeof style.color === 'string' && /^#[0-9a-f]{6}$/i.test(style.color)
+    ? style.color
+    : DEFAULT_ALIGNMENT_STYLE.color;
+  const lineType = ['solid', 'dashed', 'dotted'].includes(style.lineType)
+    ? style.lineType
+    : DEFAULT_ALIGNMENT_STYLE.lineType;
+  const lineWidth = Number.isFinite(style.lineWidth)
+    ? THREE.MathUtils.clamp(style.lineWidth, 1, 20)
+    : DEFAULT_ALIGNMENT_STYLE.lineWidth;
+  return { color, lineType, lineWidth };
+}
+
+function createAlignmentLineObject(points, style = DEFAULT_ALIGNMENT_STYLE) {
+  const normalized = normalizeAlignmentStyle(style);
+  const positions = [];
+  points.forEach(point => positions.push(point.x, point.y, point.z));
+  const geometry = new LineGeometry().setPositions(positions);
+  const material = new LineMaterial({
+    color: normalized.color,
+    linewidth: normalized.lineWidth,
+    transparent: true,
+    opacity: 0.9,
+    dashed: normalized.lineType !== 'solid',
+    dashScale: 1,
+    dashSize: normalized.lineType === 'dotted' ? 0.12 : 1,
+    gapSize: normalized.lineType === 'dotted' ? 0.28 : 1,
+    resolution: new THREE.Vector2(window.innerWidth, window.innerHeight)
+  });
+  const line = new Line2(geometry, material);
+  line.computeLineDistances();
+  return line;
+}
+
+function applyAlignmentLineStyle(line, style) {
+  if (!line?.material) return;
+  const normalized = normalizeAlignmentStyle(style);
+  line.material.color.set(normalized.color);
+  line.material.linewidth = normalized.lineWidth;
+  line.material.dashed = normalized.lineType !== 'solid';
+  line.material.dashSize = normalized.lineType === 'dotted' ? 0.12 : 1;
+  line.material.gapSize = normalized.lineType === 'dotted' ? 0.28 : 1;
+  line.material.resolution.set(window.innerWidth, window.innerHeight);
+  line.material.needsUpdate = true;
+  line.computeLineDistances();
+}
+
+function alignmentStyleForKey(key) {
+  return normalizeAlignmentStyle(
+    alignmentStyleSettings.get(key) || alignmentStyleSettings.get('alignment:all')
+  );
+}
+
+function applyAlignmentStyleToActive() {
+  const key = getAlignmentToolspaceKey(activeAlignment);
+  const style = alignmentStyleForKey(key);
+  drive.setLineStyle(style);
+  if (alignmentLabelRoot) {
+    alignmentLabelRoot.userData.alignmentStyle = style;
+  }
 }
 
 function addImportedAlignmentLine(points, name) {
   if (!Array.isArray(points) || points.length < 2) return;
-  const line = new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints(points),
-    new THREE.LineBasicMaterial({ color: 0x4a90d9, transparent: true, opacity: 0.9 })
-  );
+  const style = alignmentStyleForKey('alignment:all');
+  const line = createAlignmentLineObject(points, style);
   line.name = `Alineamiento - ${name}`;
   line.userData.source = 'Imported Alignment';
+  line.userData.properties = entityProperties({
+    Nombre: name,
+    'Puntos de geometría': points.length,
+    'Progresiva inicial': points[0]?.station,
+    'Progresiva final': points.at(-1)?.station
+  });
   line.visible = $('chkShowAlign')?.checked ?? true;
   scene.add(line);
   importedAlignmentLines.push(line);
@@ -230,6 +367,18 @@ function originForData(data) {
   if (alignment) return useModelOrigin(alignmentModelOrigin(alignment));
   const surface = data.surfaces?.[0];
   if (surface?.points?.length) return useModelOrigin(surfaceModelOrigin(surface));
+  const featurePoint = data.featureLines?.[0]?.points?.[0];
+  const solidPoint = data.solids?.[0]?.points?.[0];
+  const pipePoint = data.pipeNetworks?.[0]?.pipes?.[0]?.start;
+  const structure = data.pipeNetworks?.[0]?.structures?.[0];
+  const candidate = featurePoint || solidPoint || pipePoint || structure;
+  if (candidate) {
+    return useModelOrigin({
+      x: candidate.x,
+      y: candidate.y,
+      elevation: candidate.z
+    });
+  }
   return null;
 }
 
@@ -313,6 +462,12 @@ function setImportedCorridorData(
     .filter(alignment => alignment.points?.length > 1)
     .map((alignment, index) => {
       const key = corridorBaselineKey(alignment, sourceName, index);
+      const selectedProfileName = corridorReferenceProfileOverrides.get(key);
+      const selectedProfile = alignment.profiles?.find(profile =>
+        profile.name === selectedProfileName
+      );
+      if (selectedProfile) alignment.corridorReferenceProfile = selectedProfile;
+      else if (selectedProfileName) corridorReferenceProfileOverrides.delete(key);
       return {
         key,
         alignment,
@@ -336,7 +491,13 @@ function copyElementConfigs(configs) {
         ...config,
         colorOverrides: config.colorOverrides && typeof config.colorOverrides === 'object'
           ? { ...config.colorOverrides }
-          : config.colorOverrides
+          : config.colorOverrides,
+        laneOffsets: config.laneOffsets && typeof config.laneOffsets === 'object'
+          ? { ...config.laneOffsets }
+          : config.laneOffsets,
+        heightOffsets: config.heightOffsets && typeof config.heightOffsets === 'object'
+          ? { ...config.heightOffsets }
+          : config.heightOffsets
       }))
     : [];
 }
@@ -623,6 +784,8 @@ const surfaceMaterialStyleBaselines = new WeakMap();
 const surfaceMeshQualityBaselines = new WeakMap();
 let activeSurfaceStyle = 'realistic';
 let surfaceDetailLevel = 'auto';
+let surfaceContourInterval = 1;
+const surfaceContourIntervals = new Map();
 let isDriveViewRendering = false;
 let hasImportedSurface = false;
 let satelliteOverlay = null;
@@ -634,6 +797,14 @@ function getImportedSurfaceMeshes() {
   )));
 }
 
+function getImportedCorridorSurface() {
+  return [terrainMesh, ...retainedTerrainMeshes].find(mesh =>
+    mesh?.userData?.source === 'LandXML TIN' &&
+    (/corredor|corridor/i.test(mesh.name || '') ||
+      (corridorBaselines.length > 0 && /^top$/i.test(mesh.name || '')))
+  ) || null;
+}
+
 function getSurfaceMaterials(mesh) {
   const materials = Array.isArray(mesh.material) ? [...mesh.material] : [mesh.material];
   if (mesh === terrainMesh && satelliteOverlay?.mesh === mesh) {
@@ -642,8 +813,141 @@ function getSurfaceMaterials(mesh) {
   return Array.from(new Set(materials.filter(Boolean)));
 }
 
+function disposeSurfaceContourOverlay(mesh) {
+  const overlay = mesh.userData?.contourOverlay;
+  if (!overlay) return;
+  overlay.children.forEach(child => {
+    child.geometry?.dispose();
+    child.material?.map?.dispose();
+    child.material?.dispose();
+  });
+  overlay.clear();
+  overlay.removeFromParent();
+  delete mesh.userData.contourOverlay;
+}
+
+function createSurfaceContourLabelTexture(text) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 96;
+  const context = canvas.getContext('2d');
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.font = '700 42px Segoe UI, sans-serif';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillStyle = '#202526';
+  context.fillText(text, canvas.width / 2, canvas.height / 2);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function createSurfaceContourOverlay(mesh, interval) {
+  disposeSurfaceContourOverlay(mesh);
+  const position = mesh.geometry?.attributes?.position;
+  const index = mesh.geometry?.index;
+  if (!position || !index || interval <= 0) return null;
+  const verticalExaggeration = Number.parseFloat($('vertExag')?.value) || 1;
+  const localInterval = interval * verticalExaggeration;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < position.count; i += 1) {
+    minY = Math.min(minY, position.getY(i));
+    maxY = Math.max(maxY, position.getY(i));
+  }
+  if (!Number.isFinite(minY) || !Number.isFinite(maxY) ||
+      maxY - minY < localInterval * 0.25) {
+    return null;
+  }
+  const segments = [];
+  const labels = new Map();
+  const firstLevel = Math.ceil(minY / localInterval) * localInterval;
+  const addIntersection = (level, a, b) => {
+    const da = a.y - level;
+    const db = b.y - level;
+    if (da * db > 0) return null;
+    const span = b.y - a.y;
+    const t = Math.abs(span) > 1e-9 ? THREE.MathUtils.clamp((level - a.y) / span, 0, 1) : 0;
+    return new THREE.Vector3(
+      THREE.MathUtils.lerp(a.x, b.x, t),
+      level,
+      THREE.MathUtils.lerp(a.z, b.z, t)
+    );
+  };
+  for (let level = firstLevel;
+    level <= maxY + localInterval * 0.001;
+    level += localInterval) {
+    const levelSegments = [];
+    for (let face = 0; face < index.count; face += 3) {
+      const a = new THREE.Vector3().fromBufferAttribute(position, index.getX(face));
+      const b = new THREE.Vector3().fromBufferAttribute(position, index.getX(face + 1));
+      const c = new THREE.Vector3().fromBufferAttribute(position, index.getX(face + 2));
+      const intersections = [];
+      [a, b, c].forEach((start, edgeIndex) => {
+        const end = [a, b, c][(edgeIndex + 1) % 3];
+        const point = addIntersection(level, start, end);
+        if (point && !intersections.some(existing => existing.distanceToSquared(point) < 1e-8)) {
+          intersections.push(point);
+        }
+      });
+      if (intersections.length >= 2) {
+        levelSegments.push(intersections[0], intersections[1]);
+      }
+    }
+    if (!levelSegments.length) continue;
+    segments.push(...levelSegments);
+    const first = levelSegments[0];
+    const second = levelSegments[1];
+    labels.set(level, first.clone().add(second).multiplyScalar(0.5));
+  }
+  if (!segments.length) return null;
+  const geometry = new THREE.BufferGeometry().setFromPoints(segments);
+  const material = new THREE.LineBasicMaterial({
+    color: 0x59676a,
+    transparent: true,
+    opacity: 0.72,
+    depthTest: false
+  });
+  const overlay = new THREE.Group();
+  overlay.name = `Curvas de nivel - ${mesh.name}`;
+  overlay.userData.contourOverlay = true;
+  overlay.renderOrder = 8;
+  const lines = new THREE.LineSegments(geometry, material);
+  lines.renderOrder = 8;
+  overlay.add(lines);
+  labels.forEach((position, level) => {
+    const elevationOrigin = Number.isFinite(mesh.userData?.coordinateElevation)
+      ? mesh.userData.coordinateElevation
+      : modelOrigin?.elevation || 0;
+    const texture = createSurfaceContourLabelTexture(
+      (elevationOrigin + level / verticalExaggeration).toFixed(2)
+    );
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      depthWrite: false,
+      depthTest: false
+    }));
+    label.position.copy(position);
+    label.position.y += 0.15;
+    label.scale.set(2.1, 0.8, 1);
+    label.center.set(0.5, 0.5);
+    label.renderOrder = 9;
+    overlay.add(label);
+  });
+  overlay.visible = true;
+  mesh.add(overlay);
+  mesh.userData.contourOverlay = overlay;
+  return overlay;
+}
+
 function applySurfaceRenderingSettings() {
-  const meshes = getImportedSurfaceMeshes();
+  const meshes = [terrainMesh, ...retainedTerrainMeshes].filter((mesh, index, list) =>
+    mesh && list.indexOf(mesh) === index &&
+    (mesh.userData?.source === 'LandXML TIN' ||
+      mesh.userData?.source === 'Survey Points TIN')
+  );
   const triangleCount = meshes.reduce((total, mesh) =>
     total + Math.floor((mesh.geometry.index?.count ??
       mesh.geometry.attributes.position?.count ?? 0) / 3), 0);
@@ -676,7 +980,7 @@ function applySurfaceRenderingSettings() {
       applyCorridorMaterialPreset(mesh, 'original');
       delete mesh.userData.toolspaceSurfacePreset;
     }
-    const hasEntryStyle = ['realistic', 'elevation', 'triangles'].includes(entryStyle);
+    const hasEntryStyle = ['realistic', 'elevation', 'triangles', 'contours'].includes(entryStyle);
     const hasSurfaceOverride = entryStyle !== undefined;
     const surfaceStyle = hasEntryStyle
       ? entryStyle
@@ -685,6 +989,17 @@ function applySurfaceRenderingSettings() {
         : activeSurfaceStyle;
     const wireframeEnabled = surfaceStyle === 'triangles' ||
       (!hasSurfaceOverride && $('chkWireframe')?.checked) || viewportWireframe;
+    const contourEnabled = surfaceStyle === 'contours';
+    const contourKey = getSurfaceToolspaceKey(mesh);
+    const contourInterval = surfaceContourIntervals.get(contourKey) || surfaceContourInterval;
+    if (contourEnabled) {
+      if (!mesh.userData.contourOverlay) {
+        createSurfaceContourOverlay(mesh, contourInterval);
+      }
+      if (mesh.userData.contourOverlay) mesh.userData.contourOverlay.visible = true;
+    } else if (mesh.userData.contourOverlay) {
+      mesh.userData.contourOverlay.visible = false;
+    }
     if (!surfaceMeshQualityBaselines.has(mesh)) {
       surfaceMeshQualityBaselines.set(mesh, {
         castShadow: mesh.castShadow,
@@ -703,6 +1018,8 @@ function applySurfaceRenderingSettings() {
           bumpScale: material.bumpScale,
           vertexColors: material.vertexColors,
           wireframe: material.wireframe,
+          opacity: material.opacity,
+          transparent: material.transparent,
           color: material.color?.clone() || null
         });
       }
@@ -713,6 +1030,8 @@ function applySurfaceRenderingSettings() {
       material.bumpScale = elevationStyle ? 0 : baseline.bumpScale * bumpScaleFactor;
       material.vertexColors = elevationStyle || baseline.vertexColors;
       material.wireframe = baseline.wireframe || wireframeEnabled;
+      material.transparent = contourEnabled ? true : baseline.transparent;
+      material.opacity = contourEnabled ? 0.12 : baseline.opacity;
       if (baseline.color) {
         material.color.copy(baseline.color);
         if (elevationStyle) material.color.set(0xffffff);
@@ -725,7 +1044,7 @@ function applySurfaceRenderingSettings() {
 }
 
 function setSurfaceDisplayStyle(style, updateStatus = true) {
-  const supportedStyles = ['realistic', 'elevation', 'triangles'];
+  const supportedStyles = ['realistic', 'elevation', 'triangles', 'contours'];
   if (!supportedStyles.includes(style)) throw new Error(`Estilo de superficie no válido: ${style}`);
   activeSurfaceStyle = style;
   $('surfaceDisplayStyle').value = style;
@@ -734,7 +1053,12 @@ function setSurfaceDisplayStyle(style, updateStatus = true) {
   applySurfaceRenderingSettings();
   setViewportVisualStyle(activeVisualStyle);
   if (updateStatus) {
-    const labels = { realistic: 'Realista', elevation: 'Colores por elevación', triangles: 'Triángulos' };
+    const labels = {
+      realistic: 'Realista',
+      elevation: 'Colores por elevación',
+      triangles: 'Malla / Wireframe',
+      contours: 'Curvas de nivel'
+    };
     setStatus(`Estilo de superficie: ${labels[style]}.`);
   }
 }
@@ -872,7 +1196,7 @@ function parseLandXMLAsync(textOrFile) {
   return new Promise((resolve, reject) => {
     let worker;
     try {
-      worker = new Worker(new URL('./landxml-worker.js?v=20261215-7', import.meta.url), { type: 'module' });
+      worker = new Worker(new URL('./landxml-worker.js?v=20261216-13', import.meta.url), { type: 'module' });
     } catch (error) {
       reject(error);
       return;
@@ -899,6 +1223,997 @@ function parseLandXMLAsync(textOrFile) {
     worker.postMessage(typeof textOrFile === 'string' ? { text: textOrFile } : { file: textOrFile });
   });
 }
+
+function surveyWorkerRequest(message) {
+  return new Promise((resolve, reject) => {
+    let worker;
+    try {
+      worker = new Worker(new URL('./tin-worker.js?v=20261216-2', import.meta.url), { type: 'module' });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const timeoutId = setTimeout(() => {
+      worker.terminate();
+      reject(new Error('El procesamiento de puntos tardó demasiado. Divide el archivo y vuelve a intentarlo.'));
+    }, 120000);
+    worker.onmessage = event => {
+      clearTimeout(timeoutId);
+      worker.terminate();
+      if (event.data.ok) resolve(event.data.result);
+      else reject(new Error(event.data.error));
+    };
+    worker.onerror = event => {
+      clearTimeout(timeoutId);
+      worker.terminate();
+      reject(new Error(event.message || 'Error procesando los puntos topográficos.'));
+    };
+    worker.postMessage(message);
+  });
+}
+
+function parseSurveyPointFileAsync(file, format) {
+  return surveyWorkerRequest({ action: 'parse', file, format });
+}
+
+function pointGroupCoordinates(parsedPoints) {
+  let easting = 0;
+  let northing = 0;
+  let elevation = 0;
+  parsedPoints.forEach(point => {
+    easting += point.easting;
+    northing += point.northing;
+    elevation += point.elevation;
+  });
+  const count = parsedPoints.length;
+  const swapAxes = Boolean(modelOrigin?.xIsNorthing);
+  const origin = useModelOrigin({
+    x: swapAxes ? northing / count : easting / count,
+    y: swapAxes ? easting / count : northing / count,
+    elevation: elevation / count
+  });
+  return {
+    origin,
+    points: parsedPoints.map(point => ({
+      id: point.id,
+      x: swapAxes ? point.northing : point.easting,
+      y: swapAxes ? point.easting : point.northing,
+      z: point.elevation,
+      description: point.description
+    }))
+  };
+}
+
+function syncSurveyPointControls() {
+  const button = $('ribbonCreateTinFromPoints');
+  if (button) button.disabled = surveyPointGroups.length === 0;
+}
+
+function createSurveyPointMarkerTexture(style) {
+  if (surveyPointMarkerTextures.has(style)) {
+    return surveyPointMarkerTextures.get(style);
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const context = canvas.getContext('2d');
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = '#ffffff';
+  context.strokeStyle = '#ffffff';
+  context.lineWidth = 10;
+  context.lineCap = 'round';
+  context.lineJoin = 'round';
+  const cx = 64;
+  const cy = 64;
+  context.beginPath();
+  if (style === 'topographic') {
+    context.arc(cx, cy, 43, 0, Math.PI * 2);
+    context.moveTo(64, 8);
+    context.lineTo(64, 120);
+    context.moveTo(8, 64);
+    context.lineTo(120, 64);
+  } else if (style === 'circle') {
+    context.arc(cx, cy, 43, 0, Math.PI * 2);
+  } else if (style === 'cross') {
+    context.moveTo(64, 10);
+    context.lineTo(64, 118);
+    context.moveTo(10, 64);
+    context.lineTo(118, 64);
+  } else if (style === 'square') {
+    context.rect(23, 23, 82, 82);
+  } else if (style === 'triangle') {
+    context.moveTo(64, 14);
+    context.lineTo(117, 105);
+    context.lineTo(11, 105);
+    context.closePath();
+  } else if (style === 'diamond') {
+    context.moveTo(64, 12);
+    context.lineTo(116, 64);
+    context.lineTo(64, 116);
+    context.lineTo(12, 64);
+    context.closePath();
+  }
+  if (style === 'circle' || style === 'square' || style === 'triangle' ||
+      style === 'diamond') {
+    context.stroke();
+  } else {
+    context.stroke();
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  surveyPointMarkerTextures.set(style, texture);
+  return texture;
+}
+
+function normalizeSurveyPointStyle(style = {}) {
+  const markerStyles = new Set([
+    'topographic', 'circle', 'cross', 'square', 'triangle', 'diamond', 'none'
+  ]);
+  const labelStyles = new Set([
+    'id-elevation-description', 'id-elevation', 'id', 'elevation',
+    'description', 'none'
+  ]);
+  const color = (value, fallback) =>
+    typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
+  return {
+    markerStyle: markerStyles.has(style.markerStyle)
+      ? style.markerStyle
+      : DEFAULT_SURVEY_POINT_STYLE.markerStyle,
+    labelStyle: labelStyles.has(style.labelStyle)
+      ? style.labelStyle
+      : DEFAULT_SURVEY_POINT_STYLE.labelStyle,
+    shrinkOnZoom: style.shrinkOnZoom !== false,
+    markerColor: color(style.markerColor, DEFAULT_SURVEY_POINT_STYLE.markerColor),
+    idColor: color(style.idColor, DEFAULT_SURVEY_POINT_STYLE.idColor),
+    elevationColor: color(style.elevationColor, DEFAULT_SURVEY_POINT_STYLE.elevationColor),
+    descriptionColor: color(style.descriptionColor, DEFAULT_SURVEY_POINT_STYLE.descriptionColor)
+  };
+}
+
+function surveyPointLabelText(point, labelStyle) {
+  const id = String(point.id ?? '');
+  const elevation = Number.isFinite(point.z) ? String(point.z) : '';
+  const description = String(point.description ?? '');
+  if (labelStyle === 'id') return id;
+  if (labelStyle === 'elevation') return elevation;
+  if (labelStyle === 'description') return description;
+  if (labelStyle === 'id-elevation') return [id, elevation].filter(Boolean).join('\n');
+  if (labelStyle === 'id-elevation-description') {
+    return [id, elevation, description].filter(Boolean).join('\n');
+  }
+  return '';
+}
+
+function createSurveyPointLabelTexture(point, style) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 192;
+  const context = canvas.getContext('2d');
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.font = '700 34px Segoe UI, sans-serif';
+  context.textAlign = 'left';
+  context.textBaseline = 'middle';
+  const lines = [];
+  if (style.labelStyle === 'id-elevation-description') {
+    lines.push(
+      { text: String(point.id ?? ''), color: style.idColor },
+      { text: Number.isFinite(point.z) ? String(point.z) : '', color: style.elevationColor },
+      { text: String(point.description ?? ''), color: style.descriptionColor }
+    );
+  } else if (style.labelStyle === 'id-elevation') {
+    lines.push(
+      { text: String(point.id ?? ''), color: style.idColor },
+      { text: Number.isFinite(point.z) ? String(point.z) : '', color: style.elevationColor }
+    );
+  } else if (style.labelStyle === 'id') {
+    lines.push({ text: String(point.id ?? ''), color: style.idColor });
+  } else if (style.labelStyle === 'elevation') {
+    lines.push({ text: Number.isFinite(point.z) ? String(point.z) : '', color: style.elevationColor });
+  } else if (style.labelStyle === 'description') {
+    lines.push({ text: String(point.description ?? ''), color: style.descriptionColor });
+  }
+  const visibleLines = lines.filter(line => line.text);
+  const lineHeight = 56;
+  const startY = (canvas.height - visibleLines.length * lineHeight) / 2 + lineHeight / 2;
+  visibleLines.forEach((line, index) => {
+    context.fillStyle = line.color;
+    context.fillText(line.text, 10, startY + index * lineHeight);
+  });
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function disposeSurveyPointLabels(group) {
+  group.labelRoot?.children.forEach(label => {
+    label.material?.map?.dispose();
+    label.material?.dispose();
+  });
+  group.labelRoot?.clear();
+  group.labelRoot?.removeFromParent();
+}
+
+function rebuildSurveyPointLabels(group) {
+  disposeSurveyPointLabels(group);
+  const style = normalizeSurveyPointStyle(group.style);
+  if (style.labelStyle === 'none') return;
+  const labelRoot = new THREE.Group();
+  labelRoot.name = `Etiquetas - ${group.name}`;
+  labelRoot.userData.toolspaceKey = group.key;
+  const labelCount = Math.min(group.points.length, SURVEY_POINT_LABEL_LIMIT);
+  const exaggeration = Number.parseFloat($('vertExag')?.value) || 1;
+  for (let index = 0; index < labelCount; index += 1) {
+    const point = group.points[index];
+    const texture = createSurveyPointLabelTexture(point, style);
+    const material = new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      depthWrite: false,
+      depthTest: false
+    });
+    const label = new THREE.Sprite(material);
+    label.position.set(
+      point.x - group.origin.x,
+      (point.z - group.origin.elevation) * exaggeration + 0.35,
+      point.y - group.origin.y
+    );
+    label.scale.set(2.8, 1.05, 1);
+    label.center.set(0, 0.5);
+    label.renderOrder = 10;
+    label.userData.surveyPointGroupKey = group.key;
+    label.userData.surveyPointIndex = index;
+    labelRoot.add(label);
+  }
+  labelRoot.visible = !isToolspaceEntryHidden(group.key);
+  surveyPointsRoot.add(labelRoot);
+  group.labelRoot = labelRoot;
+  if (group.points.length > SURVEY_POINT_LABEL_LIMIT) {
+    setStatus(`Se muestran etiquetas para los primeros ${SURVEY_POINT_LABEL_LIMIT} puntos de "${group.name}".`);
+  }
+}
+
+function applySurveyPointStyle(group, style) {
+  const normalized = normalizeSurveyPointStyle(style);
+  group.style = normalized;
+  surveyPointStyleSettings.set(group.key, normalized);
+  const markerTexture = normalized.markerStyle === 'none'
+    ? null
+    : createSurveyPointMarkerTexture(normalized.markerStyle);
+  group.object.material.map = markerTexture;
+  group.object.material.color.set(normalized.markerColor);
+  group.object.material.transparent = normalized.markerStyle !== 'none';
+  group.object.material.alphaTest = markerTexture ? 0.15 : 0;
+  group.object.material.opacity = normalized.markerStyle === 'none' ? 0 : 1;
+  group.object.material.sizeAttenuation = false;
+  group.object.material.size = 5;
+  group.object.material.depthWrite = false;
+  group.object.material.needsUpdate = true;
+  rebuildSurveyPointLabels(group);
+}
+
+function updateSurveyPointZoomScale() {
+  const distance = camera.position.distanceTo(orbitControls.target);
+  surveyPointGroups.forEach(group => {
+    const style = normalizeSurveyPointStyle(group.style);
+    const shrinkFactor = style.shrinkOnZoom
+      ? THREE.MathUtils.clamp(distance / 100, 0.25, 1)
+      : 1;
+    group.object.material.size = 5 * shrinkFactor;
+    group.object.material.needsUpdate = true;
+  });
+  importedFeatureLines.forEach(line => {
+    line.visible = !isToolspaceEntryHidden(line.userData.toolspaceKey);
+  });
+  importedSolids.forEach(mesh => {
+    mesh.visible = !isToolspaceEntryHidden(mesh.userData.toolspaceKey);
+  });
+  importedPipeNetworks.forEach(network => {
+    network.visible = !isToolspaceEntryHidden(network.userData.toolspaceKey);
+  });
+}
+
+function ensureSurveyPointSelectionMesh() {
+  if (surveyPointSelectionMesh) return surveyPointSelectionMesh;
+  const geometry = new THREE.SphereGeometry(0.28, 8, 6);
+  const material = new THREE.MeshBasicMaterial({
+    color: 0x00ffff,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    depthTest: false
+  });
+  surveyPointSelectionMesh = new THREE.Mesh(geometry, material);
+  surveyPointSelectionMesh.name = 'Punto topográfico seleccionado';
+  surveyPointSelectionMesh.userData.surveyPointSelection = true;
+  surveyPointSelectionMesh.visible = false;
+  surveyPointSelectionMesh.renderOrder = 20;
+  scene.add(surveyPointSelectionMesh);
+  return surveyPointSelectionMesh;
+}
+
+function getSurveyPointSelectionTarget(index, groupKey) {
+  const group = surveyPointGroups.find(item => item.key === groupKey);
+  if (!group || !Number.isInteger(index) || !group.points[index]) return null;
+  const point = group.points[index];
+  const mesh = ensureSurveyPointSelectionMesh();
+  const exaggeration = Number.parseFloat($('vertExag')?.value) || 1;
+  mesh.position.set(
+    point.x - group.origin.x,
+    (point.z - group.origin.elevation) * exaggeration,
+    point.y - group.origin.y
+  );
+  mesh.name = `Punto ${point.id} · ${group.name}`;
+  mesh.userData.surveyPointGroupKey = group.key;
+  mesh.userData.surveyPointIndex = index;
+  mesh.userData.toolspaceOwnerKey = group.key;
+  mesh.userData.surveyPointId = point.id;
+  mesh.userData.surveyPointElevation = point.z;
+  mesh.userData.surveyPointDescription = point.description;
+  mesh.visible = group.object.visible && !isToolspaceEntryHidden(group.key);
+  return mesh;
+}
+
+function addSurveyPointGroup(parsed, file) {
+  const { origin, points } = pointGroupCoordinates(parsed.points);
+  if (!origin) throw new Error('No se pudo determinar el origen de coordenadas.');
+  const positions = new Float32Array(points.length * 3);
+  points.forEach((point, index) => {
+    positions[index * 3] = point.x - origin.x;
+    positions[index * 3 + 1] = (point.z - origin.elevation) *
+      (Number.parseFloat($('vertExag')?.value) || 1);
+    positions[index * 3 + 2] = point.y - origin.y;
+  });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.computeBoundingSphere();
+  const colors = [0x42d6cf, 0xffc857, 0x82c96b, 0xe58bca, 0x91a9ff];
+  const groupId = nextSurveyPointGroupId++;
+  const name = file.name.replace(/\.[^.]+$/, '');
+  const object = new THREE.Points(
+    geometry,
+    new THREE.PointsMaterial({
+      color: colors[(groupId - 1) % colors.length],
+      size: 5,
+      sizeAttenuation: true,
+      depthWrite: false
+    })
+  );
+  object.name = `Puntos - ${name}`;
+  object.userData.source = 'Survey Points';
+  object.userData.toolspaceKey = `point-group:${groupId}:${toolspaceToken(name)}`;
+  surveyPointsRoot.add(object);
+  if (!surveyPointsRoot.parent) scene.add(surveyPointsRoot);
+  surveyPointsRoot.visible = !isToolspaceEntryHidden('survey-points:all');
+  object.visible = !isToolspaceEntryHidden(object.userData.toolspaceKey);
+  const group = {
+    id: groupId,
+    key: object.userData.toolspaceKey,
+    name,
+    fileName: file.name,
+    file,
+    origin,
+    points,
+    object,
+    labelRoot: null,
+    style: null,
+    skippedRows: parsed.skippedRows,
+    issues: parsed.issues
+  };
+  surveyPointGroups.push(group);
+  applySurveyPointStyle(group, surveyPointStyleSettings.get(group.key) ||
+    DEFAULT_SURVEY_POINT_STYLE);
+  syncSurveyPointControls();
+  renderToolspace();
+  return group;
+}
+
+function clearSurveyPointGroups() {
+  if (selectedObject === surveyPointsRoot ||
+      selectedObject?.userData?.surveyPointSelection ||
+      surveyPointGroups.some(group => group.object === selectedObject)) clearSelection();
+  surveyPointGroups.forEach(group => {
+    toolspaceStyleOverrides.delete(group.key);
+    toolspaceLockedEntries.delete(group.key);
+    disposeSurveyPointLabels(group);
+    group.object.geometry.dispose();
+    group.object.material.dispose();
+  });
+  surveyPointGroups.length = 0;
+  surveyPointsRoot.clear();
+  surveyPointStyleSettings.clear();
+  if (surveyPointSelectionMesh) {
+    scene.remove(surveyPointSelectionMesh);
+    surveyPointSelectionMesh.geometry.dispose();
+    surveyPointSelectionMesh.material.dispose();
+    surveyPointSelectionMesh = null;
+  }
+  scene.remove(surveyPointsRoot);
+  toolspaceStyleOverrides.delete('survey-points:all');
+  toolspaceLockedEntries.delete('survey-points:all');
+  if (selectedToolspaceKey === 'survey-points:all' ||
+      selectedToolspaceKey?.startsWith('point-group:')) selectedToolspaceKey = null;
+  nextSurveyPointGroupId = 1;
+  syncSurveyPointControls();
+}
+
+function quoteSurveyCsvField(value) {
+  const text = String(value ?? '');
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function surveyPointGroupRows(group, includeGroup = false) {
+  const swapAxes = Boolean(modelOrigin?.xIsNorthing);
+  return group.points.map(point => {
+    const values = [
+      point.id,
+      swapAxes ? point.y : point.x,
+      swapAxes ? point.x : point.y,
+      point.z,
+      point.description
+    ];
+    if (includeGroup) values.unshift(group.name);
+    return values.map(quoteSurveyCsvField).join(',');
+  });
+}
+
+function exportSurveyPointGroups(groups = surveyPointGroups) {
+  const selectedGroups = Array.from(groups || []);
+  if (!selectedGroups.length) {
+    setStatus('No hay puntos topográficos para exportar.');
+    return;
+  }
+  const includeGroup = selectedGroups.length > 1;
+  const header = includeGroup
+    ? ['Grupo', 'Punto', 'Este', 'Norte', 'Cota', 'Descripción']
+    : ['Punto', 'Este', 'Norte', 'Cota', 'Descripción'];
+  const rows = selectedGroups.flatMap(group => surveyPointGroupRows(group, includeGroup));
+  const contents = `\uFEFF${header.map(quoteSurveyCsvField).join(',')}\r\n${rows.join('\r\n')}`;
+  const baseName = selectedGroups.length === 1
+    ? selectedGroups[0].name
+    : 'Puntos_topográficos';
+  const filename = `${baseName.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_') || 'Puntos'}.csv`;
+  downloadBlob(new Blob([contents], { type: 'text/csv;charset=utf-8' }), filename);
+  const count = selectedGroups.reduce((total, group) => total + group.points.length, 0);
+  setStatus(`Se exportaron ${count} puntos en "${filename}".`);
+}
+
+function importSurveyPointsFromToolspace() {
+  const input = $('filePoints');
+  if (!input) {
+    setStatus('No se encontró el selector de archivos de puntos.');
+    return;
+  }
+  input.click();
+}
+
+function getSurveyPointEditorGroup() {
+  const key = $('surveyPointEditorGroup')?.value;
+  return surveyPointGroups.find(group => group.key === key) || null;
+}
+
+function getSurveyPointEditorDraftMap(group) {
+  if (!surveyPointEditorDrafts.has(group.key)) {
+    surveyPointEditorDrafts.set(group.key, new Map());
+  }
+  return surveyPointEditorDrafts.get(group.key);
+}
+
+function getSurveyPointEditorValues(group, index) {
+  const point = group.points[index];
+  const swapAxes = Boolean(modelOrigin?.xIsNorthing);
+  const existing = {
+    id: String(point.id ?? ''),
+    easting: String(swapAxes ? point.y : point.x),
+    northing: String(swapAxes ? point.x : point.y),
+    elevation: String(point.z),
+    description: String(point.description ?? '')
+  };
+  return {
+    ...existing,
+    ...getSurveyPointEditorDraftMap(group).get(index)
+  };
+}
+
+function getSurveyPointEditorOriginalValues(group, index) {
+  const point = group.points[index];
+  const swapAxes = Boolean(modelOrigin?.xIsNorthing);
+  return {
+    id: String(point.id ?? ''),
+    easting: String(swapAxes ? point.y : point.x),
+    northing: String(swapAxes ? point.x : point.y),
+    elevation: String(point.z),
+    description: String(point.description ?? '')
+  };
+}
+
+function storeSurveyPointEditorPage() {
+  const group = surveyPointGroups.find(item =>
+    item.key === surveyPointEditorRenderedGroupKey
+  );
+  const tbody = $('surveyPointEditorRows');
+  if (!group || !tbody) return;
+  const drafts = getSurveyPointEditorDraftMap(group);
+  tbody.querySelectorAll('input[data-point-index][data-point-field]').forEach(input => {
+    const index = Number(input.dataset.pointIndex);
+    const field = input.dataset.pointField;
+    if (!Number.isInteger(index) || !group.points[index] ||
+        !['id', 'easting', 'northing', 'elevation', 'description'].includes(field)) return;
+    const original = getSurveyPointEditorOriginalValues(group, index);
+    const draft = drafts.get(index) || { ...original };
+    draft[field] = input.value;
+    const changed = Object.keys(original).some(key => draft[key] !== original[key]);
+    if (changed) drafts.set(index, draft);
+    else drafts.delete(index);
+  });
+}
+
+function renderSurveyPointEditorPage(storePage = true) {
+  if (storePage) storeSurveyPointEditorPage();
+  const group = getSurveyPointEditorGroup();
+  const tbody = $('surveyPointEditorRows');
+  if (!group || !tbody) return;
+  const query = surveyPointEditorSearch.trim().toLocaleLowerCase();
+  const matches = [];
+  group.points.forEach((point, index) => {
+    const values = getSurveyPointEditorValues(group, index);
+    if (!query ||
+        `${values.id} ${values.description}`.toLocaleLowerCase().includes(query)) {
+      matches.push({ index, values });
+    }
+  });
+  const pageCount = Math.max(1, Math.ceil(matches.length / SURVEY_POINT_EDITOR_PAGE_SIZE));
+  surveyPointEditorPage = Math.max(0, Math.min(surveyPointEditorPage, pageCount - 1));
+  const start = surveyPointEditorPage * SURVEY_POINT_EDITOR_PAGE_SIZE;
+  const visible = matches.slice(start, start + SURVEY_POINT_EDITOR_PAGE_SIZE);
+  const fieldLabels = {
+    id: 'Punto',
+    easting: 'Este',
+    northing: 'Norte',
+    elevation: 'Cota',
+    description: 'Descripción'
+  };
+  tbody.replaceChildren();
+  visible.forEach(({ index, values }) => {
+    const row = document.createElement('tr');
+    ['id', 'easting', 'northing', 'elevation', 'description'].forEach(field => {
+      const cell = document.createElement('td');
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = values[field];
+      input.dataset.pointIndex = String(index);
+      input.dataset.pointField = field;
+      input.setAttribute('aria-label', `${fieldLabels[field]} del punto ${values.id || index + 1}`);
+      if (field === 'easting' || field === 'northing' || field === 'elevation') {
+        input.inputMode = 'decimal';
+      }
+      cell.append(input);
+      row.append(cell);
+    });
+    tbody.append(row);
+  });
+  $('surveyPointEditorSummary').textContent =
+    `${group.name} · ${group.points.length} puntos. Los cambios se aplican al guardar.`;
+  $('surveyPointEditorPageInfo').textContent = matches.length
+    ? `Puntos ${start + 1}–${start + visible.length} de ${matches.length}`
+    : 'No hay puntos que coincidan con la búsqueda.';
+  $('surveyPointEditorPrevious').disabled = surveyPointEditorPage === 0;
+  $('surveyPointEditorNext').disabled = surveyPointEditorPage >= pageCount - 1;
+  $('surveyPointEditorStatus').textContent =
+    'Las coordenadas deben ser números finitos; puedes usar punto o coma decimal.';
+  surveyPointEditorRenderedGroupKey = group.key;
+}
+
+function openSurveyPointEditor(initialGroup = null) {
+  if (!surveyPointGroups.length) {
+    setStatus('Importa puntos topográficos antes de abrir el editor.');
+    return;
+  }
+  const dialog = $('surveyPointEditorDialog');
+  const selector = $('surveyPointEditorGroup');
+  selector.replaceChildren();
+  surveyPointGroups.forEach(group => {
+    const option = document.createElement('option');
+    option.value = group.key;
+    option.textContent = `${group.name} · ${group.points.length} puntos`;
+    selector.append(option);
+  });
+  selector.value = initialGroup?.key || surveyPointGroups[0].key;
+  surveyPointEditorPage = 0;
+  surveyPointEditorSearch = '';
+  surveyPointEditorDrafts.clear();
+  $('surveyPointEditorSearch').value = '';
+  $('surveyPointEditorRows').replaceChildren();
+  surveyPointEditorRenderedGroupKey = null;
+  $('surveyPointEditorStatus').textContent = '';
+  renderSurveyPointEditorPage(false);
+  if (!dialog.open) dialog.showModal();
+}
+
+function getSurveyPointStyleDialogSource() {
+  const scope = $('surveyPointStyleScope')?.value;
+  if (!scope || scope === 'all') return null;
+  return surveyPointGroups.find(group => group.key === scope) || null;
+}
+
+function syncSurveyPointStyleDialog() {
+  const group = getSurveyPointStyleDialogSource();
+  const style = normalizeSurveyPointStyle(group?.style || DEFAULT_SURVEY_POINT_STYLE);
+  $('surveyPointMarkerStyle').value = style.markerStyle;
+  $('surveyPointLabelStyle').value = style.labelStyle;
+  $('surveyPointShrinkOnZoom').checked = style.shrinkOnZoom;
+  $('surveyPointMarkerColor').value = style.markerColor;
+  $('surveyPointIdColor').value = style.idColor;
+  $('surveyPointElevationColor').value = style.elevationColor;
+  $('surveyPointDescriptionColor').value = style.descriptionColor;
+}
+
+function openSurveyPointStyleDialog(initialGroup = null, allGroups = false) {
+  if (!surveyPointGroups.length) {
+    setStatus('Importa puntos topográficos antes de configurar sus estilos.');
+    return;
+  }
+  const selector = $('surveyPointStyleScope');
+  selector.replaceChildren();
+  const allOption = document.createElement('option');
+  allOption.value = 'all';
+  allOption.textContent = `Todos los grupos · ${surveyPointGroups.length}`;
+  selector.append(allOption);
+  surveyPointGroups.forEach(group => {
+    const option = document.createElement('option');
+    option.value = group.key;
+    option.textContent = `${group.name} · ${group.points.length} puntos`;
+    selector.append(option);
+  });
+  selector.value = allGroups ? 'all' : initialGroup?.key || surveyPointGroups[0].key;
+  syncSurveyPointStyleDialog();
+  $('surveyPointStyleDialog').showModal();
+}
+
+function applySurveyPointStyleDialog() {
+  const style = normalizeSurveyPointStyle({
+    markerStyle: $('surveyPointMarkerStyle').value,
+    labelStyle: $('surveyPointLabelStyle').value,
+    shrinkOnZoom: $('surveyPointShrinkOnZoom').checked,
+    markerColor: $('surveyPointMarkerColor').value,
+    idColor: $('surveyPointIdColor').value,
+    elevationColor: $('surveyPointElevationColor').value,
+    descriptionColor: $('surveyPointDescriptionColor').value
+  });
+  const scope = $('surveyPointStyleScope').value;
+  const selectedGroups = scope === 'all'
+    ? surveyPointGroups
+    : surveyPointGroups.filter(group => group.key === scope);
+  selectedGroups.forEach(group => applySurveyPointStyle(group, style));
+  renderToolspace();
+  $('surveyPointStyleDialog').close();
+  setStatus(`Estilos aplicados a ${selectedGroups.length} grupo${selectedGroups.length === 1 ? '' : 's'} de puntos.`);
+}
+
+function openAlignmentStyleDialog(initialKey = null) {
+  const selector = $('alignmentStyleScope');
+  selector.replaceChildren();
+  const allOption = document.createElement('option');
+  allOption.value = 'alignment:all';
+  allOption.textContent = 'Todos los alineamientos';
+  selector.append(allOption);
+  const activeKey = getAlignmentToolspaceKey(activeAlignment);
+  if (activeKey) {
+    const activeOption = document.createElement('option');
+    activeOption.value = activeKey;
+    activeOption.textContent = activeAlignment?.name || 'Alineamiento activo';
+    selector.append(activeOption);
+  }
+  selector.value = initialKey || activeKey || 'alignment:all';
+  const style = alignmentStyleForKey(selector.value);
+  $('alignmentStyleColor').value = style.color;
+  $('alignmentStyleLineType').value = style.lineType;
+  $('alignmentStyleWidth').value = String(style.lineWidth);
+  const labelStyle = alignmentLabelStyleForKey(selector.value);
+  $('alignmentLabelInterval').value = String(labelStyle.interval);
+  $('alignmentLabelOffset').value = String(labelStyle.offset);
+  $('alignmentLabelColor').value = labelStyle.color;
+  $('alignmentLabelsVisible').checked = labelStyle.visible;
+  $('alignmentStyleDialog').showModal();
+}
+
+function applyAlignmentStyleDialog() {
+  const width = Number($('alignmentStyleWidth').value);
+  if (!Number.isFinite(width) || width < 1 || width > 20) {
+    setStatus('El grosor del alineamiento debe estar entre 1 y 20 px.');
+    return;
+  }
+  const style = normalizeAlignmentStyle({
+    color: $('alignmentStyleColor').value,
+    lineType: $('alignmentStyleLineType').value,
+    lineWidth: width
+  });
+  const scope = $('alignmentStyleScope').value;
+  alignmentStyleSettings.set(scope, style);
+  const labelInterval = Number($('alignmentLabelInterval').value);
+  const labelOffset = Number($('alignmentLabelOffset').value);
+  if (!Number.isFinite(labelInterval) || labelInterval < 1 || labelInterval > 1000 ||
+      !Number.isFinite(labelOffset) || labelOffset < 0 || labelOffset > 1000) {
+    setStatus('El intervalo debe estar entre 1 y 1000 m y el desfase entre 0 y 1000 m.');
+    return;
+  }
+  alignmentLabelSettings.set(scope, normalizeAlignmentLabelStyle({
+    interval: labelInterval,
+    offset: labelOffset,
+    color: $('alignmentLabelColor').value,
+    visible: $('alignmentLabelsVisible').checked
+  }));
+  if (scope === 'alignment:all') {
+    drive.setLineStyle(style);
+    importedAlignmentLines.forEach(line => applyAlignmentLineStyle(line, style));
+  } else if (scope === getAlignmentToolspaceKey(activeAlignment)) {
+    applyAlignmentStyleToActive();
+  }
+  renderToolspace();
+  if (activeAlignment && activePath.length > 1) {
+    rebuildAlignmentLabels(activePath);
+  }
+  $('alignmentStyleDialog').close();
+  setStatus(`Estilo aplicado al alineamiento${scope === 'alignment:all' ? 's' : ''}.`);
+}
+
+function updateSurveyPointCloud(group) {
+  const origin = group.origin;
+  const exaggeration = Number.parseFloat($('vertExag')?.value) || 1;
+  const positions = new Float32Array(group.points.length * 3);
+  group.points.forEach((point, index) => {
+    positions[index * 3] = point.x - origin.x;
+    positions[index * 3 + 1] = (point.z - origin.elevation) * exaggeration;
+    positions[index * 3 + 2] = point.y - origin.y;
+  });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.computeBoundingSphere();
+  group.object.geometry.dispose();
+  group.object.geometry = geometry;
+  group.object.updateMatrixWorld(true);
+  rebuildSurveyPointLabels(group);
+}
+
+function persistSurveyPointGroup(group) {
+  const contents = `Punto,Este,Norte,Cota,Descripcion\r\n${group.points.map(point => {
+    const swapAxes = Boolean(modelOrigin?.xIsNorthing);
+    return [
+      point.id,
+      swapAxes ? point.y : point.x,
+      swapAxes ? point.x : point.y,
+      point.z,
+      point.description
+    ].map(quoteSurveyCsvField).join(',');
+  }).join('\r\n')}`;
+  const updatedFile = new File([contents], group.fileName, { type: 'text/csv;charset=utf-8' });
+  const files = projectFiles(currentProjectFiles.filePoints);
+  const fileIndex = files.findIndex(file => file === group.file);
+  if (fileIndex >= 0) files[fileIndex] = updatedFile;
+  else files.push(updatedFile);
+  currentProjectFiles = { ...currentProjectFiles, filePoints: files };
+  group.file = updatedFile;
+}
+
+async function rebuildSurveyTinMeshesForGroups(editedGroups) {
+  const editedKeys = new Set(editedGroups.map(group => group.key));
+  const existingMeshes = [terrainMesh, ...retainedTerrainMeshes]
+    .filter((mesh, index, meshes) =>
+      mesh && meshes.indexOf(mesh) === index &&
+      mesh.userData?.source === 'Survey Points TIN' &&
+      mesh.userData.surveyPointGroupKeys?.some(key => editedKeys.has(key))
+    );
+  if (!existingMeshes.length) return 0;
+
+  const replacements = [];
+  try {
+    for (const oldMesh of existingMeshes) {
+      const keys = oldMesh.userData.surveyPointGroupKeys;
+      const groups = surveyPointGroups.filter(group => keys.includes(group.key));
+      const points = groups.flatMap(group => group.points);
+      const result = await surveyWorkerRequest({
+        action: 'triangulate',
+        points: points.map(({ id, x, y, z, description }) =>
+          ({ id, x, y, z, description })
+        )
+      });
+      const replacement = surfaceToMesh({
+        name: oldMesh.name,
+        points: result.points,
+        faces: result.faces
+      }, Number.parseFloat($('vertExag')?.value) || 1, modelOrigin, { terrainTexture: true });
+      const key = getSurfaceToolspaceKey(oldMesh);
+      replacement.name = oldMesh.name;
+      replacement.userData.source = 'Survey Points TIN';
+      replacement.userData.surveyPointGroupKeys = keys.slice();
+      replacement.userData.toolspaceKey = key;
+      ['materialPreset', 'materialColorOverride', 'materialDescription'].forEach(property => {
+        if (oldMesh.userData[property] !== undefined) {
+          replacement.userData[property] = oldMesh.userData[property];
+        }
+      });
+      replacements.push({ oldMesh, replacement, key });
+    }
+  } catch (error) {
+    replacements.forEach(({ replacement }) => {
+      replacement.geometry?.dispose();
+      if (Array.isArray(replacement.material)) replacement.material.forEach(material => material.dispose());
+      else replacement.material?.dispose();
+    });
+    throw error;
+  }
+
+  let selectedReplacement = null;
+  replacements.forEach(({ oldMesh, replacement, key }) => {
+    const wasActive = oldMesh === terrainMesh;
+    const wasSelected = selectedObject === oldMesh;
+    const oldGrid = oldMesh.userData.toolspaceGrid || (wasActive ? terrainGrid : null);
+    if (wasSelected) clearSelection();
+    if (wasActive) {
+      setTerrain(replacement, createSurfaceSampler(replacement));
+      retainedTerrainMeshes.delete(oldMesh);
+      terrainSamplers.delete(oldMesh);
+    } else {
+      retainedTerrainMeshes.delete(oldMesh);
+      terrainSamplers.delete(oldMesh);
+      scene.remove(oldMesh);
+      addRetainedTerrainMesh(replacement);
+    }
+    if (oldGrid) {
+      scene.remove(oldGrid);
+      oldGrid.geometry?.dispose();
+      if (Array.isArray(oldGrid.material)) oldGrid.material.forEach(material => material.dispose());
+      else oldGrid.material?.dispose();
+      retainedTerrainGrids.delete(oldGrid);
+      if (terrainGrid === oldGrid) terrainGrid = null;
+    }
+    scene.remove(oldMesh);
+    oldMesh.geometry?.dispose();
+    if (Array.isArray(oldMesh.material)) oldMesh.material.forEach(material => material.dispose());
+    else oldMesh.material?.dispose();
+    if (toolspaceLockedEntries.has(key)) toolspaceLockedEntries.set(key, replacement);
+    if (wasSelected) selectedReplacement = replacement;
+  });
+  if (selectedReplacement) selectObject(selectedReplacement);
+  applySurfaceRenderingSettings();
+  applyToolspaceVisibilityOverrides();
+  renderToolspace();
+  return replacements.length;
+}
+
+async function saveSurveyPointEditorChanges() {
+  storeSurveyPointEditorPage();
+  const editedGroups = [];
+  const pendingChanges = [];
+  const failures = [];
+  const swapAxes = Boolean(modelOrigin?.xIsNorthing);
+  for (const group of surveyPointGroups) {
+    const drafts = surveyPointEditorDrafts.get(group.key);
+    if (!drafts?.size) continue;
+    const changes = [];
+    for (const [index, draft] of drafts) {
+      const parseCoordinate = value => {
+        const normalized = String(value).trim().replace(',', '.');
+        const result = Number(normalized);
+        return normalized && Number.isFinite(result) ? result : null;
+      };
+      const easting = parseCoordinate(draft.easting);
+      const northing = parseCoordinate(draft.northing);
+      const elevation = parseCoordinate(draft.elevation);
+      if (easting === null || northing === null || elevation === null) {
+        failures.push(`Punto ${draft.id || index + 1}: Este, Norte y Cota deben ser números finitos.`);
+        break;
+      }
+      changes.push({
+        index,
+        point: {
+          ...group.points[index],
+          id: draft.id.trim() || group.points[index].id,
+          x: swapAxes ? northing : easting,
+          y: swapAxes ? easting : northing,
+          z: elevation,
+          description: draft.description
+        }
+      });
+    }
+    if (failures.length) break;
+    if (changes.length) {
+      pendingChanges.push({ group, changes });
+      editedGroups.push(group);
+    }
+  }
+  if (failures.length) {
+    $('surveyPointEditorStatus').textContent = failures[0];
+    return;
+  }
+  if (!editedGroups.length) {
+    $('surveyPointEditorDialog').close();
+    setStatus('No hay cambios en los puntos para guardar.');
+    return;
+  }
+
+  pendingChanges.forEach(({ group, changes }) => {
+    changes.forEach(({ index, point }) => { group.points[index] = point; });
+  });
+  editedGroups.forEach(group => {
+    updateSurveyPointCloud(group);
+    persistSurveyPointGroup(group);
+  });
+  const affectedTinMeshes = [terrainMesh, ...retainedTerrainMeshes]
+    .filter(mesh => mesh?.userData?.source === 'Survey Points TIN' &&
+      mesh.userData.surveyPointGroupKeys?.some(key =>
+        editedGroups.some(group => group.key === key)
+      ));
+  let updatedTinCount = 0;
+  try {
+    updatedTinCount = await rebuildSurveyTinMeshesForGroups(editedGroups);
+  } catch (error) {
+    affectedTinMeshes.forEach(mesh => { mesh.userData.pointsOutOfDate = true; });
+    renderToolspace();
+    $('surveyPointEditorStatus').textContent =
+      `Los puntos se guardaron, pero no se pudo actualizar el TIN: ${error.message}`;
+    setStatus(`Puntos actualizados. Una superficie TIN quedó desactualizada: ${error.message}`);
+    return;
+  }
+  surveyPointEditorDrafts.clear();
+  renderToolspace();
+  $('surveyPointEditorDialog').close();
+  setStatus(`Se actualizaron puntos en ${editedGroups.length} grupo${editedGroups.length === 1 ? '' : 's'}${updatedTinCount ? ` y ${updatedTinCount} superficie${updatedTinCount === 1 ? '' : 's'} TIN` : ''}. Guarda el proyecto para conservar los cambios.`);
+}
+
+async function createSurveyTinFromPointGroups(groups = surveyPointGroups) {
+  const selectedGroups = Array.from(groups || []);
+  const points = selectedGroups.flatMap(group => group.points);
+  if (points.length < 3) {
+    setStatus('Importa al menos 3 puntos con posiciones XY distintas para crear un TIN.');
+    return;
+  }
+  const button = $('ribbonCreateTinFromPoints');
+  if (button) button.disabled = true;
+  try {
+    setStatus(`Triangulando ${points.length} puntos topográficos...`);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const result = await surveyWorkerRequest({
+      action: 'triangulate',
+      points: points.map(({ id, x, y, z, description }) => ({ id, x, y, z, description }))
+    });
+    const sourceNames = selectedGroups.map(group => group.name).join(', ');
+    const name = selectedGroups.length === 1
+      ? `TIN - ${selectedGroups[0].name}`
+      : `TIN - Puntos importados (${selectedGroups.length} grupos)`;
+    const surface = {
+      name,
+      points: result.points,
+      faces: result.faces
+    };
+    const mesh = surfaceToMesh(
+      surface,
+      Number.parseFloat($('vertExag')?.value) || 1,
+      modelOrigin,
+      { terrainTexture: true }
+    );
+    mesh.userData.source = 'Survey Points TIN';
+    mesh.userData.surveyPointGroupKeys = selectedGroups.map(group => group.key);
+    if (terrainMesh && !terrainMesh.userData?.placeholder) {
+      addRetainedTerrainMesh(mesh);
+    } else {
+      setTerrain(mesh, createSurfaceSampler(mesh));
+    }
+    showBBox(mesh);
+    fitCameraToBox(visibleSceneBounds());
+    renderToolspace();
+    const duplicateNote = result.duplicates
+      ? `; ${result.duplicates} posiciones XY repetidas omitidas`
+      : '';
+    setStatus(`Superficie "${name}" creada con ${result.points.length} puntos y ${result.faces.length} triángulos${duplicateNote}. Fuente: ${sourceNames}.`);
+  } catch (error) {
+    setStatus(`No se pudo crear la superficie TIN: ${error.message}`);
+  } finally {
+    syncSurveyPointControls();
+  }
+}
+
 function showDiag(data) {
   const el = $('diagInfo');
   if (!el) return;
@@ -982,6 +2297,23 @@ function surfaceLoadSummary(surface, mesh) {
   const filtered = mesh.userData.filteredTriangles || 0;
   const filterNote = filtered ? `; ${filtered} triángulos largos filtrados` : '';
   return `Superficie "${surface.name}" (${surface.points.length} pts${filterNote})`;
+}
+
+function isGradingSurfaceName(name) {
+  const value = String(name || '');
+  return /(?:explanaci[oó]n|plataforma|grading|grade|terrapl[eé]n|subrasante|relleno|desmonte|finished\s*ground|existing\s*ground)/i
+    .test(value) || /(?:^|[\s_-])(?:eg|fg|tn)(?:$|[\s_-])/i.test(value);
+}
+
+function isGradingSurface(surface) {
+  if (surface?.isGradingSurface) return true;
+  return isGradingSurfaceName([
+    surface?.name,
+    surface?.description,
+    surface?.type,
+    surface?.layer,
+    surface?.state
+  ].filter(Boolean).join(' '));
 }
 
 function createSurfaceSampler(mesh) {
@@ -1089,8 +2421,9 @@ function loadLandXMLSurfaces(surfaces, origin, preserveActiveSurface = false) {
   let hasPrimarySurface = Boolean(preserveActiveSurface && terrainMesh);
   orderedSurfaces.forEach(surface => {
     const mesh = surfaceToMesh(surface, CONFIG.vertExag, origin, {
-      terrainTexture: !/corredor|corridor/i.test(surface.name)
+      terrainTexture: !/corredor|corridor|^top$/i.test(surface.name)
     });
+    mesh.userData.isGradingSurface = isGradingSurface(surface);
     if (hasPrimarySurface) {
       addRetainedTerrainMesh(mesh);
     } else {
@@ -1105,6 +2438,164 @@ function loadLandXMLSurfaces(surfaces, origin, preserveActiveSurface = false) {
     renderToolspace();
   }
   return loaded;
+}
+
+function landXMLPointToScene(point, origin) {
+  return new THREE.Vector3(
+    point.x - origin.x,
+    (point.z - origin.elevation) * CONFIG.vertExag,
+    point.y - origin.y
+  );
+}
+
+function entityProperties(properties) {
+  return Object.fromEntries(
+    Object.entries(properties).filter(([, value]) =>
+      value !== undefined && value !== null && value !== ''
+    )
+  );
+}
+
+function loadLandXMLFeatureLines(featureLines, origin) {
+  const loaded = [];
+  (featureLines || []).forEach((feature, index) => {
+    const points = feature.points.map(point => landXMLPointToScene(point, origin));
+    if (points.length < 2) return;
+    const geometry = new THREE.BufferGeometry().setFromPoints(points);
+    const material = new THREE.LineBasicMaterial({
+      color: 0x00a9c7,
+      transparent: true,
+      opacity: 0.95
+    });
+    const line = new THREE.Line(geometry, material);
+    line.name = feature.name || `Feature Line ${index + 1}`;
+    line.userData.source = 'LandXML Feature Line';
+    line.userData.toolspaceKey = `feature-line:${index + 1}:${toolspaceToken(line.name)}`;
+    line.userData.properties = entityProperties({
+      Nombre: feature.name,
+      Descripcion: feature.description,
+      Tipo: feature.type,
+      Capa: feature.layer,
+      'Numero de vertices': points.length
+    });
+    scene.add(line);
+    importedFeatureLines.push(line);
+    loaded.push(line);
+  });
+  return loaded;
+}
+
+function loadLandXMLSolids(solids, origin) {
+  const loaded = [];
+  (solids || []).forEach((solid, index) => {
+    const mesh = surfaceToMesh(
+      {
+        name: solid.name,
+        points: solid.points,
+        faces: solid.faces,
+        hasHiddenFaces: true
+      },
+      CONFIG.vertExag,
+      origin,
+      { terrainTexture: false }
+    );
+    mesh.userData.source = 'LandXML Solid';
+    mesh.userData.toolspaceKey = `solid:${index + 1}:${toolspaceToken(solid.name)}`;
+    mesh.userData.properties = entityProperties({
+      Nombre: solid.name,
+      Descripcion: solid.description,
+      Tipo: solid.type,
+      Capa: solid.layer,
+      'Numero de puntos': solid.points.length,
+      'Numero de caras': solid.faces.length
+    });
+    scene.add(mesh);
+    importedSolids.push(mesh);
+    loaded.push(mesh);
+  });
+  return loaded;
+}
+
+function loadLandXMLPipeNetworks(pipeNetworks, origin) {
+  const loaded = [];
+  (pipeNetworks || []).forEach((network, networkIndex) => {
+    const root = new THREE.Group();
+    root.name = network.name || `Pipe Network ${networkIndex + 1}`;
+    root.userData.source = 'LandXML Pipe Network';
+    root.userData.toolspaceKey =
+      `pipe-network:${networkIndex + 1}:${toolspaceToken(root.name)}`;
+    root.userData.properties = entityProperties({
+      Nombre: network.name,
+      Descripcion: network.description,
+      Tipo: network.type,
+      'Numero de tuberias': network.pipes.length,
+      'Numero de estructuras': network.structures.length
+    });
+    network.pipes.forEach((pipe, pipeIndex) => {
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([
+          landXMLPointToScene(pipe.start, origin),
+          landXMLPointToScene(pipe.end, origin)
+        ]),
+        new THREE.LineBasicMaterial({
+          color: 0x2aaee9,
+          transparent: true,
+          opacity: 0.95
+        })
+      );
+      line.name = pipe.name || `Pipe ${pipeIndex + 1}`;
+      line.userData.source = 'LandXML Pipe';
+      line.userData.toolspaceOwnerKey = root.userData.toolspaceKey;
+      line.userData.properties = entityProperties({
+        Nombre: pipe.name,
+        Tipo: pipe.type,
+        Tamano: pipe.size,
+        Material: pipe.material,
+        Pendiente: pipe.slope,
+        Longitud: pipe.length,
+        'Invert aguas arriba': pipe.upstreamInvert,
+        'Invert aguas abajo': pipe.downstreamInvert
+      });
+      root.add(line);
+    });
+    network.structures.forEach((structure, structureIndex) => {
+      const position = landXMLPointToScene(structure, origin);
+      const mesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.45, 12, 8),
+        new THREE.MeshStandardMaterial({
+          color: 0x84c5e8,
+          roughness: 0.72,
+          metalness: 0.12
+        })
+      );
+      mesh.name = structure.name || `Structure ${structureIndex + 1}`;
+      mesh.position.copy(position);
+      mesh.userData.source = 'LandXML Structure';
+      mesh.userData.toolspaceOwnerKey = root.userData.toolspaceKey;
+      mesh.userData.properties = entityProperties({
+        Nombre: structure.name,
+        Tipo: structure.type,
+        'Cota corona': structure.rimElevation,
+        'Cota de sumidero': structure.sumpElevation,
+        'Cota invert': structure.invertElevation,
+        'Este': structure.x,
+        'Norte': structure.y,
+        'Cota': structure.z
+      });
+      root.add(mesh);
+    });
+    scene.add(root);
+    importedPipeNetworks.push(root);
+    loaded.push(root);
+  });
+  return loaded;
+}
+
+function loadLandXMLEntities(data, origin) {
+  const featureLines = loadLandXMLFeatureLines(data.featureLines, origin);
+  const solids = loadLandXMLSolids(data.solids, origin);
+  const pipeNetworks = loadLandXMLPipeNetworks(data.pipeNetworks, origin);
+  return { featureLines, solids, pipeNetworks };
 }
 
 function clearTerrain() {
@@ -1164,6 +2655,7 @@ let trafficVehicles = [];
 let trafficCameraMode = 'none';
 let trafficCameraTargetId = '';
 let trafficConfigs = [];
+let vehiclePlacementDrafts = [];
 let trafficBuildDiagnostic = '';
 let trafficPaused = true;
 const vehicleMonitorToken = new URLSearchParams(window.location.search).get('vehicleMonitor');
@@ -1196,31 +2688,31 @@ let nextRoadsideAssetId = 1;
 
 // Physical vehicle envelopes in meters; widths include mirrors where modeled.
 const trafficVehicleSpecs = {
-  car: { label: 'Auto realista', color: 0x9a0018, minimumSpacing: 4.5, dimensions: { width: 2.02, height: 1.5, length: 4.35 } },
-  gt500: { label: 'Auto GT500', color: 0x17243a, minimumSpacing: 6.5, dimensions: { width: 2.1, height: 1.38, length: 4.83 } },
-  pickup: { label: 'Camioneta pickup · Frontier King Cab 2016', color: 0x214f80, minimumSpacing: 6.5, dimensions: { width: 2.1, height: 1.78, length: 5.23 } },
+  car: { label: 'Automóvil de pasajeros (modelo genérico)', color: 0x9a0018, minimumSpacing: 4.5, dimensions: { width: 2.02, height: 1.5, length: 4.35 } },
+  gt500: { label: 'Ford Mustang Shelby GT500', color: 0x17243a, minimumSpacing: 6.5, dimensions: { width: 2.1, height: 1.38, length: 4.83 } },
+  pickup: { label: 'Nissan Frontier King Cab 2016 (pickup de cabina extendida)', color: 0x214f80, minimumSpacing: 6.5, dimensions: { width: 2.1, height: 1.78, length: 5.23 } },
   toyotaHilux: { label: 'Toyota Hilux', color: 0xb5b7b2, minimumSpacing: 6.5, dimensions: { width: 2.08, height: 1.82, length: 5.33 } },
   frontier2016: { label: 'Nissan Frontier King Cab 2016', color: 0x214f80, minimumSpacing: 6.5, dimensions: { width: 2.1, height: 1.78, length: 5.23 } },
   audiA7: { label: 'Audi A7 55 TFSI', color: 0xb8bdc2, minimumSpacing: 5.8, dimensions: { width: 2.14, height: 1.42, length: 4.97 } },
   baicBJ40: { label: 'BAIC BJ40', color: 0xf2f1e9, minimumSpacing: 6, dimensions: { width: 2.12, height: 1.86, length: 4.63 } },
   rangeRover2018: { label: 'Range Rover Sport 2018', color: 0x69757d, minimumSpacing: 6.5, dimensions: { width: 2.22, height: 1.8, length: 4.88 } },
-  toyotaPrado: { label: 'Toyota Prado', color: 0xaaa18e, minimumSpacing: 6.5, dimensions: { width: 2.12, height: 1.85, length: 4.84 } },
+  toyotaPrado: { label: 'Toyota Land Cruiser Prado', color: 0xaaa18e, minimumSpacing: 6.5, dimensions: { width: 2.12, height: 1.85, length: 4.84 } },
   fordRanger2024: { label: 'Ford Ranger 2024', color: 0x777e84, minimumSpacing: 6.5, dimensions: { width: 2.05, height: 1.9, length: 5.4 } },
-  ambulanceChevrolet: { label: 'Ambulancia Chevrolet', color: 0xf5f2e9, minimumSpacing: 7, dimensions: { width: 2.2, height: 2.7, length: 5.8 } },
+  ambulanceChevrolet: { label: 'Ambulancia Chevrolet (modelo no especificado)', color: 0xf5f2e9, minimumSpacing: 7, dimensions: { width: 2.2, height: 2.7, length: 5.8 } },
   gmcSierra2500: { label: 'GMC Sierra 2500', color: 0x69757d, minimumSpacing: 7.5, dimensions: { width: 2.15, height: 2.05, length: 6.1 } },
-  irizarI6: { label: 'Autobús Irizar i6', color: 0xf5f2e9, minimumSpacing: 13.2, dimensions: { width: 3, height: 3.75, length: 12.2 } },
-  scaniaTouringBus: { label: 'Autobús Scania Touring', color: 0xf5f2e9, minimumSpacing: 13.5, dimensions: { width: 2.55, height: 3.75, length: 13.7 } },
-  minibus: { label: 'Minibús', color: 0xe7bd38, minimumSpacing: 7.5, dimensions: { width: 2.71, height: 2.76, length: 7.4 } },
-  bus: { label: 'Bus', color: 0xffc20a, minimumSpacing: 13.2, dimensions: { width: 3.31, height: 3.83, length: 12.77 } },
-  krazDumpTruck: { label: 'Camión volquete KRAZ', color: 0x3f714c, minimumSpacing: 12, dimensions: { width: 3, height: 3.4, length: 9.5 } },
-  truck: { label: 'Camión', color: 0x3f9257, minimumSpacing: 11, dimensions: { width: 3.2, height: 3.4, length: 10.31 } },
-  van: { label: 'Camioneta tipo van (configuración anterior)', color: 0xd87928, minimumSpacing: 5.5, dimensions: { width: 2.5, height: 2.8, length: 5.42 } },
+  irizarI6: { label: 'Autobús interurbano Irizar i6', color: 0xf5f2e9, minimumSpacing: 13.2, dimensions: { width: 3, height: 3.75, length: 12.2 } },
+  scaniaTouringBus: { label: 'Autobús interurbano Scania Touring', color: 0xf5f2e9, minimumSpacing: 13.5, dimensions: { width: 2.55, height: 3.75, length: 13.7 } },
+  minibus: { label: 'Minibús de pasajeros (modelo genérico)', color: 0xe7bd38, minimumSpacing: 7.5, dimensions: { width: 2.71, height: 2.76, length: 7.4 } },
+  bus: { label: 'Autobús de pasajeros (modelo genérico)', color: 0xffc20a, minimumSpacing: 13.2, dimensions: { width: 3.31, height: 3.83, length: 12.77 } },
+  krazDumpTruck: { label: 'Camión volquete KrAZ', color: 0x3f714c, minimumSpacing: 12, dimensions: { width: 3, height: 3.4, length: 9.5 } },
+  truck: { label: 'Camión de carga (modelo genérico)', color: 0x3f9257, minimumSpacing: 11, dimensions: { width: 3.2, height: 3.4, length: 10.31 } },
+  van: { label: 'Vehículo tipo furgón (modelo genérico)', color: 0xd87928, minimumSpacing: 5.5, dimensions: { width: 2.5, height: 2.8, length: 5.42 } },
   lincolnMkx: { label: 'Lincoln MKX 2016', color: 0x59636a, minimumSpacing: 6, dimensions: { width: 2, height: 1.75, length: 4.82 } },
   caterpillar140H: { label: 'Motoniveladora Caterpillar 140H', color: 0xd5a62e, minimumSpacing: 14, dimensions: { width: 2.5, height: 3.3, length: 11.5 } },
   gmcK2500: { label: 'GMC K-2500', color: 0x8c4c30, minimumSpacing: 6.8, dimensions: { width: 2.05, height: 1.95, length: 5.5 } },
   gmcTyphoon: { label: 'GMC Typhoon 1992', color: 0x283341, minimumSpacing: 5.8, dimensions: { width: 1.95, height: 1.63, length: 4.58 } },
-  krazMixer: { label: 'Camión mezclador KRAZ 250', color: 0x52775d, minimumSpacing: 12, dimensions: { width: 2.8, height: 3.5, length: 9.5 } },
-  krazWaterTanker: { label: 'Camión cisterna de agua KRAZ 250', color: 0x456b7a, minimumSpacing: 12.5, dimensions: { width: 2.8, height: 3.5, length: 10.2 } },
+  krazMixer: { label: 'Camión hormigonera KrAZ-250', color: 0x52775d, minimumSpacing: 12, dimensions: { width: 2.8, height: 3.5, length: 9.5 } },
+  krazWaterTanker: { label: 'Camión cisterna de agua KrAZ-250', color: 0x456b7a, minimumSpacing: 12.5, dimensions: { width: 2.8, height: 3.5, length: 10.2 } },
   naftalTruck: { label: 'Camión cisterna Naftal', color: 0xd1a33a, minimumSpacing: 14, dimensions: { width: 2.55, height: 3.6, length: 12 } },
   scaniaP310: { label: 'Camión Scania P310', color: 0x3c6170, minimumSpacing: 11.5, dimensions: { width: 2.5, height: 3.2, length: 8.7 } },
   tatra815: { label: 'Camión volquete Tatra 815', color: 0xa39b73, minimumSpacing: 12, dimensions: { width: 2.5, height: 3.4, length: 9.3 } },
@@ -1228,10 +2720,10 @@ const trafficVehicleSpecs = {
   fordF150Raptor: { label: 'Ford F-150 Raptor R 2024', color: 0x62686c, minimumSpacing: 7.5, dimensions: { width: 2.2, height: 2, length: 5.9 } },
   bmwM3Touring: { label: 'BMW M3 CS Touring 2025', color: 0x38556b, minimumSpacing: 6, dimensions: { width: 1.95, height: 1.47, length: 4.8 } },
   fordTruck1917: { label: 'Camión Ford 1917', color: 0x75684c, minimumSpacing: 6.5, dimensions: { width: 1.9, height: 2.4, length: 4.3 } },
-  wheelLoader: { label: 'Cargador frontal con ruedas', color: 0xd5a62e, minimumSpacing: 11, dimensions: { width: 3, height: 3.8, length: 7.8 } },
+  wheelLoader: { label: 'Cargador frontal sobre neumáticos', color: 0xd5a62e, minimumSpacing: 11, dimensions: { width: 3, height: 3.8, length: 7.8 } },
   volvoFH12: { label: 'Tractocamión Volvo FH12', color: 0x5c6870, minimumSpacing: 15, dimensions: { width: 2.6, height: 3.8, length: 13.5 } },
   jcb3cx: { label: 'Retroexcavadora JCB 3CX', color: 0xd5a62e, minimumSpacing: 9, dimensions: { width: 2.4, height: 3.1, length: 6.3 } },
-  thaiTukTuk: { label: 'Tuk-tuk de estilo tailandés', color: 0xd7b34b, minimumSpacing: 4, dimensions: { width: 1.4, height: 1.95, length: 3.05 } },
+  thaiTukTuk: { label: 'Motocarro de tres ruedas (tipo tuk-tuk)', color: 0xd7b34b, minimumSpacing: 4, dimensions: { width: 1.4, height: 1.95, length: 3.05 } },
 };
 const trafficModelAssets = {
   fordRanger2024: {
@@ -1490,6 +2982,7 @@ const trafficModelAssets = {
     rotationX: 0,
     rotationY: Math.PI,
     wheelMatcher: /^Wheel(?: Front [LR]| Rear [LR]|1A_(?:LF|LR|RF|RR))$/i,
+    wheelDetectionStrict: true,
     paintMaterialNames: ['Paint']
   },
   fordTruck1917: {
@@ -2569,6 +4062,8 @@ const sceneModelCatalog = [
   { id: 'tree-bench', label: 'Banca circular con árbol', category: 'roadside', path: '../Bancas/banca_arbol.glb', height: 3.5 },
   { id: 'traffic-cone', label: 'Cono de tránsito', category: 'roadside', path: '../Modelo Vehiculos/traffic_cone__cono_de_transito.glb', height: 0.75 },
   { id: 'traffic-signal-pack', label: 'Paquete de semáforos', category: 'roadside', path: '../Modelo Vehiculos/new_2026_dialight_120vac_traffic_signals_pack.glb', height: 3.2 },
+  { id: 'light-pole-1', label: 'Poste de luz · modelo 1', category: 'roadside', path: '../Postes/poste_de_luz_1.glb', height: 8 },
+  { id: 'light-pole-lamppost', label: 'Poste de luz · lamppost', category: 'roadside', path: '../Postes/lamppost_-_poste_de_luz.glb', height: 8 },
   { id: 'wheel-loader', label: 'Cargador frontal con ruedas', category: 'machinery', path: '../Modelo Vehiculos/wheel_loader.glb', height: 3.8 },
   { id: 'volvo-fh12-truck', label: 'Tractocamión Volvo FH12 (estático)', category: 'machinery', path: '../Modelo Vehiculos/volvo-fh12-_intercooler.glb', height: 3.8 },
   { id: 'jcb-3cx-backhoe', label: 'Retroexcavadora JCB 3CX', category: 'machinery', path: '../Modelo Vehiculos/jcb_backhoe_loader_3cx_tractor.glb', height: 3.1 },
@@ -2681,14 +4176,17 @@ async function addSceneModel(asset) {
   if (!asset) throw new Error('Selecciona un elemento de la biblioteca.');
   const station = Number.parseFloat($('sceneModelStation').value);
   const offset = Number.parseFloat($('sceneModelOffset').value);
-  if (!Number.isFinite(station) || !Number.isFinite(offset) || offset < 0) {
-    throw new Error('Revisa la progresiva y la separación lateral.');
+  const verticalOffset = Number.parseFloat($('sceneModelVerticalOffset').value);
+  if (!Number.isFinite(station) || !Number.isFinite(offset) || offset < 0 ||
+      !Number.isFinite(verticalOffset) || verticalOffset < -100 || verticalOffset > 100) {
+    throw new Error('Revisa la progresiva, la separación lateral y la elevación.');
   }
   const template = await getSceneModelTemplate(asset);
   const model = template.clone(true);
   const placement = sceneModelPlacement(station, offset, $('sceneModelSide').value);
   model.name = asset.label;
   model.position.copy(placement.position);
+  model.position.y += verticalOffset;
   model.rotation.y = placement.heading;
   model.userData.sceneModelId = asset.id;
   model.userData.sceneModelCategory = asset.category;
@@ -4598,6 +6096,58 @@ function getPathStationRange(path) {
   };
 }
 
+function renderVehiclePlacementOffsetInputs() {
+  const container = $('vehiclePlacementOffsetList');
+  if (!container) return;
+
+  Array.from(container.querySelectorAll('.vehicle-offset-entry')).forEach((entry, index) => {
+    vehiclePlacementDrafts[index] = {
+      height: entry.querySelector('[data-offset-axis="height"]').value,
+      lane: entry.querySelector('[data-offset-axis="lane"]').value
+    };
+  });
+
+  const count = Number.parseFloat($('vehicleCount').value);
+  if (!Number.isInteger(count) || count < 1 || count > 30) return;
+  for (let index = 0; index < count; index++) {
+    if (!vehiclePlacementDrafts[index]) {
+      vehiclePlacementDrafts[index] = { height: '0', lane: '0' };
+    }
+  }
+
+  container.replaceChildren();
+  for (let index = 0; index < count; index++) {
+    const entry = document.createElement('div');
+    entry.className = 'vehicle-offset-entry';
+    const title = document.createElement('span');
+    title.className = 'vehicle-offset-entry-title';
+    title.textContent = `Vehículo ${index + 1}`;
+
+    const row = document.createElement('div');
+    row.className = 'vehicle-offset-row';
+    [
+      { axis: 'height', label: 'Ajuste vertical (m)', min: -20, max: 20 },
+      { axis: 'lane', label: 'Desplazamiento lateral (m)', min: -50, max: 50 }
+    ].forEach(({ axis, label: labelText, min, max }) => {
+      const label = document.createElement('label');
+      label.textContent = labelText;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = String(min);
+      input.max = String(max);
+      input.step = '0.01';
+      input.value = vehiclePlacementDrafts[index][axis];
+      input.dataset.offsetAxis = axis;
+      input.setAttribute('aria-label', `${labelText} del vehículo ${index + 1}`);
+      label.append(input);
+      row.append(label);
+    });
+
+    entry.append(title, row);
+    container.append(entry);
+  }
+}
+
 function addTrafficConfig() {
   const type = $('vehicleType').value;
   const placement = $('vehiclePlacement').value;
@@ -4607,9 +6157,15 @@ function addTrafficConfig() {
   const maxConfiguredSpeedKmh = Math.min(180, designSpeedKmh);
   const selectedColor = $('vehicleColor').value;
   const selectedColorLabel = $('vehicleColor').selectedOptions[0]?.textContent;
-  const count = Number.parseInt($('vehicleCount').value, 10);
+  const count = Number.parseFloat($('vehicleCount').value);
   const requestedStation = Number.parseFloat($('vehicleStation').value);
   const spacing = Number.parseFloat($('vehicleSpacing').value);
+  const placementOffsets = Array.from(
+    $('vehiclePlacementOffsetList').querySelectorAll('.vehicle-offset-entry')
+  ).map(entry => ({
+    height: Number.parseFloat(entry.querySelector('[data-offset-axis="height"]').value),
+    lane: Number.parseFloat(entry.querySelector('[data-offset-axis="lane"]').value)
+  }));
   const color = selectedColor === 'default' ? null : Number.parseInt(selectedColor.slice(1), 16);
   const spec = trafficVehicleSpecs[type];
   if (!['design', 'custom'].includes(speedMode)) {
@@ -4632,6 +6188,13 @@ function addTrafficConfig() {
   }
   if (spacing < spec.minimumSpacing) {
     setStatus(`La separación centro a centro para ${spec.label.toLowerCase()} debe ser al menos ${spec.minimumSpacing.toFixed(1)} m.`);
+    return;
+  }
+  if (placementOffsets.length !== count || placementOffsets.some(offset =>
+    !Number.isFinite(offset.height) || offset.height < -20 || offset.height > 20 ||
+    !Number.isFinite(offset.lane) || offset.lane < -50 || offset.lane > 50
+  )) {
+    setStatus('Define para cada vehículo una altura entre -20 y 20 m y un desplazamiento lateral entre -50 y 50 m.');
     return;
   }
   const stationRange = getPathStationRange(activePath);
@@ -4661,6 +6224,12 @@ function addTrafficConfig() {
     return;
   }
   const before = trafficConfigs.map(item => ({ ...item }));
+  const heightOffsets = {};
+  const laneOffsets = {};
+  for (let index = 0; index < count; index++) {
+    heightOffsets[index] = placementOffsets[index].height;
+    laneOffsets[index] = placementOffsets[index].lane;
+  }
   trafficConfigs.push({
     type,
     typeLabel: spec.label,
@@ -4671,7 +6240,9 @@ function addTrafficConfig() {
     speedMode,
     speedKmh: speedMode === 'custom' ? speedKmh : null,
     color,
-    colorLabel: selectedColorLabel
+    colorLabel: selectedColorLabel,
+    heightOffsets,
+    laneOffsets
   });
   renderTrafficConfigList();
   createTraffic(activePath).catch(error => {
@@ -4859,7 +6430,10 @@ async function createTraffic(path) {
         }
       }
       configureTrackAnimation(group, trafficModelAssets[config.type]?.trackAnimation);
-      group.userData.lane = 0;
+      const laneOffset = config.laneOffsets?.[index];
+      const heightOffset = config.heightOffsets?.[index];
+      group.userData.lane = Number.isFinite(laneOffset) ? laneOffset : 0;
+      group.userData.heightOffset = Number.isFinite(heightOffset) ? heightOffset : 0;
       group.userData.progress = progress.progress;
       group.userData.configuredProgress = progress.progress;
       group.userData.direction = direction;
@@ -5145,17 +6719,16 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
   }
   group.rotation.order = 'YXZ';
   group.rotation.y = Math.atan2(-horizontalTangent.x, -horizontalTangent.z);
-  group.position.copy(chassisPosition).addScaledVector(
-    routeNormal,
-    roadOffset * trafficRoadOffsetToNormalSign() + group.userData.lane
-  );
+  group.position.copy(chassisPosition)
+    .addScaledVector(routeNormal, roadOffset * trafficRoadOffsetToNormalSign())
+    .addScaledVector(routeNormal, direction * group.userData.lane);
   const horizontalLength = Math.hypot(horizontalTangent.x, horizontalTangent.z);
   if (!wheelContacts.length) {
     group.position.y = getRoadSurfaceHeight(
       group.position.x,
       group.position.z,
       chassisPosition.y
-    ) + 0.025;
+    ) + 0.025 + (group.userData.heightOffset || 0);
     group.rotation.x = horizontalLength > 0
       ? Math.atan2(travelTangent.y, horizontalLength)
       : 0;
@@ -5306,7 +6879,7 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
     : medianHeight;
   const trafficType = group.userData.trafficType;
   const supportClearance = trafficModelAssets[trafficType]?.trackAnimation ? 0 : 0.025;
-  group.position.y = supportHeight + supportClearance;
+  group.position.y = supportHeight + supportClearance + (group.userData.heightOffset || 0);
   const supportsIndependentWheelMotion = group.userData.measuredWheelContacts &&
     trafficModelAssets[trafficType]?.independentWheelMotion !== false &&
     !trafficModelAssets[trafficType]?.trackAnimation;
@@ -5692,7 +7265,23 @@ function addGuardrailConfig() {
 }
 
 const roadsideAssetCatalog = [
-  { value: 'light', label: 'Poste de luz LED', family: 'light' },
+  {
+    value: 'light',
+    label: 'Poste de luz LED',
+    family: 'light',
+    modelPath: '../Postes/poste_de_luz_1.glb'
+  },
+  {
+    value: 'light-lamppost',
+    label: 'Poste de luz LED · lamppost',
+    family: 'light',
+    modelPath: '../Postes/lamppost_-_poste_de_luz.glb'
+  },
+  {
+    value: 'light-procedural',
+    label: 'Poste de luz LED · procedimental',
+    family: 'light'
+  },
   { value: 'sign-stop', label: 'R-1 — PARE', family: 'regulatory', shape: 'stop', icon: 'pare', faceImage: new URL('../Señalizaciones/Pare.png', import.meta.url).href },
   { value: 'sign-yield', label: 'R-2 — Ceda el paso', family: 'regulatory', shape: 'yield', icon: 'yield' },
   { value: 'sign-no-entry', label: 'R-4 — NO ENTRE', family: 'regulatory', shape: 'prohibition', icon: 'no-entry', legend: 'NO ENTRE' },
@@ -6580,6 +8169,9 @@ const roadsideAssetFamilyLabels = {
   information: 'Informativas y de servicios',
   work: 'Zona de trabajo'
 };
+function isRoadsideLightType(type) {
+  return roadsideAssetCatalog.find(item => item.value === type)?.family === 'light';
+}
 const roadsideAssetLabelCollator = new Intl.Collator('es', { numeric: true, sensitivity: 'base' });
 const roadsideProjectTypeLabels = {
   urban: 'urbana',
@@ -6662,7 +8254,7 @@ const roadsideRouteClassLabels = {
 };
 
 function updateRoadsideAssetHeight() {
-  const isLight = $('roadsideAssetType').value === 'light';
+  const isLight = isRoadsideLightType($('roadsideAssetType').value);
   const isKilometerMarker = $('roadsideAssetType').value === 'sign-km-marker';
   const isRouteMarker = $('roadsideAssetType').value === 'sign-route-marker';
   const definition = roadsideSignDefinitions.get($('roadsideAssetType').value);
@@ -9353,6 +10945,39 @@ function drawCatalogSign(group, definition, config, addMesh) {
   group.add(face);
 }
 
+const roadsideLightModelCache = new Map();
+
+async function attachRoadsideLightModel(group, config) {
+  const asset = roadsideAssetCatalog.find(item => item.value === config.type);
+  if (!asset?.modelPath) return;
+  let modelPromise = roadsideLightModelCache.get(asset.modelPath);
+  if (!modelPromise) {
+    modelPromise = loadGLTFUrl(new URL(asset.modelPath, import.meta.url).href);
+    roadsideLightModelCache.set(asset.modelPath, modelPromise);
+  }
+  try {
+    const template = await modelPromise;
+    if (group.userData.disposed) return;
+    const model = cloneWithSkeletons(template);
+    const normalized = normalizeModel(
+      model,
+      config.height * (Number.parseFloat($('vertExag')?.value) || 1)
+    );
+    normalized.name = asset.label;
+    normalized.traverse(object => {
+      if (!object.isMesh) return;
+      object.castShadow = true;
+      object.receiveShadow = true;
+    });
+    group.userData.lightProceduralRoot.visible = false;
+    group.userData.lightModel = normalized;
+    group.add(normalized);
+  } catch (error) {
+    console.error(`No se pudo cargar el poste de luz "${asset.label}".`, error);
+    setStatus(`No se pudo cargar el modelo "${asset.label}": ${error.message}`);
+  }
+}
+
 function createRoadsideAsset(path, config, side, attachToScene = true) {
   const sideSign = roadSideSign(side);
   const sample = guardrailSampleAtStation(path, config.station);
@@ -9391,34 +11016,43 @@ function createRoadsideAsset(path, config, side, attachToScene = true) {
     roughness: 0.88,
     metalness: 0.04
   });
-  const addMesh = (geometry, material, x, y, z) => {
+  const addMesh = (geometry, material, x, y, z, target = group) => {
     const mesh = new THREE.Mesh(geometry, material);
     mesh.position.set(x, y, z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    group.add(mesh);
+    target.add(mesh);
     return mesh;
   };
-  const addAnchoredFooting = (zOffset = 0, plinthRadius = 0.2, flangeRadius = 0.14) => {
-    addMesh(new THREE.CylinderGeometry(plinthRadius * 0.9, plinthRadius, 0.14, 16), baseMaterial, 0, 0.07, zOffset);
-    addMesh(new THREE.BoxGeometry(flangeRadius * 2, 0.022, flangeRadius * 2), poleMaterial, 0, 0.15, zOffset);
+  const addAnchoredFooting = (
+    zOffset = 0,
+    plinthRadius = 0.2,
+    flangeRadius = 0.14,
+    target = group
+  ) => {
+    addMesh(new THREE.CylinderGeometry(plinthRadius * 0.9, plinthRadius, 0.14, 16), baseMaterial, 0, 0.07, zOffset, target);
+    addMesh(new THREE.BoxGeometry(flangeRadius * 2, 0.022, flangeRadius * 2), poleMaterial, 0, 0.15, zOffset, target);
     const boltOffset = flangeRadius * 0.68;
     [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([bx, bz]) => {
-      addMesh(new THREE.CylinderGeometry(0.014, 0.014, 0.028, 6), hardwareMaterial, bx * boltOffset, 0.172, zOffset + bz * boltOffset);
+      addMesh(new THREE.CylinderGeometry(0.014, 0.014, 0.028, 6), hardwareMaterial, bx * boltOffset, 0.172, zOffset + bz * boltOffset, target);
     });
   };
 
-  if (config.type === 'light') {
+  if (isRoadsideLightType(config.type)) {
+    const proceduralRoot = new THREE.Group();
+    group.add(proceduralRoot);
+    group.userData.lightProceduralRoot = proceduralRoot;
     const height = config.height;
-    addAnchoredFooting(0, 0.24, 0.17);
-    addMesh(new THREE.CylinderGeometry(0.055, 0.115, height, 16), poleMaterial, 0, height / 2, 0);
-    addMesh(new THREE.CylinderGeometry(0.072, 0.078, 0.16, 16), hardwareMaterial, 0, height - 0.16, 0);
+    addAnchoredFooting(0, 0.24, 0.17, proceduralRoot);
+    addMesh(new THREE.CylinderGeometry(0.055, 0.115, height, 16), poleMaterial, 0, height / 2, 0, proceduralRoot);
+    addMesh(new THREE.CylinderGeometry(0.072, 0.078, 0.16, 16), hardwareMaterial, 0, height - 0.16, 0, proceduralRoot);
     addMesh(
       new THREE.BoxGeometry(1.22, 0.065, 0.065),
       poleMaterial,
       sideSign * 0.61,
       height - 0.14,
-      0
+      0,
+      proceduralRoot
     );
     const headX = sideSign * 1.18;
     addMesh(
@@ -9426,22 +11060,28 @@ function createRoadsideAsset(path, config, side, attachToScene = true) {
       hardwareMaterial,
       headX,
       height - 0.15,
-      0
+      0,
+      proceduralRoot
     );
     addMesh(
       new THREE.BoxGeometry(0.52, 0.025, 0.24),
       poleMaterial,
       headX,
       height - 0.09,
-      0
+      0,
+      proceduralRoot
     );
     addMesh(
       new THREE.BoxGeometry(0.44, 0.022, 0.22),
       new THREE.MeshBasicMaterial({ color: 0xffe9ab }),
       headX,
       height - 0.21,
-      0
+      0,
+      proceduralRoot
     );
+    if (config.type !== 'light-procedural') {
+      void attachRoadsideLightModel(group, config);
+    }
   } else if (config.type === 'sign-km-marker') {
     const exposedHeight = config.height;
     const buriedDepth = 0.4;
@@ -9605,6 +11245,7 @@ function createRoadsideAsset(path, config, side, attachToScene = true) {
 }
 
 function disposeRoadsideAssetGroup(group) {
+  group.userData.disposed = true;
   scene.remove(group);
   group.traverse(object => {
     if (!object.isMesh) return;
@@ -9629,7 +11270,7 @@ function loadRoadsideAssetEditor(config) {
   $('roadsideAssetStation').value = config.station.toFixed(2);
   $('roadsideAssetSide').value = config.side;
   $('roadsideAssetDirection').value = config.direction || 'vuelta';
-  $('roadsideAssetDirectionRow').hidden = config.type === 'light';
+  $('roadsideAssetDirectionRow').hidden = isRoadsideLightType(config.type);
   $('roadsideAssetHeight').value = config.height;
   $('roadsideAssetCount').value = '1';
   $('roadsideAssetSpacing').value = '40';
@@ -9659,7 +11300,7 @@ function loadRoadsideAssetEditor(config) {
   $('selectedRoadsideAssetStation').value = config.station;
   $('selectedRoadsideAssetSide').value = config.side;
   $('selectedRoadsideAssetDirection').value = config.direction || 'vuelta';
-  $('selectedRoadsideAssetDirectionRow').hidden = config.type === 'light';
+  $('selectedRoadsideAssetDirectionRow').hidden = isRoadsideLightType(config.type);
   $('selectedRoadsideAssetHeight').min = $('roadsideAssetHeight').min;
   $('selectedRoadsideAssetHeight').max = $('roadsideAssetHeight').max;
   $('selectedRoadsideAssetHeight').value = config.height;
@@ -9723,7 +11364,7 @@ function renderRoadsideAssetConfigList() {
     const sideLabel = config.side === 'both'
       ? 'ambos lados'
       : config.side === 'left' ? 'lado izquierdo' : 'lado derecho';
-    const directionLabel = config.type === 'light'
+    const directionLabel = isRoadsideLightType(config.type)
       ? ''
       : `; sentido ${config.direction || 'vuelta'}`;
     const description = document.createElement('span');
@@ -9744,7 +11385,7 @@ function renderRoadsideAssetConfigList() {
     const supportStripeLabel = ['regulatory', 'warning'].includes(definition?.family)
       ? `; franjas ${config.supportZone === 'urban' ? '0,30 m urbana' : '0,50 m rural'}`
       : '';
-    const sizeLabel = config.type === 'light'
+    const sizeLabel = isRoadsideLightType(config.type)
       ? ''
       : `; letras ${Math.round((config.textScale || 1) * 100)}%, símbolos ${Math.round((config.symbolScale || 1) * 100)}%`;
     description.textContent = `${roadsideAssetDisplayLabel(config.type, config.routeClass)}${routeNameLabel}${valueLabel}${routeLabel}${supportStripeLabel}; ${config.station.toFixed(2)} m; ${sideLabel}${directionLabel}; H ${config.horizontalOffset.toFixed(2)} m; V ${verticalOffset} m; altura ${config.height.toFixed(2)} m${sizeLabel}`;
@@ -9821,13 +11462,13 @@ function updateRoadsideAssetDirectionVisibility() {
       group.visible = false;
       return;
     }
-    group.visible = config.type === 'light' || filter === 'both' ||
+    group.visible = isRoadsideLightType(config.type) || filter === 'both' ||
       (config.direction || 'vuelta') === filter;
   });
   const selectedConfig = roadsideAssetConfigs.find(
     item => item.id === selectedObject?.userData?.roadsideAssetId
   );
-  if (selectedConfig && selectedConfig.type !== 'light' && filter !== 'both' &&
+  if (selectedConfig && !isRoadsideLightType(selectedConfig.type) && filter !== 'both' &&
       (selectedConfig.direction || 'vuelta') !== filter) clearSelection();
 }
 
@@ -9866,7 +11507,7 @@ function saveRoadsideAssetConfig(configId = null) {
   const verticalOffset = Number.parseFloat($('roadsideAssetOffsetVertical').value);
   const side = $('roadsideAssetSide').value;
   const definition = roadsideSignDefinitions.get(type);
-  const isLight = type === 'light';
+  const isLight = isRoadsideLightType(type);
   const valueInput = $('roadsideAssetValue');
   const value = type === 'sign-km-marker' && valueInput.dataset.userSet !== 'true' && Number.isFinite(station)
     ? formatKilometerMarker(station)
@@ -10042,6 +11683,11 @@ let corridorFrequencySourceSurface = null;
 let corridorGapUnderlay = null;
 let sidewalkMeshes = [];
 let markingMesh = null;
+let manualRoadMarkingMesh = null;
+let manualRoadMarkingConfigs = [];
+let nextManualRoadMarkingId = 1;
+let manualRoadMarkingPathCache = { path: null, points: [] };
+const manualRoadMarkingTextures = new Map();
 let roadMarkingOffsets = {};
 let legacyRoadMarkingOffsets = { center: 0, left: 0, right: 0 };
 let corridorComponents = [];
@@ -10049,6 +11695,7 @@ let selectedCorridorComponentId = null;
 let selectedCorridorComponentKeys = new Set();
 const corridorComponentVisibility = new Map();
 const corridorMaterialAssignments = new Map();
+const corridorMaterialColorOverrides = new Map();
 const deletedCorridorComponentKeys = new Set();
 let preserveLoadedCorridorPresentation = false;
 const undoHistory = [];
@@ -10300,6 +11947,55 @@ function trimCorridorSlopesToRoad(alignment, origin, components = corridorCompon
   });
 }
 
+function combinedRoadFootprint(alignments, origin) {
+  const triangles = alignments.flatMap(alignment =>
+    roadFootprintIndex(alignment, origin, 4, 0.15).triangles
+  );
+  const candidateBuffer = [];
+  return {
+    triangles,
+    candidates(minX, maxX, minZ, maxZ) {
+      candidateBuffer.length = 0;
+      triangles.forEach((triangle, index) => {
+        if (triangle.maxX < minX - 1e-8 || triangle.minX > maxX + 1e-8 ||
+          triangle.maxZ < minZ - 1e-8 || triangle.minZ > maxZ + 1e-8) return;
+        candidateBuffer.push(index);
+      });
+      return candidateBuffer;
+    }
+  };
+}
+
+function trimBenchComponentsAtIntersections(alignment, origin, components = corridorComponents) {
+  const otherAlignments = Array.from(new Set(
+    corridorBaselines
+      .map(record => record.alignment)
+      .filter(candidate => candidate && candidate !== alignment)
+  ));
+  if (!otherAlignments.length) return 0;
+  const intersectionFootprint = combinedRoadFootprint(otherAlignments, origin);
+  if (!intersectionFootprint.triangles.length) return 0;
+  let trimmedCount = 0;
+  components
+    .filter(component =>
+      component.mesh?.isMesh &&
+      component.key === 'bench' &&
+      !component.mesh.userData.intersectionTrimApplied
+    )
+    .forEach(component => {
+      const removed = trimSurfaceMeshToRoad(
+        component.mesh,
+        alignment,
+        origin,
+        [],
+        intersectionFootprint
+      );
+      component.mesh.userData.intersectionTrimApplied = true;
+      if (removed > 0) trimmedCount += removed;
+    });
+  return trimmedCount;
+}
+
 function trimTerrainForVisibleCorridorSlopes(mesh, alignment, origin, showComponents) {
   const slopeComponents = showComponents
     ? corridorComponents.filter(component =>
@@ -10384,6 +12080,13 @@ function inferCorridorMaterialPresetFromName(name) {
     .sort((a, b) => b.phrase.length - a.phrase.length)[0];
   if (namedMatch) return namedMatch.key;
 
+  if (/\b(pavimento rigido|pavimento de concreto rigido|rigid pavement|rigid concrete pavement|pcc pavement)\b/.test(name)) {
+    return 'rigid-pavement';
+  }
+  if (/\b(pavimento semirrigido|pavimento semi rigido|semi rigid pavement|semirigid pavement)\b/.test(name)) {
+    return 'concrete-pavement';
+  }
+
   if (/\b(asfalto envejecido|asfalto deteriorado|worn asphalt|weathered asphalt)\b/.test(name)) return 'asphalt-weathered';
   if (/\b(grava (?:de )?rio|river gravel|river pebbles)\b/.test(name)) return 'river-gravel';
   if (/\b(grava compactada|compacted gravel|ripio compactado)\b/.test(name)) return 'compacted-gravel';
@@ -10463,7 +12166,8 @@ function inferCorridorMaterialPresetFromName(name) {
     { key: 'concrete-pavers', names: ['adoquin de concreto', 'concrete pavers', 'pavers'] },
     { key: 'brick-pavement', names: ['emboquillado', 'adoquin de ladrillo', 'brick pavement', 'pavimento de ladrillo'] },
     { key: 'stone-wall', names: ['piedra de muro', 'muro de piedra', 'stone wall', 'mamposteria de piedra'] },
-    { key: 'concrete-pavement', names: ['pavimento de concreto', 'concrete pavement', 'loseta de concreto'] },
+    { key: 'concrete-pavement', names: ['pavimento semirrigido', 'pavimento de concreto', 'concrete pavement', 'loseta de concreto'] },
+    { key: 'rigid-pavement', names: ['pavimento rigido de concreto', 'pavimento de concreto rigido', 'jointed plain concrete pavement', 'pcc pavement'] },
     { key: 'clay-roof-tiles', names: ['teja', 'tejas', 'enchape ceramico', 'clay tile', 'roof tile'] },
     { key: 'wall-paint', names: ['pintura de muro', 'wall paint'] },
     { key: 'wood', names: ['madera', 'wood', 'timber'] },
@@ -10496,6 +12200,32 @@ function captureCorridorMaterialAssignments(keys) {
   return new Map(Array.from(keys, key => [key, corridorMaterialAssignments.get(key)]));
 }
 
+function captureCorridorMaterialColorOverrides(keys) {
+  return new Map(Array.from(keys, key => [key, corridorMaterialColorOverrides.get(key)]));
+}
+
+function applyCorridorComponentMaterial(component, materialKey) {
+  applyCorridorMaterialPreset(component.mesh, materialKey);
+  const colorOverride = corridorMaterialColorOverrides.get(component.key);
+  if (!colorOverride) return;
+
+  if (materialKey === 'original') {
+    const material = component.mesh.material;
+    component.mesh.material = Array.isArray(material)
+      ? material.map(item => item?.clone?.() || item)
+      : material?.clone?.() || material;
+  }
+  const materials = Array.isArray(component.mesh.material)
+    ? component.mesh.material
+    : [component.mesh.material];
+  materials.forEach(material => {
+    const color = material?.color?.isColor
+      ? material.color
+      : material?.uniforms?.color?.value;
+    if (color?.isColor) color.set(colorOverride);
+  });
+}
+
 function restoreCorridorMaterialAssignments(snapshot) {
   snapshot.forEach((materialKey, key) => {
     if (materialKey === undefined) corridorMaterialAssignments.delete(key);
@@ -10507,7 +12237,24 @@ function restoreCorridorMaterialAssignments(snapshot) {
     .forEach(component => {
       const materialKey = corridorMaterialAssignments.get(component.key)
         ?? inferCorridorMaterialPreset(component.label);
-      applyCorridorMaterialPreset(component.mesh, materialKey);
+      applyCorridorComponentMaterial(component, materialKey);
+    });
+  refreshFrequencyCorridorSurfaceMaterials(affectedKeys);
+  renderCorridorComponentControls();
+}
+
+function restoreCorridorMaterialColorOverrides(snapshot) {
+  snapshot.forEach((color, key) => {
+    if (color === undefined) corridorMaterialColorOverrides.delete(key);
+    else corridorMaterialColorOverrides.set(key, color);
+  });
+  const affectedKeys = new Set(snapshot.keys());
+  corridorComponents
+    .filter(component => affectedKeys.has(component.key))
+    .forEach(component => {
+      const materialKey = corridorMaterialAssignments.get(component.key)
+        ?? inferCorridorMaterialPreset(component.label);
+      applyCorridorComponentMaterial(component, materialKey);
     });
   refreshFrequencyCorridorSurfaceMaterials(affectedKeys);
   renderCorridorComponentControls();
@@ -10652,9 +12399,15 @@ function renderCorridorComponentControls() {
       const suggestedMaterialKey = inferCorridorMaterialPreset(component.label);
       const materialKey = manualMaterialKey ?? suggestedMaterialKey;
       const materialPreset = corridorMaterialPresets.find(item => item.key === materialKey);
-      swatch.style.backgroundColor = materialKey === 'original'
-        ? `#${component.color.toString(16).padStart(6, '0')}`
-        : `#${materialPreset.color.toString(16).padStart(6, '0')}`;
+      let colorOverride = Array.from(component.keys)
+        .map(key => corridorMaterialColorOverrides.get(key))
+        .find(color => color !== undefined);
+      const presetColor = key => {
+        const preset = corridorMaterialPresets.find(item => item.key === key);
+        const color = key === 'original' ? component.color : preset?.color;
+        return `#${Number(color ?? 0x8b949e).toString(16).padStart(6, '0').slice(-6)}`;
+      };
+      swatch.style.backgroundColor = colorOverride || presetColor(materialKey);
       const name = document.createElement('span');
       name.className = 'corridor-tree-element-name';
       name.textContent = labelText;
@@ -10695,6 +12448,8 @@ function renderCorridorComponentControls() {
       const materialSelect = document.createElement('select');
       materialSelect.className = 'corridor-component-material';
       materialSelect.setAttribute('aria-label', `Material para ${category}: ${labelText}`);
+      const materialControls = document.createElement('div');
+      materialControls.className = 'corridor-component-material-controls';
       materialSelect.title = manualMaterialKey
         ? 'Material asignado manualmente a este elemento'
         : materialKey === 'original'
@@ -10719,6 +12474,16 @@ function renderCorridorComponentControls() {
         materialSelect.append(option);
       });
       materialSelect.value = materialKey;
+      const materialColorRow = document.createElement('label');
+      materialColorRow.className = 'corridor-component-material-color';
+      materialColorRow.textContent = 'Color:';
+      const materialColor = document.createElement('input');
+      materialColor.type = 'color';
+      materialColor.className = 'corridor-component-color';
+      materialColor.value = colorOverride || presetColor(materialKey);
+      materialColor.setAttribute('aria-label', `Color de ${category}: ${labelText}`);
+      materialColor.title = `Personalizar el color de ${labelText}`;
+      materialColorRow.append(materialColor);
       materialSelect.addEventListener('change', () => {
         const materialKey = materialSelect.value;
         const before = captureCorridorMaterialAssignments(component.keys);
@@ -10726,13 +12491,20 @@ function renderCorridorComponentControls() {
         component.keys.forEach(key => corridorMaterialAssignments.set(key, materialKey));
         corridorComponents
           .filter(item => component.keys.has(item.key))
-          .forEach(item => applyCorridorMaterialPreset(item.mesh, materialKey));
+          .forEach(item => applyCorridorComponentMaterial(item, materialKey));
         refreshFrequencyCorridorSurfaceMaterials(component.keys);
         materialSelect.title = 'Material asignado manualmente a este elemento';
         const selectedPreset = corridorMaterialPresets.find(item => item.key === materialKey);
-        swatch.style.backgroundColor = materialKey === 'original'
-          ? `#${component.color.toString(16).padStart(6, '0')}`
-          : `#${selectedPreset.color.toString(16).padStart(6, '0')}`;
+        colorOverride = Array.from(component.keys)
+          .map(key => corridorMaterialColorOverrides.get(key))
+          .find(color => color !== undefined);
+        const baseColor = materialKey === 'original'
+          ? component.color
+          : selectedPreset?.color;
+        const colorValue = colorOverride ||
+          `#${Number(baseColor ?? 0x8b949e).toString(16).padStart(6, '0').slice(-6)}`;
+        materialColor.value = colorValue;
+        swatch.style.backgroundColor = colorValue;
         renderCorridorMaterialLibrary();
         if (!materialSnapshotsMatch(before, after)) {
           pushUndoAction({
@@ -10742,7 +12514,32 @@ function renderCorridorComponentControls() {
           });
         }
       });
-      row.append(itemHeader, materialSelect);
+      materialColor.addEventListener('change', () => {
+        const before = captureCorridorMaterialColorOverrides(component.keys);
+        const color = materialColor.value.toLowerCase();
+        component.keys.forEach(key => corridorMaterialColorOverrides.set(key, color));
+        corridorComponents
+          .filter(item => component.keys.has(item.key))
+          .forEach(item => {
+            const assignedKey = corridorMaterialAssignments.get(item.key)
+              ?? inferCorridorMaterialPreset(item.label);
+            applyCorridorComponentMaterial(item, assignedKey);
+          });
+        refreshFrequencyCorridorSurfaceMaterials(component.keys);
+        colorOverride = color;
+        swatch.style.backgroundColor = color;
+        renderCorridorMaterialLibrary();
+        const after = captureCorridorMaterialColorOverrides(component.keys);
+        if (!materialSnapshotsMatch(before, after)) {
+          pushUndoAction({
+            label: `cambiar color de ${labelText}`,
+            undo: () => restoreCorridorMaterialColorOverrides(before),
+            redo: () => restoreCorridorMaterialColorOverrides(after)
+          });
+        }
+      });
+      materialControls.append(materialSelect, materialColorRow);
+      row.append(itemHeader, materialControls);
       items.append(row);
     });
 
@@ -10789,7 +12586,13 @@ function renderCorridorMaterialLibrary() {
     item.className = 'corridor-material-option';
     const swatch = document.createElement('span');
     swatch.className = 'corridor-material-swatch';
-    swatch.style.backgroundColor = `#${preset.color.toString(16).padStart(6, '0')}`;
+    const colorOverride = corridorComponents
+      .filter(component => (corridorMaterialAssignments.get(component.key)
+        ?? inferCorridorMaterialPreset(component.label)) === preset.key)
+      .map(component => corridorMaterialColorOverrides.get(component.key))
+      .find(color => color !== undefined);
+    swatch.style.backgroundColor = colorOverride ||
+      `#${preset.color.toString(16).padStart(6, '0')}`;
     const label = document.createElement('span');
     label.textContent = preset.label;
     item.append(swatch, label);
@@ -10907,6 +12710,9 @@ function restoreSubassemblyDefinition(definitionId, snapshot) {
   Array.from(corridorMaterialAssignments.keys())
     .filter(key => key.startsWith(materialPrefix))
     .forEach(key => corridorMaterialAssignments.delete(key));
+  Array.from(corridorMaterialColorOverrides.keys())
+    .filter(key => key.startsWith(materialPrefix))
+    .forEach(key => corridorMaterialColorOverrides.delete(key));
   definition.shapes.forEach(shape => {
     if (shape.material) {
       corridorMaterialAssignments.set(
@@ -10942,6 +12748,7 @@ function removeSubassemblyElement(definition, type, elementId) {
     if (shape) {
       const key = `subassembly:${definition.id}:shape:${shape.code.toLocaleLowerCase()}`;
       corridorMaterialAssignments.delete(key);
+      corridorMaterialColorOverrides.delete(key);
       corridorComponentVisibility.delete(key);
     }
     definition.shapes = definition.shapes.filter(shape => shape.id !== elementId);
@@ -10954,6 +12761,7 @@ function removeSubassemblyElement(definition, type, elementId) {
       .forEach(shape => {
         const key = `subassembly:${definition.id}:shape:${shape.code.toLocaleLowerCase()}`;
         corridorMaterialAssignments.delete(key);
+        corridorMaterialColorOverrides.delete(key);
         corridorComponentVisibility.delete(key);
       });
     definition.shapes = validShapes;
@@ -11429,7 +13237,7 @@ function makeSubassemblyComponent(definition, type, code, mesh, sectionCount, ma
   mesh.userData.componentKey = key;
   mesh.userData.subassemblyId = definition.id;
   if (!corridorMaterialAssignments.has(key)) corridorMaterialAssignments.set(key, materialKey);
-  if (assignedMaterial !== 'original') applyCorridorMaterialPreset(mesh, assignedMaterial);
+  applyCorridorComponentMaterial({ key, mesh }, assignedMaterial);
   const color = mesh.material?.color?.getHex?.() || 0x7aa2c1;
   return { key, label: `${type}: ${code}`, color, sectionCount, mesh };
 }
@@ -11561,9 +13369,10 @@ function updateCorridorVisibility(updateTerrainTrim = true) {
   
   // Show/hide corridor mesh and components based on checkbox state
   if (corridorMesh) {
-    const sharedSurfaceHidden = corridorMesh === terrainMesh &&
-      toolspaceStyleOverrides.get(getSurfaceToolspaceKey(terrainMesh)) === 'none';
-    const corridorVisible = showCorridor && (!showComponents || hasFrequencySurface) &&
+    const sharedSurfaceHidden = corridorMesh.userData?.source === 'LandXML TIN' &&
+      toolspaceStyleOverrides.get(getSurfaceToolspaceKey(corridorMesh)) === 'none';
+    const corridorVisible = showCorridor &&
+      (!showComponents || hasFrequencySurface) &&
       !hideGeneralCorridor && !sharedSurfaceHidden;
     corridorMesh.visible = corridorVisible;
     (corridorMesh.userData.lines || []).forEach(line => {
@@ -11587,6 +13396,9 @@ function updateCorridorVisibility(updateTerrainTrim = true) {
   if (markingMesh) {
     markingMesh.visible = showCorridor && $('chkRoadMarkings').checked && !hideGeneralCorridor;
   }
+  if (manualRoadMarkingMesh) {
+    manualRoadMarkingMesh.visible = showCorridor && $('chkRoadMarkings').checked && !hideGeneralCorridor;
+  }
   corridorComponents.forEach(component => {
     const hiddenGroup = toolspaceStyleOverrides.get(corridorComponentToolspaceKey(
       component.key,
@@ -11597,8 +13409,9 @@ function updateCorridorVisibility(updateTerrainTrim = true) {
       toolspaceStyleOverrides.get(`subassembly:${toolspaceToken(subassemblyId)}`) === 'none';
     const replacedByFrequencySurface = hasFrequencySurface &&
       corridorMesh.visible && isFrequencySurfaceComponent(component);
-    component.mesh.visible = showComponents && isCorridorComponentVisible(component.key) &&
-      !hiddenGroup && !hiddenSubassembly && !replacedByFrequencySurface;
+    component.mesh.visible = showComponents &&
+      isCorridorComponentVisible(component.key) && !hiddenGroup &&
+      !hiddenSubassembly && !replacedByFrequencySurface;
   });
   refreshCorridorComponentSelection();
 
@@ -11705,13 +13518,14 @@ function buildCorridor(points, width, preserveComponents = false) {
   if (!preserveComponents) clearCorridorComponents();
   if (corridorMesh) {
     const sharedTerrainMesh = corridorMesh === terrainMesh;
-    retainedTerrainMeshes.delete(corridorMesh);
+    const importedSurface = corridorMesh.userData?.source === 'LandXML TIN';
+    if (!importedSurface) retainedTerrainMeshes.delete(corridorMesh);
     (corridorMesh.userData.lines || []).forEach(line => {
       scene.remove(line);
       line.geometry.dispose();
       line.material.dispose();
     });
-    if (!sharedTerrainMesh) {
+    if (!sharedTerrainMesh && !importedSurface) {
       scene.remove(corridorMesh);
       disposeCorridorDisplayObject(corridorMesh);
     }
@@ -11834,6 +13648,8 @@ function buildCorridor(points, width, preserveComponents = false) {
   rebuildRoadsideAssets(points);
   window.corridorMesh = corridorMesh;
   updateCorridorVisibility(false);
+  updateManualRoadMarkingStationRange();
+  if (manualRoadMarkingConfigs.length) rebuildManualRoadMarkings();
 }
 
 function currentRoadMarkingOptions() {
@@ -11863,7 +13679,655 @@ function syncRoadMarkingControlState() {
   }
 }
 
+function updateManualRoadMarkingEditor(type, prefix = 'manualRoadMarking', resetDimensions = false) {
+  const definition = MANUAL_ROAD_MARKING_TYPES.find(item => item.id === type);
+  const widthRow = $(`${prefix}WidthRow`);
+  const symbolWidthRow = $(`${prefix}SymbolWidthRow`);
+  const lengthRow = $(`${prefix}LengthRow`);
+  const stripeWidthRow = $(`${prefix}StripeWidthRow`);
+  const stripeGapRow = $(`${prefix}StripeGapRow`);
+  const stripeCountRow = $(`${prefix}StripeCountRow`);
+  const speedValueRow = $(`${prefix}SpeedValueRow`);
+  const widthInput = $(`${prefix}SymbolWidth`);
+  const lengthInput = $(`${prefix}Length`);
+  const speedValueInput = $(`${prefix}SpeedValue`);
+  const lengthLabel = $(`${prefix}LengthLabel`);
+  const dimensionStatus = $(`${prefix}DimensionStatus`);
+  const isRoadWidthLayout = definition?.layout === 'road-width';
+  const isCrossing = definition?.layout === 'crossing';
+  const isSpeedLimit = type?.startsWith('speed-limit-50');
+  const hasSymbolFootprint = !isRoadWidthLayout && !isCrossing;
+
+  if (widthRow) widthRow.hidden = !isRoadWidthLayout && !isCrossing;
+  if (symbolWidthRow) symbolWidthRow.hidden = !hasSymbolFootprint;
+  if (speedValueRow) speedValueRow.hidden = !isSpeedLimit;
+  if (lengthRow) lengthRow.hidden = isRoadWidthLayout;
+  if (lengthLabel) {
+    lengthLabel.textContent = isCrossing
+      ? 'Profundidad del cruce peatonal (m)'
+      : 'Longitud del símbolo (m)';
+  }
+  if (lengthInput) {
+    lengthInput.min = isCrossing ? '2' : '0.1';
+    lengthInput.max = isCrossing ? '20' : '40';
+  }
+  if (resetDimensions && definition) {
+    if (widthInput) widthInput.value = String(definition.width ?? 1);
+    if (lengthInput) lengthInput.value = String(definition.length ?? 3.2);
+    if (isSpeedLimit && speedValueInput) speedValueInput.value = '50';
+  }
+  if (dimensionStatus) {
+    const defaultWidth = definition?.width ?? 1;
+    const defaultLength = definition?.length ?? 3.2;
+    const currentWidth = Number.parseFloat(widthInput?.value);
+    const currentLength = Number.parseFloat(lengthInput?.value);
+    const isCustom = hasSymbolFootprint && (
+      !Number.isFinite(currentWidth) ||
+      !Number.isFinite(currentLength) ||
+      Math.abs(currentWidth - defaultWidth) > 1e-6 ||
+      Math.abs(currentLength - defaultLength) > 1e-6
+    );
+    dimensionStatus.hidden = !hasSymbolFootprint;
+    dimensionStatus.dataset.custom = String(isCustom);
+    dimensionStatus.textContent = isCustom
+      ? definition?.referenceImage
+        ? 'Límite personalizado; se conserva la proporción del pictograma.'
+        : 'Dimensiones personalizadas; verifica la figura MTC correspondiente.'
+      : definition?.referenceImage
+        ? 'Plantilla de referencia; proporción original conservada.'
+        : 'Dimensiones de referencia del catálogo.';
+  }
+
+  if (stripeWidthRow) stripeWidthRow.hidden = !isCrossing;
+  if (stripeGapRow) stripeGapRow.hidden = !isCrossing;
+  if (stripeCountRow) stripeCountRow.hidden = !isCrossing;
+}
+
+function getManualRoadMarkingPathPoints() {
+  if (manualRoadMarkingPathCache.path === activePath) return manualRoadMarkingPathCache.points;
+  let runningStation = 0;
+  const points = activePath.map((point, index) => {
+    if (Number.isFinite(point.station)) {
+      runningStation = point.station;
+    } else if (index > 0) {
+      const previous = activePath[index - 1];
+      runningStation += Math.hypot(point.x - previous.x, point.z - previous.z);
+    }
+    return { point, station: runningStation };
+  });
+  manualRoadMarkingPathCache = { path: activePath, points };
+  return points;
+}
+
+function roadMarkingPathFrameAt(station) {
+  const points = getManualRoadMarkingPathPoints();
+  return roadMarkingFrameAtStation(points, station);
+}
+
+function disposeManualRoadMarkingMesh() {
+  if (!manualRoadMarkingMesh) return;
+  scene.remove(manualRoadMarkingMesh);
+  manualRoadMarkingMesh.traverse(object => {
+    object.geometry?.dispose();
+    const materials = Array.isArray(object.material) ? object.material : [object.material];
+    materials.forEach(material => {
+      if (object.userData.disposeManualRoadMarkingTexture) material?.map?.dispose();
+      material?.dispose();
+    });
+  });
+  manualRoadMarkingMesh = null;
+}
+
+function manualRoadMarkingReferenceTexture(type) {
+  if (!type.referenceImage) return null;
+  if (manualRoadMarkingTextures.has(type.referenceImage)) {
+    return manualRoadMarkingTextures.get(type.referenceImage);
+  }
+  const source = encodeURI(type.referenceImage);
+  const texture = new THREE.TextureLoader().load(source, undefined, undefined, error => {
+    console.error(`No se pudo cargar la plantilla de marcación ${type.referenceImage}.`, error);
+    setStatus(`No se pudo cargar la plantilla ${type.referenceImage}.`);
+  });
+  texture.colorSpace = THREE.SRGBColorSpace;
+  manualRoadMarkingTextures.set(type.referenceImage, texture);
+  return texture;
+}
+
+function manualRoadMarkingSpeedTextTexture(value) {
+  const text = String(value ?? 50);
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('No se pudo crear la tipografía de la señal de velocidad.');
+
+  context.textAlign = 'center';
+  context.textBaseline = 'alphabetic';
+  context.fillStyle = '#ffffff';
+  context.font = '900 100px "Arial Black", Arial, Helvetica, sans-serif';
+  const initialWidth = context.measureText(text).width;
+  const fontSize = Math.min(size * 0.66, size * 0.76 * 100 / initialWidth);
+  context.font = `900 ${fontSize}px "Arial Black", Arial, Helvetica, sans-serif`;
+  const metrics = context.measureText(text);
+  const ascent = Number.isFinite(metrics.actualBoundingBoxAscent)
+    ? metrics.actualBoundingBoxAscent
+    : fontSize * 0.72;
+  const descent = Number.isFinite(metrics.actualBoundingBoxDescent)
+    ? metrics.actualBoundingBoxDescent
+    : fontSize * 0.18;
+  const baseline = size / 2 + (ascent - descent) / 2;
+  context.fillText(text, size / 2, baseline);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  return texture;
+}
+
+function manualRoadMarkingReferenceGeometry(config, type, frame) {
+  const markingWidth = Number.isFinite(config.markingWidth) ? config.markingWidth : type.width;
+  const markingLength = Number.isFinite(config.length) ? config.length : type.length;
+  const imageRotation = type.rotateTexture || 0;
+  const swapFootprintAxes = Math.abs(Math.sin(imageRotation)) > 1 - 1e-8;
+  const imageAspect = swapFootprintAxes
+    ? 1 / type.referenceAspect
+    : type.referenceAspect;
+  let imageWidth = markingWidth;
+  let imageLength = imageWidth / imageAspect;
+  if (imageLength > markingLength) {
+    imageLength = markingLength;
+    imageWidth = imageLength * imageAspect;
+  }
+  const planeWidth = swapFootprintAxes ? imageLength : imageWidth;
+  const planeLength = swapFootprintAxes ? imageWidth : imageLength;
+  const rotation = THREE.MathUtils.degToRad(config.rotation || 0) + imageRotation;
+  const cosine = Math.cos(rotation);
+  const sine = Math.sin(rotation);
+  const corners = [
+    [-planeWidth / 2, -planeLength / 2, 0, 0],
+    [planeWidth / 2, -planeLength / 2, 1, 0],
+    [planeWidth / 2, planeLength / 2, 1, 1],
+    [-planeWidth / 2, planeLength / 2, 0, 1]
+  ];
+  const positions = [];
+  const uvs = [];
+
+  corners.forEach(([x, z, u, v]) => {
+    const rotatedX = x * cosine + z * sine;
+    const rotatedZ = -x * sine + z * cosine;
+    const worldX = frame.position.x +
+      frame.right.x * (config.offset + rotatedX) + frame.forward.x * rotatedZ;
+    const worldZ = frame.position.z +
+      frame.right.z * (config.offset + rotatedX) + frame.forward.z * rotatedZ;
+    positions.push(worldX, -worldZ, 0);
+    uvs.push(type.flipReferenceU ? 1 - u : u, v);
+  });
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex([0, 1, 2, 0, 2, 3]);
+  return geometry;
+}
+
+function conformMarkingGeometryToSurface(
+  sourceGeometry,
+  fallbackY,
+  markingLift,
+  frame = null,
+  station = null,
+  preserveUvs = false
+) {
+  const positions = sourceGeometry.attributes.position;
+  const indices = sourceGeometry.index;
+  const sourceUvs = preserveUvs ? sourceGeometry.attributes.uv : null;
+  const triangles = [];
+  const count = indices ? indices.count : positions.count;
+
+  for (let index = 0; index < count; index += 3) {
+    const getVertex = vertexIndex => {
+      const sourceIndex = indices ? indices.getX(vertexIndex) : vertexIndex;
+      return {
+        position: new THREE.Vector3(
+          positions.getX(sourceIndex),
+          0,
+          positions.getY(sourceIndex)
+        ),
+        uv: sourceUvs
+          ? new THREE.Vector2(sourceUvs.getX(sourceIndex), sourceUvs.getY(sourceIndex))
+          : null
+      };
+    };
+    const a = getVertex(index);
+    const b = getVertex(index + 1);
+    const c = getVertex(index + 2);
+    triangles.push([a, b, c]);
+  }
+
+  const midpoint = (first, second) => ({
+    position: first.position.clone().lerp(second.position, 0.5),
+    uv: first.uv && second.uv ? first.uv.clone().lerp(second.uv, 0.5) : null
+  });
+  const conformTriangle = (a, b, c, depth) => {
+    const ab = a.position.distanceTo(b.position);
+    const bc = b.position.distanceTo(c.position);
+    const ca = c.position.distanceTo(a.position);
+    if (depth >= 7 || Math.max(ab, bc, ca) <= 0.25) {
+      return [[a, b, c]];
+    }
+    const abMid = midpoint(a, b);
+    const bcMid = midpoint(b, c);
+    const caMid = midpoint(c, a);
+    return [
+      ...conformTriangle(a, abMid, caMid, depth + 1),
+      ...conformTriangle(abMid, b, bcMid, depth + 1),
+      ...conformTriangle(caMid, bcMid, c, depth + 1),
+      ...conformTriangle(abMid, bcMid, caMid, depth + 1)
+    ];
+  };
+
+  const output = [];
+  const outputUvs = [];
+  triangles.forEach(triangle => {
+    conformTriangle(triangle[0], triangle[1], triangle[2], 0).forEach(face => {
+      face.forEach(vertex => {
+        const worldX = vertex.position.x;
+        const worldZ = -vertex.position.z;
+        let roadY = getRoadSurfaceHeight(worldX, worldZ, fallbackY);
+        if (frame && Number.isFinite(station) && activeAlignment) {
+          const deltaX = worldX - frame.position.x;
+          const deltaZ = worldZ - frame.position.z;
+          const stationOffset = deltaX * frame.forward.x + deltaZ * frame.forward.z;
+          const lateralOffset = deltaX * frame.right.x + deltaZ * frame.right.z;
+          const origin = modelOrigin || alignmentModelOrigin(activeAlignment);
+          const designElevation = roadSurfaceElevationAt(
+            activeAlignment,
+            station + stationOffset,
+            lateralOffset
+          );
+          if (Number.isFinite(designElevation)) {
+            roadY = (designElevation - origin.elevation) * CONFIG.vertExag;
+          }
+        }
+        output.push(worldX, roadY + markingLift, worldZ);
+        if (vertex.uv) outputUvs.push(vertex.uv.x, vertex.uv.y);
+      });
+    });
+  });
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(output, 3));
+  if (outputUvs.length) {
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(outputUvs, 2));
+  }
+  const indicesOutput = [];
+  for (let index = 0; index < output.length / 3; index += 3) {
+    indicesOutput.push(index, index + 1, index + 2);
+  }
+  geometry.setIndex(indicesOutput);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function buildManualRoadMarking(config) {
+  const frame = roadMarkingPathFrameAt(config.station);
+  if (!frame) return null;
+  const group = new THREE.Group();
+  const type = MANUAL_ROAD_MARKING_TYPES.find(item => item.id === config.type);
+  group.name = type?.label || 'Marcación vial';
+  group.userData.manualRoadMarkingId = config.id;
+  group.userData.roadMarkingId = `manual-${config.id}`;
+  group.userData.roadMarkingOffset = config.offset;
+  group.userData.manualRoadMarking = true;
+
+  const rotation = THREE.MathUtils.degToRad(config.rotation || 0);
+  const cosine = Math.cos(rotation);
+  const sine = Math.sin(rotation);
+  const markingLift = config.height * CONFIG.vertExag;
+  if (type?.referenceImage) {
+    const sourceGeometry = manualRoadMarkingReferenceGeometry(config, type, frame);
+    const geometry = conformMarkingGeometryToSurface(
+      sourceGeometry,
+      frame.position.y,
+      markingLift,
+      frame,
+      config.station,
+      true
+    );
+    sourceGeometry.dispose();
+    const texture = manualRoadMarkingReferenceTexture(type);
+    if (!texture) throw new Error(`Falta la plantilla de marcación ${type.referenceImage}.`);
+    const mesh = new THREE.Mesh(geometry, markingRibbonMaterial(type.color ?? MARKING_COLORS.white, texture));
+    mesh.renderOrder = 11;
+    mesh.userData.manualRoadMarkingId = config.id;
+    group.add(mesh);
+  } else {
+    const isSpeedLimit = type?.id.startsWith('speed-limit-50');
+    const shapes = buildManualRoadMarkingShapes(config);
+    const renderedShapes = isSpeedLimit
+      ? shapes.slice(0, SPEED_LIMIT_RING_SEGMENTS)
+      : shapes;
+    renderedShapes.forEach(points => {
+      if (points.length < 3) return;
+      const shape = new THREE.Shape();
+      points.forEach(([x, z], index) => {
+        const rotatedX = x * cosine + z * sine;
+        const rotatedZ = -x * sine + z * cosine;
+        const worldX = frame.position.x +
+          frame.right.x * (config.offset + rotatedX) + frame.forward.x * rotatedZ;
+        const worldZ = frame.position.z +
+          frame.right.z * (config.offset + rotatedX) + frame.forward.z * rotatedZ;
+        if (index === 0) shape.moveTo(worldX, -worldZ);
+        else shape.lineTo(worldX, -worldZ);
+      });
+      shape.closePath();
+      const sourceGeometry = new THREE.ShapeGeometry(shape);
+      const geometry = conformMarkingGeometryToSurface(
+        sourceGeometry,
+        frame.position.y,
+        markingLift,
+        frame,
+        config.station
+      );
+      sourceGeometry.dispose();
+      const mesh = new THREE.Mesh(
+        geometry,
+        markingRibbonMaterial(points.color ?? type?.color ?? MARKING_COLORS.white)
+      );
+      mesh.renderOrder = 11;
+      mesh.userData.manualRoadMarkingId = config.id;
+      group.add(mesh);
+    });
+    if (isSpeedLimit) {
+      const footprint = manualRoadMarkingFootprint(type.id, config);
+      if (!footprint) throw new Error(`No se pudo calcular la huella de ${type.label}.`);
+      const textDiameter = Math.min(footprint.width, footprint.length) * 0.88;
+      const textType = { referenceAspect: 1, flipReferenceU: true };
+      const textConfig = {
+        ...config,
+        markingWidth: textDiameter,
+        length: textDiameter
+      };
+      const sourceGeometry = manualRoadMarkingReferenceGeometry(textConfig, textType, frame);
+      const geometry = conformMarkingGeometryToSurface(
+        sourceGeometry,
+        frame.position.y,
+        markingLift,
+        frame,
+        config.station,
+        true
+      );
+      sourceGeometry.dispose();
+      const texture = manualRoadMarkingSpeedTextTexture(config.speedValue ?? 50);
+      const mesh = new THREE.Mesh(
+        geometry,
+        markingRibbonMaterial(type.color ?? MARKING_COLORS.white, texture)
+      );
+      mesh.renderOrder = 12;
+      mesh.userData.manualRoadMarkingId = config.id;
+      mesh.userData.disposeManualRoadMarkingTexture = true;
+      group.add(mesh);
+    }
+  }
+  return group.children.length ? group : null;
+}
+
+function rebuildManualRoadMarkings() {
+  const selectedId = selectedObject?.userData?.manualRoadMarkingId;
+  disposeManualRoadMarkingMesh();
+  manualRoadMarkingMesh = new THREE.Group();
+  manualRoadMarkingMesh.name = 'Marcaciones puntuales del corredor';
+  manualRoadMarkingConfigs.forEach(config => {
+    const marking = buildManualRoadMarking(config);
+    if (marking) manualRoadMarkingMesh.add(marking);
+  });
+  if (!manualRoadMarkingMesh.children.length) {
+    manualRoadMarkingMesh = null;
+    if (selectedId !== undefined) clearSelection();
+    return;
+  }
+  manualRoadMarkingMesh.visible = $('chkCorridor').checked && $('chkRoadMarkings').checked;
+  scene.add(manualRoadMarkingMesh);
+  if (selectedId !== undefined) {
+    const updatedMarking = manualRoadMarkingMesh.children.find(marking =>
+      marking.userData.manualRoadMarkingId === selectedId
+    );
+    if (updatedMarking) selectObject(updatedMarking);
+    else clearSelection();
+  }
+}
+
+function selectedManualRoadMarkingConfig() {
+  const id = selectedObject?.userData?.manualRoadMarkingId;
+  return manualRoadMarkingConfigs.find(config => config.id === id) || null;
+}
+
+function updateManualRoadMarkingStationRange() {
+  if (activePath.length < 2) return;
+  const firstStation = Number.isFinite(activePath[0].station) ? activePath[0].station : 0;
+  const lastStation = Number.isFinite(activePath[activePath.length - 1].station)
+    ? activePath[activePath.length - 1].station
+    : firstStation + activePath.slice(1).reduce((distance, point, index) =>
+      distance + Math.hypot(
+        point.x - activePath[index].x,
+        point.z - activePath[index].z
+      ), 0);
+  ['manualRoadMarkingStation', 'selectedManualRoadMarkingStation'].forEach(id => {
+    const input = $(id);
+    if (!input) return;
+    input.min = String(firstStation);
+    input.max = String(lastStation);
+    if (!input.value || Number(input.value) < firstStation || Number(input.value) > lastStation) {
+      input.value = String(firstStation);
+    }
+  });
+}
+
+function readManualRoadMarkingEditor(prefix) {
+  const type = $(`${prefix}Type`).value;
+  const station = Number.parseFloat($(`${prefix}Station`).value);
+  const offset = Number.parseFloat($(`${prefix}Offset`).value);
+  const roadWidth = Number.parseFloat($(`${prefix}Width`).value);
+  const definition = MANUAL_ROAD_MARKING_TYPES.find(item => item.id === type);
+  const markingWidthInput = Number.parseFloat($(`${prefix}SymbolWidth`)?.value);
+  const markingWidth = Number.isFinite(markingWidthInput)
+    ? markingWidthInput
+    : definition?.width ?? 1;
+  const length = Number.parseFloat($(`${prefix}Length`).value);
+  const stripeWidth = Number.parseFloat($(`${prefix}StripeWidth`)?.value);
+  const stripeGap = Number.parseFloat($(`${prefix}StripeGap`)?.value);
+  const stripeCount = Number.parseFloat($(`${prefix}StripeCount`)?.value);
+  const speedValue = Number.parseFloat($(`${prefix}SpeedValue`)?.value);
+  const rotation = Number.parseFloat($(`${prefix}Rotation`).value);
+  const height = Number.parseFloat($(`${prefix}Height`).value);
+  if (!MANUAL_ROAD_MARKING_TYPES.some(item => item.id === type)) {
+    return { error: 'Selecciona un tipo de marcación válido.' };
+  }
+  if (!Number.isFinite(station) || !roadMarkingPathFrameAt(station)) {
+    return { error: 'La progresiva debe estar dentro del intervalo del alineamiento activo.' };
+  }
+  if (!Number.isFinite(offset) || offset < -20 || offset > 20) {
+    return { error: 'El desplazamiento lateral debe estar entre -20 y 20 m.' };
+  }
+  if ((definition?.layout === 'road-width' || definition?.layout === 'crossing') &&
+      (!Number.isFinite(roadWidth) || roadWidth < 1 || roadWidth > 40)) {
+    return { error: 'El ancho de calzada/carril debe estar entre 1 y 40 m.' };
+  }
+  if (type === 'pedestrian-crossing' &&
+      (!Number.isFinite(length) || length < 2 || length > 20)) {
+    return { error: 'La profundidad del cruce peatonal debe estar entre 2 y 20 m.' };
+  }
+  if (definition?.layout !== 'pedestrian-crossing' &&
+      (!Number.isFinite(length) || length < 0.1 || length > 40)) {
+    return { error: 'La longitud del símbolo debe estar entre 0,10 y 40 m.' };
+  }
+  if (definition?.layout !== 'road-width' && definition?.layout !== 'crossing' &&
+      (!Number.isFinite(markingWidth) || markingWidth < 0.1 || markingWidth > 40)) {
+    return { error: 'El ancho del símbolo debe estar entre 0,10 y 40 m.' };
+  }
+  if (type === 'pedestrian-crossing' &&
+      (!Number.isFinite(stripeWidth) || stripeWidth < 0.30 || stripeWidth > 0.50)) {
+    return { error: 'El ancho de franja debe estar entre 0,30 y 0,50 m según la normativa.' };
+  }
+  if (type === 'pedestrian-crossing' &&
+      (!Number.isFinite(stripeGap) || stripeGap < 0.10 || stripeGap > 1.50)) {
+    return { error: 'La separación entre franjas debe estar entre 0,10 y 1,50 m.' };
+  }
+  if (type === 'pedestrian-crossing' &&
+      (!Number.isInteger(stripeCount) || stripeCount < 0 || stripeCount > 40)) {
+    return { error: 'El número de franjas debe ser entre 0 (automático) y 40.' };
+  }
+  if (type.startsWith('speed-limit-50') &&
+      (!Number.isInteger(speedValue) || speedValue < 10 || speedValue > 130 ||
+       speedValue % 10 !== 0)) {
+    return { error: 'La velocidad debe ser un múltiplo de 10 entre 10 y 130 km/h.' };
+  }
+  let crossingLength = length;
+  if (type === 'pedestrian-crossing' && stripeCount > 0) {
+    crossingLength = Math.max(
+      length,
+      pedestrianCrossingDepthForStripeCount(stripeCount, stripeWidth, stripeGap)
+    );
+    if (crossingLength > 20) {
+      return {
+        error: `Ese número de franjas requiere ${crossingLength.toFixed(2)} m de profundidad; el máximo es 20 m.`
+      };
+    }
+  }
+  if (!Number.isFinite(rotation) || rotation < -180 || rotation > 180) {
+    return { error: 'La rotación debe estar entre -180° y 180°.' };
+  }
+  if (!Number.isFinite(height) || height < -1 || height > 5) {
+    return { error: 'La altura sobre la rasante debe estar entre -1 y 5 m.' };
+  }
+  return {
+    config: {
+      type,
+      station,
+      offset,
+      roadWidth,
+      markingWidth,
+      length: crossingLength,
+      stripeWidth: type === 'pedestrian-crossing'
+        ? THREE.MathUtils.clamp(Number.isFinite(stripeWidth) ? stripeWidth : 0.40, 0.30, 0.50)
+        : 0.40,
+      stripeGap: type === 'pedestrian-crossing'
+        ? THREE.MathUtils.clamp(Number.isFinite(stripeGap) ? stripeGap : 0.40, 0.10, 1.50)
+        : 0.40,
+      stripeCount: type === 'pedestrian-crossing'
+        ? (Number.isInteger(stripeCount) ? stripeCount : 0)
+        : 0,
+      speedValue: type.startsWith('speed-limit-50') ? speedValue : 50,
+      rotation,
+      height
+    }
+  };
+}
+
+function restoreManualRoadMarkings(configs) {
+  manualRoadMarkingConfigs = configs.map(config => ({ ...config }));
+  nextManualRoadMarkingId = manualRoadMarkingConfigs.reduce(
+    (maximum, config) => Math.max(maximum, config.id),
+    0
+  ) + 1;
+  rebuildManualRoadMarkings();
+}
+
+function addManualRoadMarking() {
+  if (activePath.length < 2) {
+    setStatus('Carga o genera un alineamiento antes de agregar una marcación.');
+    return;
+  }
+  const result = readManualRoadMarkingEditor('manualRoadMarking');
+  if (result.error) {
+    setStatus(result.error);
+    return;
+  }
+  const before = manualRoadMarkingConfigs.map(config => ({ ...config }));
+  const config = { ...result.config, id: nextManualRoadMarkingId++ };
+  manualRoadMarkingConfigs = [...manualRoadMarkingConfigs, config];
+  rebuildManualRoadMarkings();
+  const added = manualRoadMarkingMesh?.children.find(marking =>
+    marking.userData.manualRoadMarkingId === config.id
+  );
+  if (!added) {
+    manualRoadMarkingConfigs = before;
+    rebuildManualRoadMarkings();
+    setStatus('No se pudo ubicar la marcación sobre el corredor en esa progresiva.');
+    return;
+  }
+  selectObject(added);
+  $('manualRoadMarkingLength').value = String(config.length);
+  pushSnapshotUndo('agregar marcación vial', before, manualRoadMarkingConfigs, restoreManualRoadMarkings);
+  setStatus(`Marcación agregada en la progresiva ${config.station.toFixed(2)} m.`);
+}
+
+function applySelectedManualRoadMarkingProperties() {
+  const current = selectedManualRoadMarkingConfig();
+  if (!current) {
+    setStatus('Selecciona una marcación puntual antes de editarla.');
+    return;
+  }
+  const result = readManualRoadMarkingEditor('selectedManualRoadMarking');
+  if (result.error) {
+    setStatus(result.error);
+    return;
+  }
+  const before = manualRoadMarkingConfigs.map(config => ({ ...config }));
+  manualRoadMarkingConfigs = manualRoadMarkingConfigs.map(config =>
+    config.id === current.id ? { ...result.config, id: current.id } : config
+  );
+  rebuildManualRoadMarkings();
+  pushSnapshotUndo('editar marcación vial', before, manualRoadMarkingConfigs, restoreManualRoadMarkings);
+  setStatus(`Marcación actualizada en la progresiva ${result.config.station.toFixed(2)} m.`);
+}
+
 function loadSelectedRoadMarkingProperties(marking) {
+  const isManual = marking.userData?.manualRoadMarking === true;
+  $('selectedGeneratedRoadMarkingProperties').hidden = isManual;
+  $('selectedManualRoadMarkingProperties').hidden = !isManual;
+  if (isManual) {
+    const config = manualRoadMarkingConfigs.find(item =>
+      item.id === marking.userData.manualRoadMarkingId
+    );
+    if (!config) return;
+    const definition = MANUAL_ROAD_MARKING_TYPES.find(item => item.id === config.type);
+    const source = $('manualRoadMarkingType');
+    const target = $('selectedManualRoadMarkingType');
+    const options = Array.from(source.children, child => child.cloneNode(true));
+    const hasCurrentType = Array.from(source.options).some(option => option.value === config.type);
+    if (!hasCurrentType) {
+      const legacyOption = document.createElement('option');
+      legacyOption.value = config.type;
+      legacyOption.textContent = config.type === 'speed-limit-50-high'
+        ? '50 km/h (existente, tamaño alta velocidad)'
+        : MANUAL_ROAD_MARKING_TYPES.find(item => item.id === config.type)?.label || config.type;
+      legacyOption.hidden = true;
+      options.push(legacyOption);
+    }
+    target.replaceChildren(...options);
+    target.value = config.type;
+    $('selectedManualRoadMarkingStation').value = String(config.station);
+    $('selectedManualRoadMarkingOffset').value = String(config.offset);
+    $('selectedManualRoadMarkingWidth').value = String(config.roadWidth);
+    $('selectedManualRoadMarkingSymbolWidth').value =
+      String(config.markingWidth ?? definition?.width ?? 1);
+    $('selectedManualRoadMarkingLength').value = String(config.length);
+    $('selectedManualRoadMarkingStripeWidth').value =
+      String(Number.isFinite(config.stripeWidth) ? config.stripeWidth : 0.40);
+    $('selectedManualRoadMarkingStripeGap').value =
+      String(Number.isFinite(config.stripeGap) ? config.stripeGap : 0.40);
+    $('selectedManualRoadMarkingStripeCount').value =
+      String(Number.isInteger(config.stripeCount) ? config.stripeCount : 0);
+    $('selectedManualRoadMarkingSpeedValue').value = String(config.speedValue ?? 50);
+    $('selectedManualRoadMarkingRotation').value = String(config.rotation);
+    $('selectedManualRoadMarkingHeight').value = String(config.height);
+    updateManualRoadMarkingEditor(config.type, 'selectedManualRoadMarking');
+    return;
+  }
   [
     ['markingRoadClass', 'selectedMarkingRoadClass'],
     ['markingCenterType', 'selectedMarkingCenterType'],
@@ -12109,7 +14573,7 @@ function rebuildAlignmentCorridorComponents(alignment, origin) {
   corridorComponents.forEach(component => {
     const materialKey = corridorMaterialAssignments.get(component.key)
       ?? inferCorridorMaterialPreset(component.label);
-    if (materialKey !== 'original') applyCorridorMaterialPreset(component.mesh, materialKey);
+    applyCorridorComponentMaterial(component, materialKey);
   });
   subassemblyDefinitions
     .filter(definition => definition.applied)
@@ -12186,6 +14650,11 @@ async function rebuildAdditionalBaselineComponents() {
         ? null
         : { includePoints: true, includeLinks: true, includeShapes: true, includeSlopeFills: false }
     );
+    const hasImportedTopData = (displayAlignment.crossSections || []).some(section =>
+      section.surfaces.some(surface =>
+        /corredor general|^top$/i.test(String(surface.name || ''))
+      )
+    );
     components.forEach(component => {
       component.baselineName = alignment.name;
       component.baselineKey = baselineKey;
@@ -12193,9 +14662,10 @@ async function rebuildAdditionalBaselineComponents() {
       component.mesh.userData.baselineName = alignment.name;
       const materialKey = corridorMaterialAssignments.get(component.key)
         ?? inferCorridorMaterialPreset(component.label);
-      if (materialKey !== 'original') applyCorridorMaterialPreset(component.mesh, materialKey);
+      applyCorridorComponentMaterial(component, materialKey);
     });
     trimCorridorSlopesToRoad(displayAlignment, baselineOrigin, components);
+    trimBenchComponentsAtIntersections(alignment, baselineOrigin, components);
     components.forEach(component => {
       if (component.mesh?.isLineSegments &&
         component.mesh.userData.source === 'LandXML Corridor Link' &&
@@ -12214,12 +14684,15 @@ async function rebuildAdditionalBaselineComponents() {
 }
 
 function buildAlignmentVisualization(alignment) {
+  clearAlignmentLabels();
   clearImportedBaselineComponents();
   if (corridorMaterialAlignment !== alignment) {
     if (!preserveLoadedCorridorPresentation) {
       corridorMaterialAssignments.clear();
+      corridorMaterialColorOverrides.clear();
       corridorComponentVisibility.clear();
     }
+
     preserveLoadedCorridorPresentation = false;
     deletedCorridorComponentKeys.clear();
     corridorMaterialAlignment = alignment;
@@ -12241,45 +14714,61 @@ function buildAlignmentVisualization(alignment) {
 
   clearRoadsideTrees();
   activeAlignment = alignment;
+  if ($('chkShowAlign')) $('chkShowAlign').checked = true;
   updateTrafficSpeedControls();
   const path = alignmentToPoints(alignment, CONFIG.vertExag, origin);
   activePath = path;
+  rebuildAlignmentLabels(path);
+  updateManualRoadMarkingStationRange();
   drive.setPoints(path);
+  applyAlignmentStyleToActive();
+  if (drive.line) {
+    drive.line.userData.source = 'Alineamiento horizontal';
+    drive.line.userData.properties = entityProperties({
+      Nombre: activeAlignment.name,
+      'Progresiva inicial': activeAlignment.stationStart,
+      'Longitud': activeAlignment.length,
+      'Puntos de geometría': activeAlignment.points?.length,
+      'Secciones transversales': activeAlignment.crossSections?.length
+    });
+  }
   if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
   corridorFrequencySourceSurface = null;
   buildCorridor([], parseFloat($('corrWidth').value));
   rebuildAlignmentCorridorComponents(displayAlignment, origin);
 
-  const importedCorridorSurface = hasImportedSurface && /corredor|corridor/i.test(terrainMesh?.name || '');
+  const importedCorridorSurface = getImportedCorridorSurface();
+  const hasImportedCorridorSurface = Boolean(importedCorridorSurface);
+  const hasImportedTopData = (displayAlignment.crossSections || []).some(section =>
+    section.surfaces.some(surface =>
+      /corredor general|^top$/i.test(String(surface.name || ''))
+    )
+  );
+  trimBenchComponentsAtIntersections(alignment, origin);
   const hasAppliedFrequency = Number.isFinite(displayAlignment.corridorDisplayFrequency);
-  const corridorSurface = importedCorridorSurface && !hasAppliedFrequency
+  const corridorSurface = hasImportedCorridorSurface && !hasAppliedFrequency
     ? null
     : crossSectionSurfaceToMesh(displayAlignment, /corredor general/i, CONFIG.vertExag, origin)
       || crossSectionSurfaceToMesh(displayAlignment, /^top$/i, CONFIG.vertExag, origin);
   const frequencyCorridorSurface = hasAppliedFrequency && !corridorSurface
     ? createFrequencyCorridorSurface(corridorComponents, alignment)
     : null;
-  const hasImportedTopData = (displayAlignment.crossSections || []).some(section =>
-    section.surfaces.some(surface =>
-      /corredor general|^top$/i.test(String(surface.name || ''))
-    )
-  );
   if (corridorSurface) {
-    if (importedCorridorSurface && hasAppliedFrequency) {
-      corridorFrequencySourceSurface = terrainMesh;
+    if (hasImportedCorridorSurface && hasAppliedFrequency) {
+      corridorFrequencySourceSurface = importedCorridorSurface;
     }
     corridorMesh = corridorSurface;
     corridorMesh.visible = $('chkCorridor').checked;
     scene.add(corridorMesh);
     window.corridorMesh = corridorMesh;
   } else if (frequencyCorridorSurface) {
-    if (importedCorridorSurface) corridorFrequencySourceSurface = terrainMesh;
+    if (hasImportedCorridorSurface) corridorFrequencySourceSurface = importedCorridorSurface;
     corridorMesh = frequencyCorridorSurface;
     corridorMesh.visible = $('chkCorridor').checked;
     scene.add(corridorMesh);
     window.corridorMesh = corridorMesh;
-  } else if (importedCorridorSurface) {
-    corridorMesh = terrainMesh;
+  } else if (hasImportedCorridorSurface) {
+    corridorMesh = importedCorridorSurface;
     corridorMesh.visible = $('chkCorridor').checked;
     window.corridorMesh = corridorMesh;
   } else if (corridorComponents.length === 0 && !hasImportedTopData) {
@@ -12290,6 +14779,7 @@ function buildAlignmentVisualization(alignment) {
     markingMesh = crossSectionRoadMarkings(displayAlignment, CONFIG.vertExag, origin, currentRoadMarkingOptions());
     if (markingMesh) scene.add(markingMesh);
   }
+  rebuildManualRoadMarkings();
   updateCorridorVisibility();
   createTraffic(path);
   rebuildGuardrails(path);
@@ -12321,6 +14811,127 @@ function buildAlignmentVisualization(alignment) {
   };
 }
 
+function clearAlignmentLabels() {
+  if (!alignmentLabelRoot) return;
+  alignmentLabelRoot.children.forEach(label => {
+    label.material?.map?.dispose();
+    label.material?.dispose();
+  });
+  alignmentLabelRoot.clear();
+  alignmentLabelRoot.removeFromParent();
+  alignmentLabelRoot = null;
+}
+
+function createAlignmentLabelTexture(text, color = '#111111') {
+  const canvas = document.createElement('canvas');
+  canvas.width = 320;
+  canvas.height = 96;
+  const context = canvas.getContext('2d');
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.font = '700 46px Segoe UI, sans-serif';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillStyle = color;
+  context.fillText(text, canvas.width / 2, canvas.height / 2);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function pointOnPathAtProgress(path, progress) {
+  if (!path?.length) return null;
+  if (path.length === 1) return path[0].clone();
+  const cumulative = [0];
+  for (let index = 1; index < path.length; index += 1) {
+    cumulative.push(cumulative[index - 1] + path[index].distanceTo(path[index - 1]));
+  }
+  const total = cumulative[cumulative.length - 1];
+  if (total <= 0) return path[0].clone();
+  const target = THREE.MathUtils.clamp(progress, 0, 1) * total;
+  for (let index = 1; index < path.length; index += 1) {
+    if (target > cumulative[index]) continue;
+    const span = cumulative[index] - cumulative[index - 1];
+    const fraction = span > 0
+      ? THREE.MathUtils.clamp((target - cumulative[index - 1]) / span, 0, 1)
+      : 0;
+    return path[index - 1].clone().lerp(path[index], fraction);
+  }
+  return path[path.length - 1].clone();
+}
+
+function normalizeAlignmentLabelStyle(style = {}) {
+  const interval = Number(style.interval);
+  const offset = Number(style.offset);
+  return {
+    interval: Number.isFinite(interval)
+      ? THREE.MathUtils.clamp(interval, 1, 1000)
+      : DEFAULT_ALIGNMENT_LABEL_STYLE.interval,
+    offset: Number.isFinite(offset)
+      ? THREE.MathUtils.clamp(offset, 0, 1000)
+      : DEFAULT_ALIGNMENT_LABEL_STYLE.offset,
+    color: typeof style.color === 'string' && /^#[0-9a-f]{6}$/i.test(style.color)
+      ? style.color
+      : DEFAULT_ALIGNMENT_LABEL_STYLE.color,
+    visible: style.visible !== false
+  };
+}
+
+function alignmentLabelStyleForKey(key) {
+  return normalizeAlignmentLabelStyle(
+    alignmentLabelSettings.get(key) || alignmentLabelSettings.get('alignment:all')
+  );
+}
+
+function rebuildAlignmentLabels(path) {
+  clearAlignmentLabels();
+  if (!path || path.length < 2 ||
+      !path.every(point => Number.isFinite(point.station))) return;
+  const startStation = path[0].station;
+  const endStation = path[path.length - 1].station;
+  if (!Number.isFinite(startStation) || !Number.isFinite(endStation) ||
+      endStation <= startStation) return;
+  const key = getAlignmentToolspaceKey(activeAlignment);
+  const labelStyle = alignmentLabelStyleForKey(key);
+  if (!labelStyle.visible) return;
+  const interval = labelStyle.interval;
+  const firstStation = Math.ceil(
+    (startStation - labelStyle.offset) / interval
+  ) * interval + labelStyle.offset;
+  const labelRoot = new THREE.Group();
+  labelRoot.name = 'Etiquetas de alineamiento';
+  labelRoot.userData.toolspaceKey = getAlignmentToolspaceKey(activeAlignment);
+  let count = 0;
+  for (let station = firstStation;
+    station <= endStation && count < 500;
+    station += interval) {
+    const progress = pathProgressAtStation(path, station);
+    if (!progress) continue;
+    const point = pointOnPathAtProgress(path, progress.progress);
+    if (!point) continue;
+    const texture = createAlignmentLabelTexture(
+      formatStationValue(station),
+      labelStyle.color
+    );
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      depthWrite: false,
+      depthTest: false
+    }));
+    label.position.copy(point);
+    label.position.y += 0.55;
+    label.scale.set(3.2, 0.96, 1);
+    label.center.set(0.5, 0.5);
+    label.renderOrder = 11;
+    labelRoot.add(label);
+    count += 1;
+  }
+  labelRoot.visible = !isToolspaceEntryHidden(labelRoot.userData.toolspaceKey);
+  scene.add(labelRoot);
+  alignmentLabelRoot = labelRoot;
+}
+
 async function rebuildCorridorFrequencyPresentation(baseline) {
   const displayAlignment = corridorDisplayAlignment(baseline.alignment);
   if (baseline.alignment === activeAlignment) {
@@ -12333,6 +14944,36 @@ async function rebuildCorridorFrequencyPresentation(baseline) {
       `${displayAlignment.crossSections.length} secciones interpoladas. ` +
       'Guarda el proyecto para conservar el cambio.'
     : 'Se restauró la geometría con las secciones importadas. Guarda el proyecto para conservar el cambio.');
+}
+
+async function applyCorridorBaselineProfileSelection(baseline, profileName) {
+  const { alignment } = baseline;
+  const key = baseline.key || corridorBaselineKey(alignment, '', 0);
+  if (profileName) {
+    const profile = alignment.profiles?.find(candidate =>
+      candidate.name === profileName && candidate.points?.length >= 2
+    );
+    if (!profile) throw new Error(`El perfil "${profileName}" no pertenece a ${alignment.name}.`);
+    alignment.corridorReferenceProfile = profile;
+  } else {
+    delete alignment.corridorReferenceProfile;
+  }
+
+  baseline.path = alignmentToPoints(
+    alignment,
+    CONFIG.vertExag,
+    modelOrigin || baseline.origin || alignmentModelOrigin(alignment)
+  );
+  if (profileName) corridorReferenceProfileOverrides.set(key, profileName);
+  else corridorReferenceProfileOverrides.delete(key);
+
+  if (alignment === activeAlignment) buildAlignmentVisualization(alignment);
+  if (corridorBaselines.length > 1) await rebuildAdditionalBaselineComponents();
+  renderToolspace();
+  setStatus(
+    `Perfil vertical ${profileName ? `"${profileName}"` : 'automático'} aplicado a ` +
+    `${alignment.name}. Guarda el proyecto para conservar el ajuste.`
+  );
 }
 
 // ---------- Controles manuales ----------
@@ -12674,7 +15315,11 @@ function trafficVehicleSelectionFor(object) {
   return null;
 }
 
-function updateSelectedVehicleProperties(vehicle, syncColorSelect = false) {
+function updateSelectedVehicleProperties(
+  vehicle,
+  syncColorSelect = false,
+  syncPlacementInputs = false
+) {
   $('selectedVehicleModel').textContent = vehicle.userData.trafficModelLabel || 'Vehículo';
   const dimensions = vehicle.userData.dimensions;
   $('selectedVehicleDimensions').textContent = dimensions
@@ -12686,6 +15331,12 @@ function updateSelectedVehicleProperties(vehicle, syncColorSelect = false) {
     : `${Number(vehicle.userData.configuredStation || 0).toFixed(2)} m`;
   $('selectedVehicleSpeed').textContent = `${Number(vehicle.userData.realSpeedKmh || 0).toFixed(1)} km/h`;
   $('selectedVehicleLane').textContent = `${Number(vehicle.userData.lane || 0).toFixed(2)} m`;
+  if (syncPlacementInputs) {
+    $('selectedVehicleHeightOffset').value =
+      Number(vehicle.userData.heightOffset || 0).toFixed(2);
+    $('selectedVehicleLaneOffset').value =
+      Number(vehicle.userData.lane || 0).toFixed(2);
+  }
   const color = Number(vehicle.userData.trafficColor || 0).toString(16).padStart(6, '0');
   $('selectedVehicleColor').textContent = `#${color}`;
   $('selectedVehicleColor').style.color = `#${color}`;
@@ -12708,12 +15359,49 @@ function updateSelectedVehicleProperties(vehicle, syncColorSelect = false) {
   }
 }
 
+function materialColorInputValue(value, fallback = 0x8b949e) {
+  if (typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)) {
+    return value.toLowerCase();
+  }
+  const hex = value?.isColor ? value.getHex() : value;
+  const normalized = Number.isFinite(hex) ? Math.floor(hex) : fallback;
+  return `#${normalized.toString(16).padStart(6, '0').slice(-6)}`;
+}
+
+function firstObjectMaterialColor(meshes) {
+  for (const mesh of meshes) {
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const material of materials) {
+      const color = material?.color?.isColor
+        ? material.color
+        : material?.uniforms?.color?.value;
+      if (color?.isColor) return color.getHex();
+    }
+  }
+  return undefined;
+}
+
+function selectedObjectMaterialColorInputValue(component, meshes, materialKey) {
+  const override = component
+    ? corridorMaterialColorOverrides.get(component.key)
+    : meshes.map(mesh => mesh.userData?.materialColorOverride)
+      .find(color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color));
+  if (override) return materialColorInputValue(override);
+
+  const preset = corridorMaterialPresets.find(item => item.key === materialKey);
+  if (materialKey !== 'original' && preset) return materialColorInputValue(preset.color);
+  return materialColorInputValue(component?.color ?? firstObjectMaterialColor(meshes));
+}
+
 function renderSelectedObjectProperties(object) {
   const vehicle = trafficVehicleSelectionFor(object);
   $('selectedVehicleProperties').hidden = !vehicle;
   $('selectedObjectProperties').hidden = Boolean(vehicle);
   const materialSelect = $('selectedObjectMaterial');
-  const materialField = materialSelect?.closest('.netlify-select-field') || materialSelect?.closest('label');
+  const materialColorInput = $('selectedObjectMaterialColor');
+  const materialField = $('selectedObjectMaterialField') ||
+    materialSelect?.closest('.netlify-select-field') ||
+    materialSelect?.closest('label');
   if (materialSelect && !vehicle) {
     materialField.hidden = false;
     materialSelect.replaceChildren();
@@ -12746,10 +15434,48 @@ function renderSelectedObjectProperties(object) {
       ? currentPreset
       : 'original';
     materialSelect.dataset.componentKey = component?.key || '';
+    const materialMeshes = objectMeshesForMaterial(object);
+    materialColorInput.value = selectedObjectMaterialColorInputValue(
+      component,
+      materialMeshes,
+      materialSelect.value
+    );
+    materialSelect.onchange = () => {
+      materialColorInput.value = selectedObjectMaterialColorInputValue(
+        component,
+        materialMeshes,
+        materialSelect.value
+      );
+    };
   } else if (materialSelect) {
     materialField.hidden = true;
   }
-  if (vehicle) updateSelectedVehicleProperties(vehicle, true);
+  if (vehicle) updateSelectedVehicleProperties(vehicle, true, true);
+  const propertyContainer = $('selectedElementProperties');
+  const propertyRows = $('selectedElementPropertyRows');
+  propertyRows.replaceChildren();
+  const properties = object?.userData?.properties;
+  const propertyEntries = properties && typeof properties === 'object' && !Array.isArray(properties)
+    ? Object.entries(properties)
+    : [];
+  const source = object?.userData?.source;
+  if (source && !propertyEntries.some(([key]) => key === 'Fuente')) {
+    propertyEntries.unshift(['Fuente', source]);
+  }
+  propertyEntries.forEach(([label, value]) => {
+    if (value === undefined || value === null || value === '') return;
+    const row = document.createElement('div');
+    row.className = 'selected-element-property-row';
+    const key = document.createElement('span');
+    key.textContent = label;
+    const detail = document.createElement('span');
+    detail.textContent = typeof value === 'object'
+      ? JSON.stringify(value)
+      : String(value);
+    row.append(key, detail);
+    propertyRows.append(row);
+  });
+  propertyContainer.hidden = propertyRows.childElementCount === 0;
   const position = object.position;
   const rotation = object.rotation;
   const scale = object.scale;
@@ -12987,7 +15713,13 @@ function fitCameraToObject(object) {
 function corridorFocusBounds() {
   const bounds = new THREE.Box3();
   const objects = [
-    corridorMesh && corridorMesh !== terrainMesh ? corridorMesh : null,
+    corridorMesh &&
+      (corridorMesh !== terrainMesh ||
+        (corridorMesh.userData?.source === 'LandXML TIN' &&
+          (/corredor|corridor/i.test(corridorMesh.name || '') ||
+            /^top$/i.test(corridorMesh.name || ''))))
+      ? corridorMesh
+      : null,
     ...corridorComponents.map(component => component.mesh)
   ].filter(Boolean);
   if (objects.length) {
@@ -13262,7 +15994,8 @@ function setViewportVisualStyle(style) {
       }
       const baseline = visualMaterialBaselines.get(material);
       const entryStyle = toolspaceStyleOverrides.get(object.userData.toolspaceKey);
-      const hasEntryStyle = ['realistic', 'elevation', 'triangles'].includes(entryStyle);
+      const hasEntryStyle =
+        ['realistic', 'elevation', 'triangles', 'contours'].includes(entryStyle);
       const effectiveSurfaceStyle = hasEntryStyle ? entryStyle : activeSurfaceStyle;
       const surfaceWireframe = object.userData.source === 'LandXML TIN' &&
         (effectiveSurfaceStyle === 'triangles' ||
@@ -13754,6 +16487,7 @@ function clearCorridorComponentSelection() {
     selectionHelper.geometry?.dispose();
     selectionHelper.material?.dispose();
     selectionHelper = null;
+    if (surveyPointSelectionMesh) surveyPointSelectionMesh.visible = false;
   }
   selectedCorridorComponentId = null;
   selectedCorridorComponentKeys = new Set();
@@ -13863,6 +16597,10 @@ function deleteSelectedObject() {
     setStatus('Selecciona un objeto antes de presionar Suprimir.');
     return;
   }
+  if (selectedObject.userData?.surveyPointSelection) {
+    setStatus('Selecciona el grupo de puntos y usa Editar puntos para modificar este punto.');
+    return;
+  }
   if (isToolspaceObjectLocked(selectedObject)) {
     setStatus('El elemento está bloqueado. Desbloquéalo desde Toolspace para eliminarlo.');
     return;
@@ -13877,6 +16615,24 @@ function deleteSelectedObject() {
       roadsideTrees.includes(current)) {
       root = current;
     }
+  }
+
+  const manualMarkingId = root.userData?.manualRoadMarkingId;
+  if (manualMarkingId !== undefined) {
+    const before = manualRoadMarkingConfigs.map(config => ({ ...config }));
+    manualRoadMarkingConfigs = manualRoadMarkingConfigs.filter(config =>
+      config.id !== manualMarkingId
+    );
+    clearSelection();
+    rebuildManualRoadMarkings();
+    pushSnapshotUndo(
+      'eliminar marcación vial',
+      before,
+      manualRoadMarkingConfigs,
+      restoreManualRoadMarkings
+    );
+    setStatus('Marcación vial eliminada.');
+    return;
   }
 
   const vehicle = trafficVehicleSelectionFor(root);
@@ -14018,6 +16774,9 @@ function selectObject(object, refreshProperties = true) {
   closeSelectionCandidates();
   clearHoverSelection();
   clearCorridorComponentSelection();
+  if (surveyPointSelectionMesh && !object.userData?.surveyPointSelection) {
+    surveyPointSelectionMesh.visible = false;
+  }
   selectedObject = object;
   $('panel').hidden = false;
   $('panel').classList.remove('minimized');
@@ -14143,13 +16902,38 @@ function getSceneSelectionTargets(event) {
   const targetDistances = new Map();
   raycaster.intersectObjects(scene.children, true).forEach(hit => {
     if (!isEffectivelyVisible(hit.object)) return;
+    let target = hit.object;
+    if (hit.object.userData?.surveyPointSelection) {
+      target = hit.object;
+    } else if (hit.object.userData?.surveyPointGroupKey &&
+        Number.isInteger(hit.object.userData?.surveyPointIndex)) {
+      target = getSurveyPointSelectionTarget(
+        hit.object.userData.surveyPointIndex,
+        hit.object.userData.surveyPointGroupKey
+      ) || hit.object;
+    } else {
+      const pointGroup = surveyPointGroups.find(group => group.object === hit.object);
+      if (pointGroup && Number.isInteger(hit.index)) {
+        target = getSurveyPointSelectionTarget(hit.index, pointGroup.key) || hit.object;
+      }
+    }
+    if (target?.userData?.surveyPointSelection) {
+      const previousDistance = targetDistances.get(target);
+      if (previousDistance === undefined || hit.distance < previousDistance) {
+        targetDistances.set(target, hit.distance);
+      }
+      return;
+    }
     for (let current = hit.object; current && current !== scene; current = current.parent) {
       if (current === sky || current === selectionHelper || current === hoverHelper ||
-        current.userData.selection) return;
+        current.userData.selection || current.userData.contourOverlay) return;
     }
-    let target = hit.object;
-    while (target.parent && target.parent !== scene &&
-      !target.userData?.roadMarkingId) target = target.parent;
+    target = hit.object;
+    if (!target.userData?.properties ||
+        !/^LandXML (Pipe|Structure)/i.test(String(target.userData?.source || ''))) {
+      while (target.parent && target.parent !== scene &&
+        !target.userData?.roadMarkingId) target = target.parent;
+    }
     if (!target.isGroup) target = hit.object;
     if (isToolspaceObjectLocked(target)) return;
     const previousDistance = targetDistances.get(target);
@@ -14226,15 +17010,56 @@ function captureObjectMaterialPresets(meshes) {
   return new Map(meshes.map(mesh => [mesh, mesh.userData.materialPreset || 'original']));
 }
 
+function captureObjectMaterialColorOverrides(meshes) {
+  return new Map(meshes.map(mesh => [mesh, mesh.userData.materialColorOverride]));
+}
+
+function applyObjectMaterialPresetAndColor(mesh, materialKey, colorOverride) {
+  applyCorridorMaterialPreset(mesh, materialKey);
+  if (!colorOverride) return;
+
+  if (materialKey === 'original') {
+    const material = mesh.material;
+    mesh.material = Array.isArray(material)
+      ? material.map(item => item?.clone?.() || item)
+      : material?.clone?.() || material;
+  }
+  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  materials.forEach(material => {
+    const color = material?.color?.isColor
+      ? material.color
+      : material?.uniforms?.color?.value;
+    if (color?.isColor) color.set(colorOverride);
+  });
+}
+
 function restoreObjectMaterialPresets(snapshot) {
   snapshot.forEach((materialKey, mesh) => {
-    applyCorridorMaterialPreset(mesh, materialKey);
-    if (materialKey === 'original') delete mesh.userData.materialPreset;
-    else mesh.userData.materialPreset = materialKey;
+    applyObjectMaterialPresetAndColor(
+      mesh,
+      materialKey,
+      mesh.userData.materialColorOverride
+    );
+  });
+}
+
+function restoreObjectMaterialColorOverrides(snapshot) {
+  snapshot.forEach((color, mesh) => {
+    if (color === undefined) delete mesh.userData.materialColorOverride;
+    else mesh.userData.materialColorOverride = color;
+    applyObjectMaterialPresetAndColor(
+      mesh,
+      mesh.userData.materialPreset || 'original',
+      color
+    );
   });
 }
 
 function applySelectedObjectProperties() {
+  if (selectedObject?.userData?.surveyPointSelection) {
+    setStatus('Este es un punto individual. Usa Editar puntos desde el menú contextual de Puntos.');
+    return;
+  }
   if (isToolspaceObjectLocked(selectedObject)) {
     setStatus('El elemento está bloqueado. Desbloquéalo desde Toolspace para editarlo.');
     return;
@@ -14245,11 +17070,15 @@ function applySelectedObjectProperties() {
   }
   const object = selectedObject;
   const materialKey = $('selectedObjectMaterial')?.value || 'original';
+  const materialColor = $('selectedObjectMaterialColor')?.value?.toLowerCase();
   const componentKey = $('selectedObjectMaterial')?.dataset.componentKey || '';
   const meshes = componentKey ? [] : objectMeshesForMaterial(object);
   const beforeMaterials = componentKey
     ? captureCorridorMaterialAssignments(new Set([componentKey]))
     : captureObjectMaterialPresets(meshes);
+  const beforeColors = componentKey
+    ? captureCorridorMaterialColorOverrides(new Set([componentKey]))
+    : captureObjectMaterialColorOverrides(meshes);
   const before = {
     position: object.position.clone(),
     rotation: object.rotation.clone(),
@@ -14262,6 +17091,10 @@ function applySelectedObjectProperties() {
   ].map(id => Number.parseFloat($(id).value));
   if (values.some(value => !Number.isFinite(value))) {
     setStatus('Completa todos los valores de posición, rotación y escala.');
+    return;
+  }
+  if (!/^#[0-9a-f]{6}$/i.test(materialColor || '')) {
+    setStatus('Selecciona un color válido para el material.');
     return;
   }
   const [x, y, z, rx, ry, rz, sx, sy, sz] = values;
@@ -14278,13 +17111,14 @@ function applySelectedObjectProperties() {
   selectedObject.scale.set(sx, sy, sz);
   if (componentKey) {
     corridorMaterialAssignments.set(componentKey, materialKey);
+    corridorMaterialColorOverrides.set(componentKey, materialColor);
     corridorComponents
       .filter(item => item.key === componentKey)
-      .forEach(item => applyCorridorMaterialPreset(item.mesh, materialKey));
+      .forEach(item => applyCorridorComponentMaterial(item, materialKey));
   } else {
     meshes.forEach(mesh => {
-      applyCorridorMaterialPreset(mesh, materialKey);
-      mesh.userData.materialPreset = materialKey;
+      mesh.userData.materialColorOverride = materialColor;
+      applyObjectMaterialPresetAndColor(mesh, materialKey, materialColor);
     });
   }
   selectedObject.updateMatrixWorld(true);
@@ -14297,19 +17131,30 @@ function applySelectedObjectProperties() {
   const afterMaterials = componentKey
     ? captureCorridorMaterialAssignments(new Set([componentKey]))
     : captureObjectMaterialPresets(meshes);
+  const afterColors = componentKey
+    ? captureCorridorMaterialColorOverrides(new Set([componentKey]))
+    : captureObjectMaterialColorOverrides(meshes);
   const transformChanged = objectTransformChanged(before, after);
   const materialChanged = !materialSnapshotsMatch(beforeMaterials, afterMaterials);
-  if (transformChanged || materialChanged) {
-    const restoreProperties = (transform, materials) => {
+  const colorChanged = !materialSnapshotsMatch(beforeColors, afterColors);
+  if (transformChanged || materialChanged || colorChanged) {
+    const restoreProperties = (transform, materials, colors) => {
       if (transformChanged) restoreObjectTransform(object, transform);
-      if (componentKey) restoreCorridorMaterialAssignments(materials);
-      else restoreObjectMaterialPresets(materials);
+      if (componentKey) {
+        restoreCorridorMaterialAssignments(materials);
+        restoreCorridorMaterialColorOverrides(colors);
+      } else {
+        restoreObjectMaterialPresets(materials);
+        restoreObjectMaterialColorOverrides(colors);
+      }
       if (selectedObject === object) selectObject(object);
     };
     pushUndoAction({
-      label: materialChanged ? 'editar material y propiedades del objeto' : 'editar transformación del objeto',
-      undo: () => restoreProperties(before, beforeMaterials),
-      redo: () => restoreProperties(after, afterMaterials)
+      label: materialChanged || colorChanged
+        ? 'editar material, color y propiedades del objeto'
+        : 'editar transformación del objeto',
+      undo: () => restoreProperties(before, beforeMaterials, beforeColors),
+      redo: () => restoreProperties(after, afterMaterials, afterColors)
     });
   }
   setStatus('Propiedades del objeto actualizadas.');
@@ -14356,6 +17201,68 @@ function applySelectedVehicleColor() {
   });
   updateSelectedVehicleProperties(vehicle, true);
   setStatus(`Color de ${vehicle.userData.trafficModelLabel} actualizado.`);
+}
+
+function applySelectedVehiclePlacement() {
+  const vehicle = trafficVehicleSelectionFor(selectedObject);
+  if (!vehicle) {
+    setStatus('Selecciona un vehículo antes de ajustar su posición.');
+    return;
+  }
+
+  const heightOffset = Number.parseFloat($('selectedVehicleHeightOffset').value);
+  const laneOffset = Number.parseFloat($('selectedVehicleLaneOffset').value);
+  if (!Number.isFinite(heightOffset) || heightOffset < -20 || heightOffset > 20 ||
+    !Number.isFinite(laneOffset) || laneOffset < -50 || laneOffset > 50) {
+    setStatus('La altura debe estar entre -20 y 20 m y el desplazamiento lateral entre -50 y 50 m.');
+    return;
+  }
+
+  const config = trafficConfigs[vehicle.userData.trafficConfigIndex];
+  const vehicleIndex = vehicle.userData.trafficVehicleIndex;
+  if (!config || !Number.isInteger(vehicleIndex) || vehicleIndex < 0) {
+    setStatus('No se pudo encontrar la configuración del vehículo seleccionado.');
+    return;
+  }
+
+  const before = copyElementConfigs(trafficConfigs);
+  const previousHeightOffset = vehicle.userData.heightOffset || 0;
+  const previousLaneOffset = vehicle.userData.lane || 0;
+  config.heightOffsets = { ...(config.heightOffsets || {}), [vehicleIndex]: heightOffset };
+  config.laneOffsets = { ...(config.laneOffsets || {}), [vehicleIndex]: laneOffset };
+  vehicle.userData.heightOffset = heightOffset;
+  vehicle.userData.lane = laneOffset;
+  if (!updateTrafficVehiclePosition(vehicle)) {
+    trafficConfigs = before;
+    vehicle.userData.heightOffset = previousHeightOffset;
+    vehicle.userData.lane = previousLaneOffset;
+    setStatus('No se pudo actualizar la posición del vehículo en la vía.');
+    return;
+  }
+
+  const after = copyElementConfigs(trafficConfigs);
+  const restorePlacement = snapshot => {
+    trafficConfigs = copyElementConfigs(snapshot);
+    trafficVehicles.forEach(({ group }) => {
+      const currentConfig = trafficConfigs[group.userData.trafficConfigIndex];
+      const currentIndex = group.userData.trafficVehicleIndex;
+      group.userData.heightOffset =
+        Number.isFinite(currentConfig?.heightOffsets?.[currentIndex])
+          ? currentConfig.heightOffsets[currentIndex]
+          : 0;
+      group.userData.lane = Number.isFinite(currentConfig?.laneOffsets?.[currentIndex])
+        ? currentConfig.laneOffsets[currentIndex]
+        : 0;
+      updateTrafficVehiclePosition(group);
+    });
+    renderTrafficConfigList();
+    if (trafficVehicleSelectionFor(selectedObject)) {
+      updateSelectedVehicleProperties(trafficVehicleSelectionFor(selectedObject), true, true);
+    }
+  };
+  pushSnapshotUndo('ajustar posición del vehículo', before, after, restorePlacement);
+  updateSelectedVehicleProperties(vehicle, false, true);
+  setStatus(`Posición de ${vehicle.userData.trafficModelLabel} actualizada.`);
 }
 
 function isEffectivelyVisible(object) {
@@ -14689,10 +17596,11 @@ function restoreObjectTransform(object, transform) {
 }
 
 // ---------- File loading ----------
-const ribbonLoadFileIds = ['fileLandXML', 'fileTerrain', 'fileAlign', 'fileProfile', 'fileCorridor', 'fileModel'];
+const ribbonLoadFileIds = ['fileLandXML', 'fileTerrain', 'filePoints', 'fileAlign', 'fileProfile', 'fileCorridor', 'fileModel'];
 const ribbonUploadCategories = [
   ['fileLandXML', 'LandXML / proyecto completo / DWG, DXF, JSON'],
   ['fileTerrain', 'Superficie TIN'],
+  ['filePoints', 'Puntos topográficos TXT / CSV'],
   ['fileAlign', 'Alineamiento'],
   ['fileProfile', 'Perfil / rasante'],
   ['fileCorridor', 'Corredor'],
@@ -14711,11 +17619,17 @@ async function categoryForUploadFile(file) {
   if (extension === 'xml' || extension === 'landxml') return 'fileLandXML';
   if (/perfil|rasante|profile|vertical/i.test(name)) return 'fileProfile';
   if (/alineamiento|alignment|eje|axis/i.test(name)) return 'fileAlign';
+  if (/puntos?|points?|survey|levantamiento|topograf|pnezd|penzd/i.test(name)) return 'filePoints';
   if (/superficie|surface|terreno|terrain|tin/i.test(name)) return 'fileTerrain';
   if (/corredor|corridor/i.test(name)) return 'fileCorridor';
   if (extension === 'csv' || extension === 'txt') {
     const sample = (await file.slice(0, 4096).text()).toLowerCase();
     if (/perfil|rasante|profile|vertical|elevaci[oó]n\s*(?:de\s*)?dise[nñ]o/.test(sample)) return 'fileProfile';
+    if (/northing|easting|(?:^|[,;\t])(?:norte|este|elevacion|elevation|cota|altitude)(?:$|[,;\t])/m.test(sample) ||
+        /(?:^|[\r\n])\s*(?:point|number|p|id)\s*[,;\t]\s*(?:x|e|east|easting|n|north|northing)\s*[,;\t]\s*(?:x|e|east|easting|n|north|northing)\s*[,;\t]\s*(?:z|elevation|elev)/m.test(sample) ||
+        /(?:^|[\r\n])\s*x\s*[,;\t]\s*y\s*[,;\t]\s*z(?:$|[,;\t])/m.test(sample)) {
+      return 'filePoints';
+    }
     return 'fileAlign';
   }
   return '';
@@ -14870,7 +17784,7 @@ function validateRibbonLoadFiles() {
 }
 async function handleLoad(options = null) {
   const overrides = options?.files && typeof options.files === 'object' ? options.files : null;
-  const fileFields = ['fileLandXML', 'fileTerrain', 'fileAlign', 'fileProfile', 'fileCorridor', 'fileModel'];
+  const fileFields = ['fileLandXML', 'fileTerrain', 'filePoints', 'fileAlign', 'fileProfile', 'fileCorridor', 'fileModel'];
   const filesForLoad = Object.fromEntries(fileFields.map(id => [
     id,
     projectFiles(overrides ? overrides[id] : $(id).files)
@@ -14886,11 +17800,21 @@ async function handleLoad(options = null) {
     selectedToolspaceKey = null;
   }
   if (options?.replaceProjectFiles) {
+    if (selectedObject?.userData?.manualRoadMarkingId !== undefined) clearSelection();
+    disposeManualRoadMarkingMesh();
+    if (!options?.projectSettings) {
+      manualRoadMarkingConfigs = [];
+      nextManualRoadMarkingId = 1;
+    }
     clearImportedBaselineComponents();
     clearImportedAlignmentLines();
+    clearImportedLandXMLEntities();
+    clearSurveyPointGroups();
     corridorBaselines = [];
     corridorFrequencyProposals.clear();
+    corridorReferenceProfileOverrides.clear();
     corridorMaterialAssignments.clear();
+    corridorMaterialColorOverrides.clear();
     corridorComponentVisibility.clear();
     preserveLoadedCorridorPresentation = false;
     currentRoadwayName = '';
@@ -14911,6 +17835,7 @@ async function handleLoad(options = null) {
   }
   const landFiles = filesForLoad.fileLandXML;
   const terrainFiles = filesForLoad.fileTerrain;
+  const pointFiles = filesForLoad.filePoints;
   const alignFiles = filesForLoad.fileAlign;
   const profileFiles = filesForLoad.fileProfile;
   const corridorFiles = filesForLoad.fileCorridor;
@@ -15125,6 +18050,7 @@ async function handleLoad(options = null) {
         const surfaces = dxfToSurfaces(data, CONFIG.vertExag, origin);
         const colors = [0x3a7d44, 0x8b7355, 0x696969, 0x2f4f4f, 0x8b4513];
         surfaces.forEach((surface, index) => {
+          surface.mesh.userData.isGradingSurface = isGradingSurfaceName(surface.layer);
           surface.mesh.material.color.setHex(colors[index % colors.length]);
           if (index === 0 && !separateTerrainLoaded && !importedSurfaceLoaded) {
             setTerrain(surface.mesh, createSurfaceSampler(surface.mesh));
@@ -15179,6 +18105,24 @@ async function handleLoad(options = null) {
               surfaceLoadSummary(surface, mesh)
             ).join(' · '));
           }
+        }
+        const entities = loadLandXMLEntities(data, origin);
+        if (entities.featureLines.length) {
+          msg.push(`${entities.featureLines.length} feature lines`);
+        }
+        if (entities.solids.length) {
+          msg.push(`${entities.solids.length} sólidos`);
+        }
+        if (entities.pipeNetworks.length) {
+          const pipes = entities.pipeNetworks.reduce(
+            (total, network) => total + (network.userData.properties['Numero de tuberias'] || 0),
+            0
+          );
+          const structures = entities.pipeNetworks.reduce(
+            (total, network) => total + (network.userData.properties['Numero de estructuras'] || 0),
+            0
+          );
+          msg.push(`${entities.pipeNetworks.length} redes · ${pipes} tuberias · ${structures} estructuras`);
         }
         if (data.alignments.length > 0) {
           setImportedCorridorData(data, origin, landFile.name);
@@ -15274,6 +18218,7 @@ async function handleLoad(options = null) {
         $('sceneModelSide').value
       );
       model.position.copy(placement.position);
+      model.position.y += Number.parseFloat($('sceneModelVerticalOffset').value) || 0;
       model.rotation.y = placement.heading;
       model.name = modelFile.name;
       model.userData.sceneModelCategory = 'custom';
@@ -15295,6 +18240,27 @@ async function handleLoad(options = null) {
     setStatus(loadedModelCount === 1
       ? 'Modelo añadido a la escena.'
       : `Se añadieron ${loadedModelCount} modelos a la escena.`);
+  }
+
+  for (const pointFile of pointFiles) {
+    try {
+      setStatus(`Importando puntos topográficos: ${pointFile.name}...`);
+      const parsed = await parseSurveyPointFileAsync(
+        pointFile,
+        $('surveyPointFormat').value
+      );
+      const group = addSurveyPointGroup(parsed, pointFile);
+      const issueSummary = parsed.issues.length
+        ? ` Se omitieron ${parsed.skippedRows} filas; ` +
+          `revisa línea${parsed.issues.length === 1 ? '' : 's'} ` +
+          `${parsed.issues.slice(0, 5).map(issue => issue.line).join(', ')}` +
+          `${parsed.issues.length > 5 ? ', entre otras' : ''}.`
+        : '';
+      setStatus(`Grupo "${group.name}" importado: ${group.points.length} puntos${parsed.hasHeader ? ' (encabezados detectados)' : ''}.${issueSummary}`);
+    } catch (error) {
+      loadErrors.push(`${pointFile.name}: ${error.message}`);
+      setStatus(`Error al importar puntos (${pointFile.name}): ${error.message}`);
+    }
   }
 
   if (corridorBaselines.length > 1 && !alignmentVisualizationFailed) {
@@ -15420,6 +18386,7 @@ function getProjectSettings() {
   saveActiveElementConfiguration();
   return {
     workType: $('workType').value,
+    surveyPointFormat: $('surveyPointFormat').value,
     corridorWidth: Number($('corrWidth').value),
     verticalExaggeration: Number($('vertExag').value),
     showCorridor: $('chkCorridor').checked,
@@ -15430,7 +18397,10 @@ function getProjectSettings() {
     wireframe: $('chkWireframe').checked,
     surfaceStyle: activeSurfaceStyle,
     surfaceDetailLevel,
+    surfaceContourInterval,
+    surfaceContourIntervals: Object.fromEntries(surfaceContourIntervals),
     corridorFrequencyProposals: Object.fromEntries(corridorFrequencyProposals),
+    corridorReferenceProfileOverrides: Object.fromEntries(corridorReferenceProfileOverrides),
     activeElementBaselineKey,
     corridorElementConfigurations: Object.fromEntries(
       Array.from(corridorElementConfigurations, ([key, configuration]) => [key, {
@@ -15441,9 +18411,13 @@ function getProjectSettings() {
       }])
     ),
     corridorMaterialAssignments: Object.fromEntries(corridorMaterialAssignments),
+    corridorMaterialColorOverrides: Object.fromEntries(corridorMaterialColorOverrides),
     corridorComponentVisibility: Object.fromEntries(corridorComponentVisibility),
     toolspaceStyles: Object.fromEntries(toolspaceStyleOverrides),
     toolspaceLockedEntries: Array.from(toolspaceLockedEntries.keys()),
+    surveyPointStyles: Object.fromEntries(surveyPointStyleSettings),
+    alignmentStyles: Object.fromEntries(alignmentStyleSettings),
+    alignmentLabelStyles: Object.fromEntries(alignmentLabelSettings),
     showAlignment: $('chkShowAlign').checked,
     markingRoadClass: $('markingRoadClass').value,
     markingCenterType: $('markingCenterType').value,
@@ -15452,6 +18426,7 @@ function getProjectSettings() {
     markingHorizontalOffsetLeft: legacyRoadMarkingOffsets.left,
     markingHorizontalOffsetRight: legacyRoadMarkingOffsets.right,
     roadMarkingOffsets: { ...roadMarkingOffsets },
+    manualRoadMarkings: manualRoadMarkingConfigs.map(config => ({ ...config })),
     markingHeightAboveProfile: Number.parseFloat($('markingHeightAboveProfile').value) || 0.025,
     satellite: {
       enabled: $('chkSatelliteImagery').checked,
@@ -15576,6 +18551,13 @@ function setProjectSelect(id, value) {
 function applyProjectInputSettings(settings) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return;
   corridorElementConfigurations.clear();
+  surfaceContourIntervals.clear();
+  alignmentStyleSettings.clear();
+  alignmentLabelSettings.clear();
+  surfaceContourInterval = Number.isFinite(settings.surfaceContourInterval)
+    ? THREE.MathUtils.clamp(settings.surfaceContourInterval, 0.1, 1000)
+    : 1;
+  surveyPointStyleSettings.clear();
   activeElementBaselineKey = null;
   savedActiveElementBaselineKey =
     typeof settings.activeElementBaselineKey === 'string' &&
@@ -15606,7 +18588,9 @@ function applyProjectInputSettings(settings) {
     }
   }
   corridorFrequencyProposals.clear();
+  corridorReferenceProfileOverrides.clear();
   corridorMaterialAssignments.clear();
+  corridorMaterialColorOverrides.clear();
   corridorComponentVisibility.clear();
   let hasSavedCorridorPresentation = false;
   if (settings.corridorFrequencyProposals &&
@@ -15618,6 +18602,16 @@ function applyProjectInputSettings(settings) {
       }
     });
   }
+  if (settings.corridorReferenceProfileOverrides &&
+      typeof settings.corridorReferenceProfileOverrides === 'object' &&
+      !Array.isArray(settings.corridorReferenceProfileOverrides)) {
+    Object.entries(settings.corridorReferenceProfileOverrides).forEach(([key, profileName]) => {
+      if (key.length <= 320 && typeof profileName === 'string' &&
+          profileName.length > 0 && profileName.length <= 320) {
+        corridorReferenceProfileOverrides.set(key, profileName);
+      }
+    });
+  }
   if (settings.corridorMaterialAssignments &&
       typeof settings.corridorMaterialAssignments === 'object' &&
       !Array.isArray(settings.corridorMaterialAssignments)) {
@@ -15625,6 +18619,17 @@ function applyProjectInputSettings(settings) {
       if (key.length > 0 && key.length <= 320 &&
           (value === 'original' || corridorMaterialPresets.some(preset => preset.key === value))) {
         corridorMaterialAssignments.set(key, value);
+      }
+    });
+    hasSavedCorridorPresentation = true;
+  }
+  if (settings.corridorMaterialColorOverrides &&
+      typeof settings.corridorMaterialColorOverrides === 'object' &&
+      !Array.isArray(settings.corridorMaterialColorOverrides)) {
+    Object.entries(settings.corridorMaterialColorOverrides).forEach(([key, color]) => {
+      if (key.length > 0 && key.length <= 320 &&
+          typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) {
+        corridorMaterialColorOverrides.set(key, color.toLowerCase());
       }
     });
     hasSavedCorridorPresentation = true;
@@ -15643,7 +18648,47 @@ function applyProjectInputSettings(settings) {
   toolspaceStyleOverrides.clear();
   toolspaceLockedEntries.clear();
   selectedToolspaceKey = null;
-  const allowedToolspaceStyles = new Set(['none', 'realistic', 'elevation', 'triangles']);
+  if (settings.alignmentStyles && typeof settings.alignmentStyles === 'object' &&
+      !Array.isArray(settings.alignmentStyles)) {
+    Object.entries(settings.alignmentStyles).forEach(([key, style]) => {
+      if (key.length <= 320 && style && typeof style === 'object' &&
+          !Array.isArray(style)) {
+        alignmentStyleSettings.set(key, normalizeAlignmentStyle(style));
+      }
+      if (settings.alignmentLabelStyles &&
+          typeof settings.alignmentLabelStyles === 'object' &&
+          !Array.isArray(settings.alignmentLabelStyles)) {
+        Object.entries(settings.alignmentLabelStyles).forEach(([key, style]) => {
+          if (key.length <= 320 && style && typeof style === 'object' &&
+              !Array.isArray(style)) {
+            alignmentLabelSettings.set(key, normalizeAlignmentLabelStyle(style));
+          }
+        });
+      }
+    });
+  }
+  if (settings.surfaceContourIntervals &&
+      typeof settings.surfaceContourIntervals === 'object' &&
+      !Array.isArray(settings.surfaceContourIntervals)) {
+    Object.entries(settings.surfaceContourIntervals).forEach(([key, interval]) => {
+      if (key.length <= 320 && Number.isFinite(interval) &&
+          interval >= 0.1 && interval <= 1000) {
+        surfaceContourIntervals.set(key, interval);
+      }
+    });
+  }
+  if (settings.surveyPointStyles && typeof settings.surveyPointStyles === 'object' &&
+      !Array.isArray(settings.surveyPointStyles)) {
+    Object.entries(settings.surveyPointStyles).forEach(([key, style]) => {
+      if (key.length <= 320 && style && typeof style === 'object' &&
+          !Array.isArray(style)) {
+        surveyPointStyleSettings.set(key, normalizeSurveyPointStyle(style));
+      }
+    });
+  }
+  const allowedToolspaceStyles = new Set([
+    'none', 'realistic', 'elevation', 'triangles', 'contours'
+  ]);
   if (settings.toolspaceStyles && typeof settings.toolspaceStyles === 'object' &&
       !Array.isArray(settings.toolspaceStyles)) {
     Object.entries(settings.toolspaceStyles).forEach(([key, style]) => {
@@ -15671,6 +18716,7 @@ function applyProjectInputSettings(settings) {
     setSubassemblyStatus(`No se pudieron cargar las definiciones de subensamblaje: ${error.message}`);
   }
   setProjectSelect('workType', settings.workType);
+  setProjectSelect('surveyPointFormat', settings.surveyPointFormat);
   setProjectSelect('markingRoadClass', settings.markingRoadClass);
   setProjectSelect('markingCenterType', settings.markingCenterType);
   setProjectSelect('markingZone', settings.markingZone);
@@ -15678,10 +18724,16 @@ function applyProjectInputSettings(settings) {
     'surfaceDisplayStyle',
     typeof settings.surfaceStyle === 'string' ? settings.surfaceStyle : 'realistic'
   );
+  if (['realistic', 'elevation', 'triangles', 'contours'].includes(settings.surfaceStyle)) {
+    activeSurfaceStyle = settings.surfaceStyle;
+  }
   setProjectSelect(
     'surfaceDetailLevel',
     typeof settings.surfaceDetailLevel === 'string' ? settings.surfaceDetailLevel : 'auto'
   );
+  if (['auto', 'high', 'balanced', 'fluid'].includes(settings.surfaceDetailLevel)) {
+    surfaceDetailLevel = settings.surfaceDetailLevel;
+  }
   const legacyMarkingOffset = Number.isFinite(settings.markingHorizontalOffset)
     ? THREE.MathUtils.clamp(settings.markingHorizontalOffset, -10, 10)
     : 0;
@@ -15706,6 +18758,72 @@ function applyProjectInputSettings(settings) {
       }
     });
   }
+  const manualMarkingIds = new Set();
+  manualRoadMarkingConfigs = (Array.isArray(settings.manualRoadMarkings)
+    ? settings.manualRoadMarkings
+    : []
+  ).slice(0, 1000).filter(config => {
+    const definition = config && MANUAL_ROAD_MARKING_TYPES.find(item => item.id === config.type);
+    const minimumLength = definition?.layout === 'crossing' ? 2 : 0.1;
+    const maximumLength = definition?.layout === 'crossing' ? 20 : 40;
+    const validMarkingWidth = config && (
+      config.markingWidth === undefined ||
+      (Number.isFinite(config.markingWidth) &&
+       config.markingWidth >= 0.1 && config.markingWidth <= 40)
+    );
+    if (!config || !Number.isInteger(config.id) || config.id < 1 ||
+        manualMarkingIds.has(config.id) ||
+        !definition ||
+        !Number.isFinite(config.station) ||
+        !Number.isFinite(config.offset) || config.offset < -20 || config.offset > 20 ||
+        !Number.isFinite(config.roadWidth) || config.roadWidth < 1 || config.roadWidth > 40 ||
+        !Number.isFinite(config.length) ||
+        config.length < minimumLength || config.length > maximumLength ||
+        !validMarkingWidth ||
+        !Number.isFinite(config.rotation) || config.rotation < -180 || config.rotation > 180 ||
+        !Number.isFinite(config.height) || config.height < -1 || config.height > 5) return false;
+    manualMarkingIds.add(config.id);
+    return true;
+  }).map(config => {
+    const definition = MANUAL_ROAD_MARKING_TYPES.find(item => item.id === config.type);
+    const stripeWidth = Number.isFinite(config.stripeWidth)
+      ? THREE.MathUtils.clamp(config.stripeWidth, 0.30, 0.50)
+      : 0.40;
+    const stripeGap = Number.isFinite(config.stripeGap)
+      ? THREE.MathUtils.clamp(config.stripeGap, 0.10, 1.50)
+      : 0.40;
+    const maximumStripeCount = definition?.layout === 'crossing'
+      ? Math.max(1, Math.floor((20 + stripeGap) / (stripeWidth + stripeGap)))
+      : 40;
+    const stripeCount = Number.isInteger(config.stripeCount)
+      ? THREE.MathUtils.clamp(config.stripeCount, 0, maximumStripeCount)
+      : 0;
+    const speedValue = Number.isInteger(config.speedValue) &&
+      config.speedValue >= 10 && config.speedValue <= 130 && config.speedValue % 10 === 0
+      ? config.speedValue
+      : 50;
+    const length = definition?.layout === 'crossing' && stripeCount > 0
+      ? Math.max(
+        config.length,
+        pedestrianCrossingDepthForStripeCount(stripeCount, stripeWidth, stripeGap)
+      )
+      : config.length;
+    return {
+      ...config,
+      length,
+      markingWidth: Number.isFinite(config.markingWidth)
+        ? THREE.MathUtils.clamp(config.markingWidth, 0.1, 40)
+        : (definition?.width ?? 1),
+      stripeWidth,
+      stripeGap,
+      stripeCount,
+      speedValue
+    };
+  });
+  nextManualRoadMarkingId = manualRoadMarkingConfigs.reduce(
+    (maximum, config) => Math.max(maximum, config.id),
+    0
+  ) + 1;
   if (Number.isFinite(settings.markingHeightAboveProfile)) {
     $('markingHeightAboveProfile').value = String(settings.markingHeightAboveProfile);
   }
@@ -15816,9 +18934,13 @@ async function openRecentProject(id) {
       projectName: project.name,
       projectSettings: project.settings
     });
+    const loadStatus = $('status').textContent;
     closeFileMenu();
-    setStatus(`Proyecto "${project.name}" abierto.`);
-    setFileMenuStatus(`Proyecto "${project.name}" abierto.`);
+    const message = loadStatus.includes('Errores:')
+      ? `Proyecto "${project.name}" abierto con errores de carga. ${loadStatus}`
+      : `Proyecto "${project.name}" abierto.`;
+    setStatus(message);
+    setFileMenuStatus(message);
   } catch (error) {
     setFileMenuStatus(`No se pudo abrir el proyecto: ${error.message}`);
   }
@@ -15912,9 +19034,13 @@ async function openProjectFile(file) {
       projectName: project.name,
       projectSettings: project.settings
     });
+    const loadStatus = $('status').textContent;
     closeFileMenu();
-    setStatus(`Proyecto "${project.name}" abierto.`);
-    setFileMenuStatus(`Proyecto "${project.name}" abierto.`);
+    const message = loadStatus.includes('Errores:')
+      ? `Proyecto "${project.name}" abierto con errores de carga. ${loadStatus}`
+      : `Proyecto "${project.name}" abierto.`;
+    setStatus(message);
+    setFileMenuStatus(message);
   } catch (error) {
     setFileMenuStatus(`No se pudo abrir el proyecto: ${error.message}`);
   }
@@ -15960,6 +19086,77 @@ $('toolspaceToggle').addEventListener('click', () => {
 $('toolspaceClose').addEventListener('click', () => setToolspaceOpen(false));
 $('toolspaceSearch').addEventListener('input', renderToolspace);
 $('toolspaceRefresh').addEventListener('click', renderToolspace);
+$('filePoints').addEventListener('change', async () => {
+  const files = Array.from($('filePoints').files || []);
+  $('filePoints').value = '';
+  if (!files.length) return;
+  try {
+    await handleLoad({ files: { filePoints: files } });
+  } catch (error) {
+    setStatus(`No se pudieron importar los puntos: ${error.message}`);
+  }
+});
+$('surveyPointEditorClose').addEventListener('click', () =>
+  $('surveyPointEditorDialog').close()
+);
+$('surveyPointEditorCancel').addEventListener('click', () =>
+  $('surveyPointEditorDialog').close()
+);
+$('surveyPointEditorGroup').addEventListener('change', () => {
+  storeSurveyPointEditorPage();
+  surveyPointEditorPage = 0;
+  renderSurveyPointEditorPage(false);
+});
+$('surveyPointEditorSearch').addEventListener('input', () => {
+  storeSurveyPointEditorPage();
+  surveyPointEditorSearch = $('surveyPointEditorSearch').value;
+  surveyPointEditorPage = 0;
+  renderSurveyPointEditorPage(false);
+});
+$('surveyPointEditorPrevious').addEventListener('click', () => {
+  storeSurveyPointEditorPage();
+  surveyPointEditorPage = Math.max(0, surveyPointEditorPage - 1);
+  renderSurveyPointEditorPage(false);
+});
+$('surveyPointEditorNext').addEventListener('click', () => {
+  storeSurveyPointEditorPage();
+  surveyPointEditorPage += 1;
+  renderSurveyPointEditorPage(false);
+});
+$('surveyPointEditorSave').addEventListener('click', () => {
+  saveSurveyPointEditorChanges().catch(error => {
+    $('surveyPointEditorStatus').textContent = `No se pudieron guardar los cambios: ${error.message}`;
+    setStatus(`No se pudieron guardar los puntos: ${error.message}`);
+  });
+});
+$('surveyPointEditorDialog').addEventListener('click', event => {
+  if (event.target === $('surveyPointEditorDialog')) $('surveyPointEditorDialog').close();
+});
+$('surveyPointEditorDialog').addEventListener('close', () => {
+  surveyPointEditorDrafts.clear();
+  surveyPointEditorRenderedGroupKey = null;
+});
+$('surveyPointStyleClose').addEventListener('click', () =>
+  $('surveyPointStyleDialog').close()
+);
+$('surveyPointStyleCancel').addEventListener('click', () =>
+  $('surveyPointStyleDialog').close()
+);
+$('surveyPointStyleScope').addEventListener('change', syncSurveyPointStyleDialog);
+$('surveyPointStyleApply').addEventListener('click', applySurveyPointStyleDialog);
+$('surveyPointStyleDialog').addEventListener('click', event => {
+  if (event.target === $('surveyPointStyleDialog')) $('surveyPointStyleDialog').close();
+});
+$('alignmentStyleClose').addEventListener('click', () =>
+  $('alignmentStyleDialog').close()
+);
+$('alignmentStyleCancel').addEventListener('click', () =>
+  $('alignmentStyleDialog').close()
+);
+$('alignmentStyleApply').addEventListener('click', applyAlignmentStyleDialog);
+$('alignmentStyleDialog').addEventListener('click', event => {
+  if (event.target === $('alignmentStyleDialog')) $('alignmentStyleDialog').close();
+});
 $('surfacePropertiesClose').addEventListener('click', closeSurfaceProperties);
 $('surfacePropertiesCancel').addEventListener('click', closeSurfaceProperties);
 $('surfacePropertiesDialog').addEventListener('click', event => {
@@ -15988,6 +19185,13 @@ $('corridorPropertiesDialog').addEventListener('close', () => {
 });
 $('surfacePropertiesApply').addEventListener('click', () => {
   if (!activeSurfacePropertiesEntry) return;
+  const interval = Number($('surfacePropertiesContourInterval').value);
+  if (!Number.isFinite(interval) || interval < 0.1 || interval > 1000) {
+    setStatus('El intervalo de curvas de nivel debe estar entre 0.1 y 1000 m.');
+    return;
+  }
+  surfaceContourIntervals.set(activeSurfacePropertiesEntry.key, interval);
+  disposeSurfaceContourOverlay(activeSurfacePropertiesEntry.object);
   setToolspaceEntryStyle(activeSurfacePropertiesEntry, $('surfacePropertiesStyle').value);
   closeSurfaceProperties();
 });
@@ -16161,14 +19365,41 @@ $('activeBaselineSelect').addEventListener('change', event => {
   }
 });
 $('btnAddTraffic').addEventListener('click', addTrafficConfig);
+$('vehicleCount').addEventListener('input', renderVehiclePlacementOffsetInputs);
+$('vehicleCount').addEventListener('change', renderVehiclePlacementOffsetInputs);
+renderVehiclePlacementOffsetInputs();
 $('btnAddGuardrail').addEventListener('click', addGuardrailConfig);
 $('btnAddRoadsideAsset').addEventListener('click', addRoadsideAssetConfig);
 $('btnUpdateRoadsideAsset').addEventListener('click', updateSelectedRoadsideAssetConfig);
 $('btnApplySelectedRoadsideAsset').addEventListener('click', applySelectedRoadsideAssetProperties);
 $('btnApplyRoadMarkingOffset').addEventListener('click', applySelectedRoadMarkingOffset);
+$('btnAddManualRoadMarking').addEventListener('click', addManualRoadMarking);
+$('btnApplySelectedManualRoadMarking').addEventListener(
+  'click',
+  applySelectedManualRoadMarkingProperties
+);
+$('btnDeleteSelectedManualRoadMarking').addEventListener('click', deleteSelectedObject);
+$('manualRoadMarkingType').addEventListener('change', event =>
+  updateManualRoadMarkingEditor(event.target.value, 'manualRoadMarking', true)
+);
+$('selectedManualRoadMarkingType').addEventListener('change', event =>
+  updateManualRoadMarkingEditor(event.target.value, 'selectedManualRoadMarking', true)
+);
+[
+  ['manualRoadMarking', 'manualRoadMarkingType'],
+  ['selectedManualRoadMarking', 'selectedManualRoadMarkingType']
+].forEach(([prefix, typeId]) => {
+  [`${prefix}SymbolWidth`, `${prefix}Length`].forEach(inputId => {
+    $(inputId).addEventListener('input', () =>
+      updateManualRoadMarkingEditor($(typeId).value, prefix)
+    );
+  });
+});
+$('manualRoadMarkingType').dispatchEvent(new Event('change'));
 $('selectedMarkingCenterType').addEventListener('change', syncRoadMarkingControlState);
 $('btnApplySelectedObjectProperties').addEventListener('click', applySelectedObjectProperties);
 $('btnApplySelectedVehicleColor').addEventListener('click', applySelectedVehicleColor);
+$('btnApplySelectedVehiclePlacement').addEventListener('click', applySelectedVehiclePlacement);
 $('roadsideAssetType').addEventListener('change', updateRoadsideAssetHeight);
 $('roadsideProjectType').addEventListener('change', () => {
   renderRoadsideAssetTypeOptions();
@@ -17387,7 +20618,8 @@ function getToolspaceStyleLabel(style) {
     default: 'estilo del dibujo',
     realistic: 'Realista',
     elevation: 'Colores por elevación',
-    triangles: 'Triángulos'
+    triangles: 'Malla / Wireframe',
+    contours: 'Curvas de nivel'
   };
   return labels[style] || naturalTerrainMaterialStyles.get(style)?.label || '';
 }
@@ -17408,6 +20640,15 @@ function applyToolspaceVisibilityOverrides(updateCorridor = true) {
     getSurfaceToolspaceKey(mesh);
     if (mesh !== corridorMesh) mesh.visible = !isToolspaceEntryHidden(mesh.userData.toolspaceKey);
   });
+  surveyPointsRoot.visible = !isToolspaceEntryHidden('survey-points:all');
+  surveyPointGroups.forEach(group => {
+    group.object.visible = !isToolspaceEntryHidden(group.key);
+    if (group.labelRoot) group.labelRoot.visible = !isToolspaceEntryHidden(group.key);
+  });
+  if (surveyPointSelectionMesh?.userData?.surveyPointGroupKey) {
+    surveyPointSelectionMesh.visible =
+      !isToolspaceEntryHidden(surveyPointSelectionMesh.userData.surveyPointGroupKey);
+  }
   if ($('chkShowAlign')) {
     importedAlignmentLines.forEach(line => {
       line.visible = $('chkShowAlign').checked;
@@ -17415,6 +20656,11 @@ function applyToolspaceVisibilityOverrides(updateCorridor = true) {
     drive.setShowLine(
       $('chkShowAlign').checked && !isToolspaceEntryHidden(getAlignmentToolspaceKey())
     );
+  }
+  if (alignmentLabelRoot) {
+    alignmentLabelRoot.visible =
+      Boolean($('chkShowAlign')?.checked) &&
+      !isToolspaceEntryHidden(getAlignmentToolspaceKey());
   }
   const profileCanvas = $('profileCanvas');
   if (profileCanvas) {
@@ -17431,7 +20677,7 @@ function applyToolspaceVisibilityOverrides(updateCorridor = true) {
 
 function setToolspaceEntryStyle(entry, style) {
   const isSurfaceStyle = entry.kind === 'surface' &&
-    ['realistic', 'elevation', 'triangles'].includes(style);
+    ['realistic', 'elevation', 'triangles', 'contours'].includes(style);
   const isNaturalMaterialStyle = entry.kind === 'surface' &&
     naturalTerrainMaterialStyles.has(style);
   if (style !== 'default' && style !== 'none' && !isSurfaceStyle && !isNaturalMaterialStyle) {
@@ -17587,8 +20833,10 @@ function openCorridorProperties(entry) {
   $('corridorPropertiesName').textContent = entry.label;
   const rows = $('corridorPropertiesRows');
   const metrics = $('corridorPropertiesMetrics');
+  const profileControls = $('corridorBaselineProfileControls');
   rows.replaceChildren();
   metrics.replaceChildren();
+  profileControls.replaceChildren();
 
   const baselineRecords = (entry.baselines || []).filter(record => record.alignment);
   const allRegions = baselineRecords.flatMap(record => record.regions || []);
@@ -17630,6 +20878,45 @@ function openCorridorProperties(entry) {
   baselineRecords.forEach((baseline, baselineIndex) => {
     const { alignment, regions } = baseline;
     const baselineKey = baseline.key || corridorBaselineKey(alignment, '', baselineIndex);
+    const profileRow = document.createElement('div');
+    profileRow.className = 'corridor-baseline-profile-row';
+    const profileLabel = document.createElement('label');
+    profileLabel.textContent = alignment.name || `Baseline ${baselineIndex + 1}`;
+    const profileSelect = document.createElement('select');
+    profileSelect.setAttribute(
+      'aria-label',
+      `Perfil vertical de referencia para ${alignment.name || `baseline ${baselineIndex + 1}`}`
+    );
+    const automaticOption = document.createElement('option');
+    automaticOption.value = '';
+    automaticOption.textContent = 'Automático (criterio actual del visor)';
+    profileSelect.append(automaticOption);
+    const profiles = (alignment.profiles || []).filter(profile =>
+      typeof profile.name === 'string' && profile.name && profile.points?.length >= 2
+    );
+    profiles.forEach(profile => {
+      const option = document.createElement('option');
+      option.value = profile.name;
+      option.textContent = profile.name;
+      profileSelect.append(option);
+    });
+    const selectedProfileName = corridorReferenceProfileOverrides.get(baselineKey);
+    profileSelect.value = profiles.some(profile => profile.name === selectedProfileName)
+      ? selectedProfileName
+      : '';
+    profileSelect.disabled = profiles.length === 0;
+    profileSelect.addEventListener('change', () => {
+      profileSelect.disabled = true;
+      applyCorridorBaselineProfileSelection(baseline, profileSelect.value).catch(error => {
+        console.error('No se pudo aplicar el perfil vertical del baseline.', error);
+        setStatus(`No se pudo aplicar el perfil de ${alignment.name}: ${error.message}`);
+      }).finally(() => {
+        profileSelect.disabled = profiles.length === 0;
+      });
+    });
+    profileRow.append(profileLabel, profileSelect);
+    profileControls.append(profileRow);
+
     (regions || []).forEach(region => {
       const row = document.createElement('tr');
       const componentCell = document.createElement('td');
@@ -17777,6 +21064,9 @@ function openSurfaceProperties(entry) {
   $('surfacePropertiesStyle').value = toolspaceStyleOverrides.has(entry.key)
     ? toolspaceStyleOverrides.get(entry.key)
     : 'default';
+  $('surfacePropertiesContourInterval').value = String(
+    surfaceContourIntervals.get(entry.key) || surfaceContourInterval
+  );
   $('surfacePropertiesDialog').showModal();
   $('surfacePropertiesStyle').focus();
 }
@@ -17945,6 +21235,53 @@ function showToolspaceContextMenu(event, entry) {
     menu.append(heading);
   };
 
+  if (entry.kind === 'point-category') {
+    addItem('Importar puntos...', importSurveyPointsFromToolspace, { disabled: locked });
+    addItem('Estilos de puntos...', () => openSurveyPointStyleDialog(null, true), {
+      disabled: !surveyPointGroups.length || locked
+    });
+    addItem('Exportar todos los puntos...', () => exportSurveyPointGroups(), {
+      disabled: !surveyPointGroups.length
+    });
+    addItem('Editar puntos...', () => openSurveyPointEditor(), {
+      disabled: !surveyPointGroups.length || locked
+    });
+    addSeparator();
+  } else if (entry.kind === 'point-group') {
+    addItem('Crear superficie TIN desde este grupo', () =>
+      createSurveyTinFromPointGroups([entry.group]), { disabled: locked });
+    addItem('Importar puntos...', importSurveyPointsFromToolspace, { disabled: locked });
+    addItem('Estilos de puntos...', () => openSurveyPointStyleDialog(entry.group), {
+      disabled: !entry.group?.points.length || locked
+    });
+    addItem('Exportar este grupo...', () => exportSurveyPointGroups([entry.group]), {
+      disabled: !entry.group?.points.length
+    });
+    addItem('Editar este grupo...', () => openSurveyPointEditor(entry.group), {
+      disabled: !entry.group?.points.length || locked
+    });
+    addSeparator();
+  } else if (entry.kind === 'point-summary') {
+    addItem('Crear superficie TIN desde todos los grupos', () =>
+      createSurveyTinFromPointGroups(), { disabled: locked });
+    addItem('Importar puntos...', importSurveyPointsFromToolspace, { disabled: locked });
+    addItem('Estilos de puntos...', () => openSurveyPointStyleDialog(null, true), {
+      disabled: !surveyPointGroups.length || locked
+    });
+    addItem('Exportar todos los puntos...', () => exportSurveyPointGroups(), {
+      disabled: !surveyPointGroups.length
+    });
+    addItem('Editar puntos...', () => openSurveyPointEditor(), {
+      disabled: !surveyPointGroups.length || locked
+    });
+    addSeparator();
+  }
+  if (entry.kind === 'alignment') {
+    addItem('Estilos de alineamiento...', () => openAlignmentStyleDialog(entry.key), {
+      disabled: locked
+    });
+    addSeparator();
+  }
   if (entry.kind === 'corridor') {
     addItem('Propiedades del corredor', () => openCorridorProperties(entry), { disabled: locked });
     addSeparator();
@@ -17962,7 +21299,8 @@ function showToolspaceContextMenu(event, entry) {
     const labels = {
       realistic: 'Realista',
       elevation: 'Colores por elevación',
-      triangles: 'Triángulos'
+      triangles: 'Malla / Wireframe',
+      contours: 'Curvas de nivel'
     };
     const selectedStyle = toolspaceStyleOverrides.get(entry.key) || activeSurfaceStyle;
     addHeading('Estilo de superficie');
@@ -18054,13 +21392,42 @@ function renderToolspace() {
     .filter((mesh, index, meshes) => mesh && meshes.indexOf(mesh) === index)
     .map(mesh => ({
       label: mesh.name || 'Superficie sin nombre',
-      meta: mesh === terrainMesh ? 'Activa' : 'Conservada',
+      meta: mesh.userData?.pointsOutOfDate
+        ? 'TIN desactualizada · recrea la superficie'
+        : mesh === terrainMesh ? 'Activa' : 'Conservada',
       icon: '▱',
       kind: 'surface',
       key: getSurfaceToolspaceKey(mesh),
-      isTin: mesh.userData?.source === 'LandXML TIN',
+      isTin: /TIN/i.test(String(mesh.userData?.source || '')),
       object: mesh
     }));
+  const totalSurveyPoints = surveyPointGroups.reduce(
+    (total, group) => total + group.points.length,
+    0
+  );
+  const pointEntries = totalSurveyPoints
+    ? [{
+      label: 'Puntos topográficos importados',
+      meta: `${totalSurveyPoints} puntos · ${surveyPointGroups.length} grupos`,
+      icon: '·',
+      kind: 'point-summary',
+      key: 'survey-points:all',
+      object: surveyPointsRoot
+    }]
+    : [];
+  const pointGroupEntries = surveyPointGroups.map(group => ({
+    label: group.name,
+    meta: `${group.points.length} puntos`,
+    icon: '·',
+    kind: 'point-group',
+    key: group.key,
+    object: group.object,
+    group
+  }));
+  const gradingSurfaces = surfaces.filter(surface =>
+    surface.object.userData?.isGradingSurface ||
+    isGradingSurface({ name: surface.label })
+  );
   const baselineRecords = corridorBaselines.length
     ? corridorBaselines
     : activeAlignment
@@ -18139,6 +21506,7 @@ function renderToolspace() {
   const sourceKindLabels = {
     fileLandXML: 'LandXML',
     fileTerrain: 'Superficie',
+    filePoints: 'Puntos topográficos',
     fileAlign: 'Alineamiento',
     fileProfile: 'Perfil',
     fileCorridor: 'Corredor',
@@ -18149,6 +21517,32 @@ function renderToolspace() {
       label: file.name || 'Archivo de proyecto',
       meta: sourceKindLabels[key] || 'Fuente'
     }));
+  const featureLineEntries = importedFeatureLines.map(line => ({
+    label: line.name,
+    meta: `${line.userData.properties?.['Numero de vertices'] || 0} vertices`,
+    icon: '⌁',
+    kind: 'feature-line',
+    key: line.userData.toolspaceKey,
+    object: line
+  }));
+  const solidEntries = importedSolids.map(mesh => ({
+    label: mesh.name,
+    meta: `${mesh.userData.properties?.['Numero de caras'] || 0} caras`,
+    icon: '◇',
+    kind: 'solid',
+    key: mesh.userData.toolspaceKey,
+    object: mesh
+  }));
+  const pipeNetworkEntries = importedPipeNetworks.map(network => ({
+    label: network.name,
+    meta:
+      `${network.userData.properties?.['Numero de tuberias'] || 0} tuberias · ` +
+      `${network.userData.properties?.['Numero de estructuras'] || 0} estructuras`,
+    icon: '◉',
+    kind: 'pipe-network',
+    key: network.userData.toolspaceKey,
+    object: network
+  }));
   const assemblyEntries = subassemblyDefinitions
     .filter(definition => definition.applied)
     .map(definition => ({
@@ -18189,7 +21583,13 @@ function renderToolspace() {
     .filter(category => category.entries.length);
   const categories = [
     { key: 'surfaces', label: 'Superficies', icon: '▱', entries: surfaces, empty: 'No hay superficies cargadas.' },
+    { key: 'gradingSurfaces', label: 'Grupos de explanación', icon: '▱', entries: gradingSurfaces, empty: 'No se detectaron explanaciones por nombre en las superficies importadas.' },
+    { key: 'points', label: 'Puntos', icon: '·', entries: pointEntries, empty: 'No hay puntos topográficos importados.' },
+    { key: 'pointGroups', label: 'Grupos de puntos', icon: '·', entries: pointGroupEntries, empty: 'No hay grupos de puntos cargados.' },
     { key: 'alignments', label: 'Alineamientos', icon: '⌁', entries: alignments, empty: 'No hay alineamientos cargados.' },
+    { key: 'featureLines', label: 'Feature Lines', icon: '⌁', entries: featureLineEntries, empty: 'No hay feature lines importadas.' },
+    { key: 'solids', label: 'Sólidos', icon: '◇', entries: solidEntries, empty: 'No hay sólidos importados.' },
+    { key: 'pipeNetworks', label: 'Pipe Networks', icon: '◉', entries: pipeNetworkEntries, empty: 'No hay redes de tuberías importadas.' },
     { key: 'profiles', label: 'Perfiles', icon: '∿', entries: Array.from(profileMap.values()), empty: 'No hay perfiles cargados.' },
     { key: 'corridors', label: 'Corredores', icon: '▰', entries: corridorEntries, empty: 'No hay componentes de corredor.' },
     ...sceneModelCategoriesWithEntries,
@@ -18240,6 +21640,27 @@ function renderToolspace() {
     count.className = 'toolspace-count';
     count.textContent = String(category.entries.length);
     summary.append(label, count);
+    if (category.key === 'points') {
+      const pointsEntry = {
+        label: category.label,
+        kind: 'point-category',
+        key: 'survey-points:all',
+        object: surveyPointsRoot
+      };
+      summary.addEventListener('contextmenu', event =>
+        showToolspaceContextMenu(event, pointsEntry)
+      );
+      summary.addEventListener('keydown', event => {
+        if (event.key !== 'ContextMenu' && event.key !== 'Apps' &&
+            !(event.shiftKey && event.key === 'F10')) return;
+        const bounds = summary.getBoundingClientRect();
+        showToolspaceContextMenu({
+          preventDefault: () => event.preventDefault(),
+          clientX: bounds.left,
+          clientY: bounds.bottom
+        }, pointsEntry);
+      });
+    }
     node.append(summary);
     const items = document.createElement('div');
     items.className = 'toolspace-items';
@@ -18586,6 +22007,7 @@ bindToolbarButton('ribbonAddMarkings', () => {
 bindToolbarButton('toolAddRoadMarkings', addRoadMarkings);
 bindToolbarButton('hudWireframe', () => toggleToolbarCheckbox('chkWireframe'));
 bindToolbarButton('ribbonFocusTerrain', () => $('btnFocusTerrain').click());
+bindToolbarButton('ribbonCreateTinFromPoints', () => createSurveyTinFromPointGroups());
 bindToolbarButton('ribbonToggleFarAreas', () => toggleToolbarCheckbox('chkFarAreas'));
 bindToolbarButton('ribbonAddView', () => $('btnAddKey').click());
 bindToolbarButton('ribbonPlayViews', () => $('btnPlayKeys').click());
@@ -18786,6 +22208,10 @@ $('chkShowAlign').addEventListener('change', e => {
     line.visible = e.target.checked;
   });
   drive.setShowLine(e.target.checked && !isToolspaceEntryHidden(getAlignmentToolspaceKey()));
+  if (alignmentLabelRoot) {
+    alignmentLabelRoot.visible =
+      e.target.checked && !isToolspaceEntryHidden(getAlignmentToolspaceKey());
+  }
 });
 $('btnFocus').addEventListener('click', () => {
   finishCameraHistoryAction();
@@ -19590,6 +23016,7 @@ function animate() {
   syncRouteScrubber();
 
   if (orbitControls.enabled) orbitControls.update();
+  updateSurveyPointZoomScale();
 
   if (time - lastRenderTime >= 1000 / MAX_RENDER_FPS) {
     renderer.render(scene, camera);
@@ -19611,6 +23038,7 @@ window.addEventListener('resize', () => {
   }
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  drive.setLineResolution(window.innerWidth, window.innerHeight);
   if (!routeStationOverlay.hidden) {
     updateRouteStationOverlay(drive.stationAt(drive.t), true);
   }
