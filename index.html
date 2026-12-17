@@ -16,8 +16,8 @@
     </script>
     <link rel="stylesheet" href="css/tailwind.css?v=20261211-15" />
 
-    <link rel="stylesheet" href="css/style.css?v=20261215-7" />
-    <link rel="stylesheet" href="css/style.css?v=20261215-3" />
+    <link rel="stylesheet" href="css/style.css?v=20261216-7" />
+    <link rel="stylesheet" href="css/style.css?v=20261216-7" />
 </head>
 
 <body class="m-0 overflow-hidden bg-black font-sans">
@@ -250,6 +250,11 @@
                             <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-focus-2"></use></svg>Enfocar
                             superficie TIN
                         </button>
+                        <button id="ribbonCreateTinFromPoints" class="ribbon-command" type="button" disabled
+                            title="Crear una superficie TIN a partir de un grupo de puntos importado">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-triangle"></use></svg>Crear
+                            TIN de puntos
+                        </button>
                         <button id="ribbonToggleFarAreas" class="ribbon-command" type="button" aria-pressed="false">
                             <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-panorama-horizontal"></use></svg>Áreas
                             lejanas
@@ -276,7 +281,8 @@
                             <select id="surfaceDisplayStyle" title="Cambiar el estilo de las superficies TIN">
                                 <option value="realistic">Realista</option>
                                 <option value="elevation">Colores por elevación</option>
-                                <option value="triangles">Triángulos</option>
+                                <option value="triangles">Malla / Wireframe</option>
+                                <option value="contours">Curvas de nivel</option>
                             </select>
                         </label>
                         <label for="surfaceDetailLevel"><span>Detalle</span>
@@ -394,6 +400,10 @@
                                         <option value="right">Derecho</option>
                                         <option value="center">Centro</option>
                                     </select>
+                                </label>
+                                <label>Elevación relativa al terreno (m)
+                                    <input id="sceneModelVerticalOffset" type="number" min="-100" max="100" step="0.1"
+                                        value="0" />
                                 </label>
                                 <button id="sceneModelAdd" type="button" disabled>
                                     Agregar elemento seleccionado
@@ -523,10 +533,23 @@
             <label class="ribbon-upload-select" for="ribbonMultiFilePicker">Seleccionar archivos</label>
             <input class="ribbon-native-file-input" id="ribbonMultiFilePicker" type="file" multiple accept=".xml,.landxml,.csv,.txt,.dwg,.dxf,.json,.glb,.gltf" />
             <div class="ribbon-upload-list" id="ribbonUploadList" aria-live="polite"></div>
-            <p class="ribbon-upload-help">Detectamos la categoría según el nombre y el contenido; puedes corregirla si hace falta.</p>
+            <label class="ribbon-upload-help ribbon-point-format" for="surveyPointFormat">Orden de columnas si el archivo de puntos no tiene encabezado:
+                <select id="surveyPointFormat" class="ribbon-point-format-select">
+                    <option value="auto">Automático / PNEZD</option>
+                    <option value="PNEZD">PNEZD · Punto, Norte, Este, Cota, Descripción</option>
+                    <option value="PENZD">PENZD · Punto, Este, Norte, Cota, Descripción</option>
+                    <option value="PNEZ">PNEZ · Punto, Norte, Este, Cota</option>
+                    <option value="PENZ">PENZ · Punto, Este, Norte, Cota</option>
+                    <option value="NEZ">NEZ · Norte, Este, Cota</option>
+                    <option value="ENZ">ENZ · Este, Norte, Cota</option>
+                    <option value="XYZ">XYZ · X, Y, Z</option>
+                </select>
+            </label>
+            <p class="ribbon-upload-help">Detectamos la categoría según el nombre y el contenido; revisa las filas inválidas en el estado de carga.</p>
         </div>
         <div hidden aria-hidden="true">
             <input type="file" id="fileTerrain" accept=".xml,.landxml" multiple />
+            <input type="file" id="filePoints" accept=".csv,.txt" multiple />
             <input type="file" id="fileAlign" accept=".xml,.landxml,.csv,.txt" multiple />
             <input type="file" id="fileProfile" accept=".xml,.landxml,.csv,.txt" multiple />
             <input type="file" id="fileCorridor" accept=".xml,.landxml" multiple />
@@ -635,6 +658,158 @@
     <div id="toolspaceContextMenu" class="toolspace-context-menu" role="menu" aria-label="Opciones del componente"
         hidden>
     </div>
+    <dialog id="surveyPointEditorDialog" class="surface-properties-dialog survey-point-editor-dialog"
+        aria-labelledby="surveyPointEditorTitle">
+        <header class="surface-properties-header">
+            <div>
+                <span class="surface-properties-kicker">PUNTOS TOPOGRÁFICOS</span>
+                <h2 id="surveyPointEditorTitle">Editar puntos</h2>
+                <p id="surveyPointEditorSummary">Modifica coordenadas o descripciones del grupo seleccionado.</p>
+            </div>
+            <button id="surveyPointEditorClose" type="button" aria-label="Cerrar editor de puntos">×</button>
+        </header>
+        <div class="survey-point-editor-toolbar">
+            <label for="surveyPointEditorGroup">Grupo
+                <select id="surveyPointEditorGroup"></select>
+            </label>
+            <label for="surveyPointEditorSearch">Buscar punto
+                <input id="surveyPointEditorSearch" type="search" placeholder="Número o descripción" />
+            </label>
+        </div>
+        <div class="survey-point-editor-table-wrap">
+            <table class="survey-point-editor-table">
+                <thead>
+                    <tr>
+                        <th scope="col">Punto</th>
+                        <th scope="col">Este (E)</th>
+                        <th scope="col">Norte (N)</th>
+                        <th scope="col">Cota (Z)</th>
+                        <th scope="col">Descripción</th>
+                    </tr>
+                </thead>
+                <tbody id="surveyPointEditorRows"></tbody>
+            </table>
+        </div>
+        <div class="survey-point-editor-footer">
+            <span id="surveyPointEditorPageInfo" aria-live="polite"></span>
+            <div>
+                <button id="surveyPointEditorPrevious" type="button">Anterior</button>
+                <button id="surveyPointEditorNext" type="button">Siguiente</button>
+            </div>
+        </div>
+        <p id="surveyPointEditorStatus" class="survey-point-editor-status" role="status" aria-live="polite"></p>
+        <footer class="surface-properties-footer">
+            <button id="surveyPointEditorCancel" type="button">Cancelar</button>
+            <button id="surveyPointEditorSave" type="button">Guardar cambios</button>
+        </footer>
+    </dialog>
+    <dialog id="surveyPointStyleDialog" class="surface-properties-dialog survey-point-style-dialog"
+        aria-labelledby="surveyPointStyleTitle">
+        <header class="surface-properties-header">
+            <div>
+                <span class="surface-properties-kicker">GRUPO DE PUNTOS</span>
+                <h2 id="surveyPointStyleTitle">Estilos de puntos</h2>
+                <p id="surveyPointStyleSummary">Configura el símbolo y las etiquetas del grupo.</p>
+            </div>
+            <button id="surveyPointStyleClose" type="button" aria-label="Cerrar estilos de puntos">×</button>
+        </header>
+        <div class="survey-point-style-content">
+            <label for="surveyPointStyleScope">Aplicar a
+                <select id="surveyPointStyleScope"></select>
+            </label>
+            <label for="surveyPointMarkerStyle">Estilo de símbolo
+                <select id="surveyPointMarkerStyle">
+                    <option value="topographic">Punto topográfico · círculo + cruz</option>
+                    <option value="circle">Círculo</option>
+                    <option value="cross">Cruz</option>
+                    <option value="square">Cuadrado</option>
+                    <option value="triangle">Triángulo</option>
+                    <option value="diamond">Rombo</option>
+                    <option value="none">Sin símbolo</option>
+                </select>
+            </label>
+            <label for="surveyPointLabelStyle">Estilo de etiqueta
+                <select id="surveyPointLabelStyle">
+                    <option value="id-elevation-description">Punto · Elevación · Descripción</option>
+                    <option value="id-elevation">Punto · Elevación</option>
+                    <option value="id">Solo número de punto</option>
+                    <option value="elevation">Solo elevación</option>
+                    <option value="description">Solo descripción</option>
+                    <option value="none">Sin etiqueta</option>
+                </select>
+            </label>
+            <label class="survey-point-style-checkbox" for="surveyPointShrinkOnZoom">
+                <input id="surveyPointShrinkOnZoom" type="checkbox" checked />
+                Disminuir el tamaño del símbolo al acercar
+            </label>
+            <div class="survey-point-style-colors">
+                <label for="surveyPointMarkerColor">Símbolo
+                    <input id="surveyPointMarkerColor" type="color" value="#b6a500" />
+                </label>
+                <label for="surveyPointIdColor">Número
+                    <input id="surveyPointIdColor" type="color" value="#111111" />
+                </label>
+                <label for="surveyPointElevationColor">Elevación
+                    <input id="surveyPointElevationColor" type="color" value="#168b20" />
+                </label>
+                <label for="surveyPointDescriptionColor">Descripción
+                    <input id="surveyPointDescriptionColor" type="color" value="#1834be" />
+                </label>
+            </div>
+            <p>Los símbolos se muestran en escena y las etiquetas conservan el número, la cota y la descripción.</p>
+        </div>
+        <footer class="surface-properties-footer">
+            <button id="surveyPointStyleCancel" type="button">Cancelar</button>
+            <button id="surveyPointStyleApply" type="button">Aplicar</button>
+        </footer>
+    </dialog>
+    <dialog id="alignmentStyleDialog" class="surface-properties-dialog alignment-style-dialog"
+        aria-labelledby="alignmentStyleTitle">
+        <header class="surface-properties-header">
+            <div>
+                <span class="surface-properties-kicker">ALINEAMIENTO HORIZONTAL</span>
+                <h2 id="alignmentStyleTitle">Estilos de alineamiento</h2>
+                <p id="alignmentStyleSummary">Configura el color, grosor y tipo de línea.</p>
+            </div>
+            <button id="alignmentStyleClose" type="button" aria-label="Cerrar estilos de alineamiento">×</button>
+        </header>
+        <div class="alignment-style-content">
+            <label for="alignmentStyleScope">Aplicar a
+                <select id="alignmentStyleScope"></select>
+            </label>
+            <label for="alignmentStyleLineType">Tipo de línea
+                <select id="alignmentStyleLineType">
+                    <option value="solid">Continua</option>
+                    <option value="dashed">Discontinua</option>
+                    <option value="dotted">Punteada</option>
+                </select>
+            </label>
+            <label for="alignmentStyleColor">Color
+                <input id="alignmentStyleColor" type="color" value="#00a9c7" />
+            </label>
+            <label for="alignmentStyleWidth">Grosor (px)
+                <input id="alignmentStyleWidth" type="number" min="1" max="20" step="0.5" value="2" />
+            </label>
+            <label for="alignmentLabelInterval">Intervalo de progresivas (m)
+                <input id="alignmentLabelInterval" type="number" min="1" max="1000" step="1" value="20" />
+            </label>
+            <label for="alignmentLabelOffset">Desfase inicial (m)
+                <input id="alignmentLabelOffset" type="number" min="0" max="1000" step="1" value="0" />
+            </label>
+            <label for="alignmentLabelColor">Color de etiqueta
+                <input id="alignmentLabelColor" type="color" value="#111111" />
+            </label>
+            <label class="alignment-style-checkbox" for="alignmentLabelsVisible">
+                <input id="alignmentLabelsVisible" type="checkbox" checked />
+                Mostrar progresivas
+            </label>
+            <p>El grosor se conserva al acercar o alejar la vista. El tipo de línea se aplica al eje activo y a los alineamientos adicionales.</p>
+        </div>
+        <footer class="surface-properties-footer">
+            <button id="alignmentStyleCancel" type="button">Cancelar</button>
+            <button id="alignmentStyleApply" type="button">Aplicar</button>
+        </footer>
+    </dialog>
     <dialog id="surfacePropertiesDialog" class="surface-properties-dialog" aria-labelledby="surfacePropertiesTitle"
         aria-describedby="surfacePropertiesDescription">
         <header class="surface-properties-header">
@@ -653,10 +828,14 @@
                 <option value="default">Usar estilo del dibujo</option>
                 <option value="realistic">Realista</option>
                 <option value="elevation">Colores por elevación</option>
-                <option value="triangles">Triángulos</option>
+                <option value="triangles">Malla / Wireframe</option>
+                <option value="contours">Curvas de nivel</option>
                 <option value="none">Sin Estilo</option>
                 <optgroup id="surfaceNaturalMaterialOptions" label="Materiales de terreno natural"></optgroup>
             </select>
+            <label for="surfacePropertiesContourInterval">Intervalo de curvas de nivel (m)</label>
+            <input id="surfacePropertiesContourInterval" type="number" min="0.1" max="1000" step="0.1"
+                value="1" />
             <p id="surfacePropertiesDescription">
                 Este ajuste afecta únicamente a esta superficie y se conserva al
                 guardar el proyecto.
@@ -683,6 +862,13 @@
             <p id="corridorPropertiesSummary" class="corridor-properties-summary" role="status"></p>
             <div id="corridorPropertiesMetrics" class="corridor-properties-metrics"
                 aria-label="Resumen del corredor"></div>
+            <section class="corridor-properties-reference" aria-label="Perfil vertical de cada baseline">
+                <div>
+                    <strong>Perfil vertical de referencia</strong>
+                    <p>Configura por separado el perfil que aporta la cota base de cada línea base.</p>
+                </div>
+                <div id="corridorBaselineProfileControls" class="corridor-baseline-profile-controls"></div>
+            </section>
             <section class="corridor-properties-presentation" aria-label="Presentación 3D del corredor">
                 <div>
                     <strong>Presentación 3D</strong>
@@ -710,6 +896,8 @@
             </div>
             <p id="corridorPropertiesDescription">
                 LandXML no incluye las regiones, targets ni la configuración explícita de frecuencias de Civil 3D.
+                Tampoco siempre incluye qué perfil vertical se asignó a cada línea base; en ese caso, “Automático”
+                conserva el criterio actual del visor y puedes elegir otro perfil en la lista superior.
                 La vista inicial conserva todas las secciones transversales importadas y calcula la separación
                 observada entre ellas. Si defines una frecuencia 3D, la vista se interpola desde esas secciones;
                 el cambio es aproximado y no modifica los datos importados.
@@ -1241,6 +1429,10 @@
                 <label>Separación longitudinal (centro a centro, m)
                     <input id="vehicleSpacing" type="number" min="1" max="500" step="0.5" value="15" />
                 </label>
+                <div id="vehiclePlacementOffsetList" class="vehicle-offset-list"></div>
+                <small class="vehicle-offset-hint">
+                    Positivo sube la altura; lateral positivo desplaza a la derecha según el sentido de marcha.
+                </small>
                 <label>Velocidad del grupo:
                     <select id="vehicleSpeedMode">
                         <option value="design">Según velocidad de diseño</option>
@@ -1558,6 +1750,87 @@
                     Añadir marcas de vía
                 </button>
                 <small id="roadMarkingStatus" class="tool-action-status" aria-live="polite"></small>
+                <hr />
+                <strong>Marcaciones puntuales editables (MTC)</strong>
+                <label>Tipo de marcación
+                    <select id="manualRoadMarkingType">
+                        <optgroup label="Líneas y cruces">
+                            <option value="stop-line">Línea de pare (0,50 m)</option>
+                            <option value="pedestrian-crossing">Cruce peatonal tipo cebra</option>
+                        </optgroup>
+                        <optgroup label="Flechas direccionales">
+                            <option value="arrow-straight-30">Flecha recta (calles, hasta 30 km/h)</option>
+                            <option value="arrow-straight-70">Flecha recta (avenidas, 70 km/h o más)</option>
+                            <option value="arrow-turn-left-60">Flecha de giro a la izquierda (hasta 60 km/h)</option>
+                            <option value="arrow-turn-right-60">Flecha de giro a la derecha (hasta 60 km/h)</option>
+                            <option value="arrow-turn-left-70">Flecha de giro a la izquierda (70 km/h o más)</option>
+                            <option value="arrow-turn-right-70">Flecha de giro a la derecha (70 km/h o más)</option>
+                            <option value="arrow-straight-turn-left-70">Flecha recta y giro a la izquierda</option>
+                            <option value="arrow-straight-turn-right-70">Flecha recta y giro a la derecha</option>
+                            <option value="arrow-straight-exit-70">Flecha recta y giro de salida</option>
+                            <option value="arrow-u-turn">Flecha de giro en U</option>
+                        </optgroup>
+                        <optgroup label="Símbolos y leyendas">
+                            <option value="yield-triangle">Símbolo CEDA EL PASO</option>
+                            <option value="cycle-yield-triangle">CEDA EL PASO ciclovial</option>
+                            <option value="speed-limit-50-low">Velocidad máxima permitida: 50 km/h</option>
+                            <option value="mobility-reduced-parking">Estacionamiento para movilidad reducida</option>
+                            <option value="pedestrian-zone-low">Zona de peatones (hasta 60 km/h)</option>
+                            <option value="pedestrian-zone-high">Zona de peatones (mayor de 60 km/h)</option>
+                            <option value="legend-pare-60">Leyenda PARE (hasta 60 km/h)</option>
+                            <option value="legend-pare-70">Leyenda PARE (mayor de 60 km/h)</option>
+                            <option value="legend-solo-bus-60">Leyenda SOLO BUS (hasta 60 km/h)</option>
+                            <option value="legend-solo-bus-70">Leyenda SOLO BUS (mayor de 60 km/h)</option>
+                            <option value="bicycle-pictogram">Pictograma de bicicleta para ciclovía</option>
+                        </optgroup>
+                    </select>
+                </label>
+                <label>Progresiva (m)
+                    <input id="manualRoadMarkingStation" type="number" step="0.01" value="0" />
+                </label>
+                <label>Desplazamiento desde el eje (m)
+                    <input id="manualRoadMarkingOffset" type="number" min="-20" max="20" step="0.05" value="0" />
+                </label>
+                <label id="manualRoadMarkingWidthRow">Ancho de calzada/carril (m)
+                    <input id="manualRoadMarkingWidth" type="number" min="1" max="40" step="0.1" value="3.5" />
+                </label>
+                <label id="manualRoadMarkingSymbolWidthRow" hidden>Ancho del símbolo (m)
+                    <input id="manualRoadMarkingSymbolWidth" type="number" min="0.1" max="40" step="0.05" value="1" />
+                </label>
+                <label id="manualRoadMarkingLengthRow">
+                    <span id="manualRoadMarkingLengthLabel">Longitud del símbolo (m)</span>
+                    <input id="manualRoadMarkingLength" type="number" min="0.1" max="40" step="0.05" value="0.5" />
+                </label>
+                <label id="manualRoadMarkingSpeedValueRow" hidden>Velocidad indicada (km/h)
+                    <input id="manualRoadMarkingSpeedValue" type="number" min="10" max="130" step="10" value="50" />
+                </label>
+                <small id="manualRoadMarkingDimensionStatus" class="manual-marking-dimension-status" hidden></small>
+                <label id="manualRoadMarkingStripeWidthRow">Ancho de franja (m)
+                    <input id="manualRoadMarkingStripeWidth" type="number" min="0.30" max="0.50" step="0.01" value="0.40" />
+                </label>
+                <label id="manualRoadMarkingStripeGapRow">Separación entre franjas (m)
+                    <input id="manualRoadMarkingStripeGap" type="number" min="0.10" max="1.50" step="0.01" value="0.40" />
+                </label>
+                <label id="manualRoadMarkingStripeCountRow">Número de franjas (0 = automático)
+                    <input id="manualRoadMarkingStripeCount" type="number" min="0" max="40" step="1" value="0" />
+                </label>
+                <small>Al fijar más franjas, la profundidad se amplía para conservar el ancho y la separación.</small>
+                <label>Rotación respecto al alineamiento (°)
+                    <input id="manualRoadMarkingRotation" type="number" min="-180" max="180" step="1" value="0" />
+                </label>
+                <label>Altura sobre la rasante (m)
+                    <input id="manualRoadMarkingHeight" type="number" min="-1" max="5" step="0.005" value="0.025" />
+                </label>
+                <button id="btnAddManualRoadMarking" type="button" class="tool-primary-action">
+                    Agregar marcación puntual
+                </button>
+                <small>Para editar una marca existente, selecciónala en el modelo 3D,
+                    cambia sus dimensiones u orientación y pulsa «Guardar propiedades».</small>
+                <small>Las marcas siguen el marco del alineamiento; ajusta la rotación si el sentido de aproximación de tu carril es inverso. La bicicleta y las flechas siguen la progresiva.</small>
+                <small>Todas las marcas se adaptan a la rasante y se pueden editar o eliminar individualmente.</small>
+                <small>Las dimensiones iniciales son valores de referencia del catálogo. Si las cambias, la marca queda personalizada; verifica su cumplimiento con la figura correspondiente del Manual MTC vigente.</small>
+                <small>MTC: línea de pare de 0,50 m; cruce peatonal con franjas de 0,30-0,50 m y separación igual al ancho de franja.</small>
+                <small>Referencia: <a href="https://www.gob.pe/institucion/mtc/normas-legales/6150395-26-2024-mtc-18" target="_blank" rel="noopener noreferrer">Manual aprobado por la R.D. N.° 26-2024-MTC/18</a>.</small>
             </details>
             <label id="toolComponentsControl"><input type="checkbox" id="chkComponents" checked /> Ver componentes
                 del corredor</label>
@@ -1589,7 +1862,7 @@
                     <p class="corridor-material-help">
                         Se muestran los materiales detectados en los componentes del
                         corredor. Puedes cambiar la asignación de cada componente desde su
-                        selector.
+                        selector y personalizar su color.
                     </p>
                     <div id="corridorMaterialLibrary" class="corridor-material-library"
                         aria-label="Materiales disponibles"></div>
@@ -1653,6 +1926,23 @@
                 <div class="vehicle-property-row">
                     <span>Color</span><span id="selectedVehicleColor"></span>
                 </div>
+                <div class="selected-vehicle-offset-row">
+                    <label>Ajuste vertical (m)
+                        <input id="selectedVehicleHeightOffset" type="number" min="-20" max="20"
+                            step="0.01" value="0" />
+                    </label>
+                    <label>Desplazamiento lateral (m)
+                        <input id="selectedVehicleLaneOffset" type="number" min="-50" max="50"
+                            step="0.01" value="0" />
+                    </label>
+                </div>
+                <small class="selected-vehicle-offset-hint">
+                    Vertical positivo sube y negativo baja. Lateral positivo desplaza a la
+                    derecha según el sentido de marcha.
+                </small>
+                <button id="btnApplySelectedVehiclePlacement" type="button">
+                    Aplicar ajuste a este vehículo
+                </button>
                 <label class="vehicle-color-editor" for="selectedVehicleColorSelect">Cambiar color
                     <select id="selectedVehicleColorSelect">
                         <option value="#9a0018">Rojo vino</option>
@@ -1678,28 +1968,75 @@
                 <div id="selectedRoadMarkingProperties" hidden>
                     <hr />
                     <strong>Marca de vía seleccionada</strong>
-                    <label>Tipo de vía (borde)
-                        <select id="selectedMarkingRoadClass"></select>
-                    </label>
-                    <label>Línea central
-                        <select id="selectedMarkingCenterType"></select>
-                    </label>
-                    <label>Entorno (trazo / espacio)
-                        <select id="selectedMarkingZone"></select>
-                    </label>
-                    <label>Altura Y sobre la rasante (m)
-                        <input id="selectedMarkingHeightAboveProfile" type="number" min="-1" max="5" step="0.005" />
-                    </label>
-                    <label>Desplazamiento lateral desde el eje (m)
-                        <input id="selectedRoadMarkingOffset" type="number" min="-10" max="10" step="0.05" />
-                    </label>
-                    <small>Positivo desplaza hacia la derecha del alineamiento; negativo,
-                        hacia la izquierda.</small>
-                    <small>Tipo de vía, línea central, entorno y altura se aplican a todas
-                        las marcas; el desplazamiento solo a la seleccionada.</small>
-                    <button id="btnApplyRoadMarkingOffset" type="button">
-                        Guardar propiedades
-                    </button>
+                    <div id="selectedGeneratedRoadMarkingProperties">
+                        <label>Tipo de vía (borde)
+                            <select id="selectedMarkingRoadClass"></select>
+                        </label>
+                        <label>Línea central
+                            <select id="selectedMarkingCenterType"></select>
+                        </label>
+                        <label>Entorno (trazo / espacio)
+                            <select id="selectedMarkingZone"></select>
+                        </label>
+                        <label>Altura Y sobre la rasante (m)
+                            <input id="selectedMarkingHeightAboveProfile" type="number" min="-1" max="5" step="0.005" />
+                        </label>
+                        <label>Desplazamiento lateral desde el eje (m)
+                            <input id="selectedRoadMarkingOffset" type="number" min="-10" max="10" step="0.05" />
+                        </label>
+                        <small>Positivo desplaza hacia la derecha del alineamiento; negativo,
+                            hacia la izquierda.</small>
+                        <small>Tipo de vía, línea central, entorno y altura se aplican a todas
+                            las marcas; el desplazamiento solo a la seleccionada.</small>
+                        <button id="btnApplyRoadMarkingOffset" type="button">
+                            Guardar propiedades
+                        </button>
+                    </div>
+                    <div id="selectedManualRoadMarkingProperties" hidden>
+                        <strong>Editar marcación puntual seleccionada</strong>
+                        <label>Tipo de marcación
+                            <select id="selectedManualRoadMarkingType"></select>
+                        </label>
+                        <label>Progresiva (m)
+                            <input id="selectedManualRoadMarkingStation" type="number" step="0.01" />
+                        </label>
+                        <label>Desplazamiento desde el eje (m)
+                            <input id="selectedManualRoadMarkingOffset" type="number" min="-20" max="20" step="0.05" />
+                        </label>
+                        <label id="selectedManualRoadMarkingWidthRow">Ancho de calzada/carril (m)
+                            <input id="selectedManualRoadMarkingWidth" type="number" min="1" max="40" step="0.1" />
+                        </label>
+                        <label id="selectedManualRoadMarkingSymbolWidthRow" hidden>Ancho del símbolo (m)
+                            <input id="selectedManualRoadMarkingSymbolWidth" type="number" min="0.1" max="40" step="0.05" />
+                        </label>
+                        <label id="selectedManualRoadMarkingLengthRow">
+                            <span id="selectedManualRoadMarkingLengthLabel">Longitud del símbolo (m)</span>
+                            <input id="selectedManualRoadMarkingLength" type="number" min="0.1" max="40" step="0.05" />
+                        </label>
+                        <label id="selectedManualRoadMarkingSpeedValueRow" hidden>Velocidad indicada (km/h)
+                            <input id="selectedManualRoadMarkingSpeedValue" type="number" min="10" max="130" step="10" />
+                        </label>
+                        <small id="selectedManualRoadMarkingDimensionStatus" class="manual-marking-dimension-status" hidden></small>
+                        <label id="selectedManualRoadMarkingStripeWidthRow">Ancho de franja (m)
+                            <input id="selectedManualRoadMarkingStripeWidth" type="number" min="0.30" max="0.50" step="0.01" />
+                        </label>
+                        <label id="selectedManualRoadMarkingStripeGapRow">Separación entre franjas (m)
+                            <input id="selectedManualRoadMarkingStripeGap" type="number" min="0.10" max="1.50" step="0.01" />
+                        </label>
+                        <label id="selectedManualRoadMarkingStripeCountRow">Número de franjas (0 = automático)
+                            <input id="selectedManualRoadMarkingStripeCount" type="number" min="0" max="40" step="1" />
+                        </label>
+                        <small>Al fijar más franjas, la profundidad se amplía para conservar el ancho y la separación.</small>
+                        <label>Rotación respecto al alineamiento (°)
+                            <input id="selectedManualRoadMarkingRotation" type="number" min="-180" max="180" step="1" />
+                        </label>
+                        <label>Altura sobre la rasante (m)
+                            <input id="selectedManualRoadMarkingHeight" type="number" min="-1" max="5" step="0.005" />
+                        </label>
+                        <small>Positivo desplaza hacia la derecha del alineamiento; negativo, hacia la izquierda.</small>
+                        <button id="btnApplySelectedManualRoadMarking" type="button">Guardar propiedades</button>
+                        <button id="btnDeleteSelectedManualRoadMarking" type="button">Eliminar marcación</button>
+                    </div>
                 </div>
                 <div id="selectedRoadsideAssetProperties" hidden>
                     <hr />
@@ -1763,6 +2100,11 @@
                         el panel Postes/señales si se requieren.</small>
                 </div>
                 <hr />
+                <div id="selectedElementProperties" hidden>
+                    <strong>Propiedades reales del elemento</strong>
+                    <div id="selectedElementPropertyRows" class="selected-element-property-rows"></div>
+                </div>
+                <hr />
                 <strong>Transformación absoluta</strong>
                 <div class="transform-row">
                     <label>Posición X (m)<input id="selectedPositionX" type="number" step="0.01" /></label>
@@ -1779,9 +2121,17 @@
                     <label>Escala Y<input id="selectedScaleY" type="number" min="0.01" step="0.01" /></label>
                     <label>Escala Z<input id="selectedScaleZ" type="number" min="0.01" step="0.01" /></label>
                 </div>
-                <label>Material
-                    <select id="selectedObjectMaterial" aria-label="Material del objeto seleccionado"></select>
-                </label>
+                <div id="selectedObjectMaterialField" class="selected-object-material-field">
+                    <label for="selectedObjectMaterial">Material</label>
+                    <div class="selected-object-material-controls">
+                        <select id="selectedObjectMaterial" aria-label="Material del objeto seleccionado"></select>
+                        <label class="selected-object-material-color" for="selectedObjectMaterialColor">
+                            <span>Color</span>
+                            <input id="selectedObjectMaterialColor" type="color" value="#8b949e"
+                                aria-label="Color del material del objeto seleccionado" />
+                        </label>
+                    </div>
+                </div>
                 <button id="btnApplySelectedObjectProperties" type="button">
                     Guardar propiedades
                 </button>
@@ -1848,8 +2198,7 @@
 	</div>
 <div id="toastRegion" aria-live="polite" aria-atomic="false"></div>
 
-<script type="module" src="js/main.js?v=20261215-35"></script>
-<script type="module" src="js/main.js?v=20261215-1"></script>
+<script type="module" src="js/main.js?v=20261216-56"></script>
 
 </body>
 

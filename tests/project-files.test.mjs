@@ -12,6 +12,7 @@ test('round-trips multiple files assigned to the same category', async () => {
     files: [
       { key: 'fileCorridor', file: new File(['corredor A'], 'tramo-a.xml') },
       { key: 'fileCorridor', file: new File(['corredor B'], 'tramo-b.xml') },
+      { key: 'filePoints', file: new File(['1,2,3,4,5'], 'levantamiento.csv') },
       { key: 'fileModel', file: new File(['modelo'], 'vehiculo.glb') }
     ]
   });
@@ -27,5 +28,7 @@ test('round-trips multiple files assigned to the same category', async () => {
     ['tramo-a.xml', 'tramo-b.xml']
   );
   assert.equal(await filesByCategory.fileCorridor[1].text(), 'corredor B');
+  assert.deepEqual(filesByCategory.filePoints.map(file => file.name), ['levantamiento.csv']);
+  assert.equal(await filesByCategory.filePoints[0].text(), '1,2,3,4,5');
   assert.deepEqual(filesByCategory.fileModel.map(file => file.name), ['vehiculo.glb']);
 });

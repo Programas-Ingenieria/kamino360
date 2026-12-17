@@ -6,6 +6,7 @@ const PROJECT_VERSION = 1;
 const FILE_FIELDS = new Set([
   'fileLandXML',
   'fileTerrain',
+  'filePoints',
   'fileAlign',
   'fileProfile',
   'fileCorridor',

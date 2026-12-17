@@ -904,7 +904,8 @@
     font-weight: 650;
 }
 
-.surface-properties-content select {
+.surface-properties-content select,
+.surface-properties-content input {
     width: 100%;
     padding: 8px;
     border: 1px solid #454b4e;
@@ -951,6 +952,238 @@
     outline-offset: 2px;
 }
 
+.survey-point-editor-dialog {
+    display: none;
+    width: min(1040px, calc(100vw - 28px));
+    max-height: min(88vh, 780px);
+}
+
+.survey-point-editor-dialog[open] {
+    display: flex;
+    flex-direction: column;
+}
+
+.survey-point-editor-toolbar {
+    display: grid;
+    grid-template-columns: minmax(180px, 1fr) minmax(220px, 1fr);
+    gap: 12px;
+    padding: 12px 16px;
+}
+
+.survey-point-editor-toolbar label {
+    display: grid;
+    gap: 5px;
+    color: #d8dede;
+    font-weight: 650;
+}
+
+.survey-point-editor-toolbar input,
+.survey-point-editor-toolbar select,
+.survey-point-editor-table input {
+    box-sizing: border-box;
+    min-width: 0;
+    padding: 7px;
+    border: 1px solid #454b4e;
+    border-radius: 4px;
+    color: #eef5fb;
+    background: #101214;
+    font: 12px 'Segoe UI', sans-serif;
+}
+
+.survey-point-editor-table-wrap {
+    min-height: 180px;
+    max-height: min(52vh, 480px);
+    overflow: auto;
+    border-top: 1px solid #3b3f41;
+    border-bottom: 1px solid #3b3f41;
+}
+
+.survey-point-editor-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+}
+
+.survey-point-editor-table th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 8px;
+    color: #aeb8b8;
+    background: #202426;
+    text-align: left;
+}
+
+.survey-point-editor-table td {
+    padding: 4px 6px;
+    border-top: 1px solid #303638;
+}
+
+.survey-point-editor-table td:first-child {
+    width: 88px;
+}
+
+.survey-point-editor-table td:last-child {
+    min-width: 170px;
+}
+
+.survey-point-editor-table input {
+    width: 100%;
+}
+
+.survey-point-editor-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 16px 3px;
+    color: #aeb8b8;
+    font-variant-numeric: tabular-nums;
+}
+
+.survey-point-editor-footer div {
+    display: flex;
+    gap: 7px;
+}
+
+.survey-point-editor-footer button {
+    padding: 6px 10px;
+    border: 1px solid #454b4e;
+    border-radius: 4px;
+    color: #e6eaea;
+    background: #242729;
+    font: 11px 'Segoe UI', sans-serif;
+    cursor: pointer;
+}
+
+.survey-point-editor-status {
+    min-height: 16px;
+    margin: 4px 16px 8px;
+    color: #91a1af;
+    line-height: 1.4;
+}
+
+.survey-point-editor-dialog #surveyPointEditorSave {
+    border-color: #3986b2;
+    background: #15577e;
+}
+
+.survey-point-editor-dialog button:disabled {
+    color: #7d8585;
+    cursor: default;
+}
+
+.survey-point-editor-dialog input:focus-visible {
+    outline: 2px solid var(--netlify-teal-200);
+    outline-offset: 2px;
+}
+
+.survey-point-style-dialog {
+    display: none;
+    width: min(500px, calc(100vw - 28px));
+}
+
+.survey-point-style-dialog[open] {
+    display: block;
+}
+
+.survey-point-style-content {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+}
+
+.survey-point-style-content > label {
+    display: grid;
+    gap: 5px;
+    color: #d8dede;
+    font-weight: 650;
+}
+
+.survey-point-style-content select {
+    width: 100%;
+    padding: 8px;
+    border: 1px solid #454b4e;
+    border-radius: 4px;
+    color: #eef5fb;
+    background: #101214;
+    font: 12px 'Segoe UI', sans-serif;
+}
+
+.survey-point-style-checkbox {
+    display: flex !important;
+    grid-template-columns: none !important;
+    align-items: center;
+    gap: 8px !important;
+    cursor: pointer;
+}
+
+.survey-point-style-checkbox input {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--netlify-teal-200);
+}
+
+.survey-point-style-colors {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 9px;
+}
+
+.survey-point-style-colors label {
+    display: grid;
+    gap: 5px;
+    color: #b4bcbc;
+    font-size: 10px;
+}
+
+.survey-point-style-colors input {
+    width: 100%;
+    height: 34px;
+    padding: 3px;
+    border: 1px solid #454b4e;
+    border-radius: 4px;
+    background: #101214;
+    cursor: pointer;
+}
+
+.survey-point-style-content p {
+    margin: 0;
+    color: #91a1af;
+    font-size: 10px;
+    line-height: 1.45;
+}
+
+.survey-point-style-dialog #surveyPointStyleApply {
+    border-color: #3986b2;
+    background: #15577e;
+}
+
+.selected-element-property-rows {
+    display: grid;
+    gap: 4px;
+    margin-top: 7px;
+}
+
+.selected-element-property-row {
+    display: grid;
+    grid-template-columns: minmax(92px, 0.8fr) minmax(0, 1.2fr);
+    gap: 8px;
+    padding: 5px 7px;
+    border: 1px solid #363b3d;
+    border-radius: 4px;
+    background: #181b1d;
+}
+
+.selected-element-property-row span:first-child {
+    color: #91a1af;
+}
+
+.selected-element-property-row span:last-child {
+    color: #e6eaea;
+    overflow-wrap: anywhere;
+}
+
 .corridor-properties-dialog {
     width: min(1120px, calc(100vw - 28px));
     max-height: min(86vh, 760px);
@@ -970,6 +1203,89 @@
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 7px;
+}
+
+.alignment-style-dialog {
+    display: none;
+    width: min(500px, calc(100vw - 28px));
+}
+
+.alignment-style-dialog[open] {
+    display: block;
+}
+
+.alignment-style-content {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+}
+
+.alignment-style-content label {
+    display: grid;
+    gap: 5px;
+    color: #d8dede;
+    font-weight: 650;
+}
+
+.alignment-style-content select,
+.alignment-style-content input {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 8px;
+    border: 1px solid #454b4e;
+    border-radius: 4px;
+    color: #eef5fb;
+    background: #101214;
+    font: 12px 'Segoe UI', sans-serif;
+}
+
+.alignment-style-content input[type="color"] {
+    height: 38px;
+    padding: 3px;
+}
+
+.alignment-style-checkbox {
+    display: flex !important;
+    grid-template-columns: none !important;
+    align-items: center;
+    gap: 8px !important;
+    cursor: pointer;
+}
+
+.alignment-style-checkbox input {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--netlify-teal-200);
+}
+
+.alignment-style-content p {
+    margin: 0;
+    color: #91a1af;
+    font-size: 10px;
+    line-height: 1.45;
+}
+
+.alignment-style-dialog #alignmentStyleApply {
+    border-color: #3986b2;
+    background: #15577e;
+}
+
+@media (max-width: 640px) {
+    .survey-point-editor-toolbar {
+        grid-template-columns: 1fr;
+    }
+
+    .survey-point-editor-table {
+        min-width: 720px;
+    }
+
+    .survey-point-editor-table-wrap {
+        max-height: 44vh;
+    }
+
+    .survey-point-style-colors {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
 }
 
 .corridor-properties-metric {
@@ -995,6 +1311,48 @@
     color: #9da9ad;
     font-size: 9px;
     text-transform: uppercase;
+}
+
+.corridor-properties-reference {
+    display: grid;
+    gap: 8px;
+    padding: 9px 10px;
+    border: 1px solid #3b5558;
+    border-radius: 5px;
+    background: #192224;
+}
+
+.corridor-properties-reference strong {
+    color: #e6eeee;
+    font-size: 11px;
+}
+
+.corridor-properties-content .corridor-properties-reference p {
+    margin: 3px 0 0;
+}
+
+.corridor-baseline-profile-controls {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 7px;
+}
+
+.corridor-baseline-profile-row {
+    display: grid;
+    min-width: 0;
+    gap: 5px;
+    padding: 7px;
+    border: 1px solid rgba(116, 139, 140, .22);
+    border-radius: 4px;
+    background: rgba(15, 19, 20, .5);
+}
+
+.corridor-baseline-profile-row label {
+    overflow: hidden;
+    color: #cbd8d8;
+    font-size: 10px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .corridor-properties-presentation {
@@ -1829,6 +2187,26 @@ body.toolspace-open #viewport-hud {
     margin: 0;
     color: #aebcbd;
     font-size: 10px;
+}
+
+.ribbon-point-format {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 7px;
+}
+
+.ribbon-point-format-select {
+    max-width: min(100%, 390px);
+    min-height: 28px;
+    padding: 4px 8px;
+    border: 1px solid rgba(110, 132, 133, .45);
+    border-radius: 5px;
+    color: #e4eeee;
+    background: #202729;
+    font: inherit;
+    color-scheme: dark;
 }
 
 .ribbon-upload-select {
@@ -2743,6 +3121,11 @@ body.toolspace-open #viewport-hud {
 
 #ribbonToolsFlyout [hidden] {
     display: none !important;
+}
+
+#ribbonToolsFlyout .manual-marking-dimension-status[data-custom="true"] {
+    color: #f0c419;
+    font-weight: 700;
 }
 
 #ribbonToolsFlyout hr {
@@ -5308,8 +5691,9 @@ body.zoom-window-active canvas {
 
 .corridor-component-material {
     box-sizing: border-box;
-    width: calc(100% - 25px);
-    margin: 2px 0 0 25px;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
     padding: 3px 5px;
     border: 1px solid #303638;
     border-radius: 4px;
@@ -5318,9 +5702,39 @@ body.zoom-window-active canvas {
     font-size: 10px;
 }
 
+.corridor-component-material-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 64px;
+    align-items: center;
+    gap: 4px;
+    width: calc(100% - 25px);
+    margin: 2px 0 0 25px;
+}
+
 .corridor-component-material:focus-visible {
     outline: 2px solid var(--netlify-teal-400);
     outline-offset: 1px;
+}
+
+.corridor-component-material-color {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    width: auto;
+    margin: 0;
+    color: #aeb8b8;
+    font-size: 10px;
+    white-space: nowrap;
+}
+
+.corridor-component-color {
+    width: 36px;
+    height: 22px;
+    padding: 1px;
+    border: 1px solid #495153;
+    border-radius: 4px;
+    background: #101214;
+    cursor: pointer;
 }
 
 .corridor-tree-empty {
@@ -5518,6 +5932,87 @@ body.zoom-window-active canvas {
     min-width: 0;
 }
 
+.selected-vehicle-offset-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.vehicle-offset-list {
+    display: grid;
+    gap: 4px;
+    max-height: 210px;
+    overflow-y: auto;
+    margin: 4px 0;
+    padding-right: 2px;
+}
+
+.vehicle-offset-entry {
+    padding: 4px;
+    border: 1px solid rgba(255, 255, 255, .12);
+    border-radius: 4px;
+    background: rgba(15, 19, 20, .42);
+}
+
+.vehicle-offset-entry-title {
+    display: block;
+    margin-bottom: 3px;
+    color: #d7e1e8;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.vehicle-offset-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.vehicle-offset-row label {
+    min-width: 0;
+    color: #aeb8b8;
+    font-size: 10px;
+}
+
+.vehicle-offset-row input {
+    box-sizing: border-box;
+    width: 100%;
+    margin-top: 2px;
+}
+
+.vehicle-offset-hint {
+    display: block;
+    margin: 3px 0 6px;
+    color: #8b949e;
+    font-size: 9px;
+    line-height: 1.4;
+}
+
+#selectedVehicleProperties .selected-vehicle-offset-row label {
+    min-width: 0;
+    color: #aeb8b8;
+    font-size: 10px;
+}
+
+#selectedVehicleProperties .selected-vehicle-offset-row input {
+    box-sizing: border-box;
+    width: 100%;
+    margin-top: 2px;
+}
+
+.selected-vehicle-offset-hint {
+    display: block;
+    margin: 4px 0;
+    color: #8b949e;
+    font-size: 9px;
+}
+
+#btnApplySelectedVehiclePlacement {
+    width: 100%;
+    margin: 3px 0 6px;
+}
+
 #vehicleStationRow[hidden] {
     display: none !important;
 }
@@ -5545,6 +6040,41 @@ body.zoom-window-active canvas {
     box-sizing: border-box;
     width: 100%;
     margin-top: 2px;
+}
+
+.selected-object-material-field {
+    display: block;
+    margin: 8px 0 4px;
+    font-size: 10px;
+}
+
+.selected-object-material-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 64px;
+    align-items: center;
+    gap: 5px;
+}
+
+#selectedObjectProperties .selected-object-material-controls select {
+    min-width: 0;
+}
+
+.selected-object-material-color {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    color: #aeb8b8;
+    font-size: 9px;
+    cursor: pointer;
+}
+
+#selectedObjectProperties .selected-object-material-color input[type="color"] {
+    width: 36px;
+    height: 24px;
+    margin: 0;
+    padding: 1px;
+    cursor: pointer;
 }
 
 #selectedObjectProperties hr {

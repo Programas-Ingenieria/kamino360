@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 
 export class DriveController {
   constructor(camera, points) {
@@ -15,6 +18,11 @@ export class DriveController {
     this.eyeOffsetX = 0;
     this.follow = true;
     this.showLine = false;
+    this.lineStyle = {
+      color: '#00a9c7',
+      lineType: 'solid',
+      lineWidth: 2
+    };
 
     // línea visual del alineamiento
     this.line = null;
@@ -61,10 +69,51 @@ export class DriveController {
       this.line = null;
     }
     if (!this.points || this.points.length < 2) return;
-    const geo = new THREE.BufferGeometry().setFromPoints(this.points);
-    const mat = new THREE.LineBasicMaterial({ color: 0x00a9c7, transparent: true, opacity: 0.85 });
-    this.line = new THREE.Line(geo, mat);
+    const positions = [];
+    this.points.forEach(point => positions.push(point.x, point.y, point.z));
+    const geo = new LineGeometry().setPositions(positions);
+    const mat = new LineMaterial({
+      color: this.lineStyle.color,
+      linewidth: this.lineStyle.lineWidth,
+      transparent: true,
+      opacity: 0.85,
+      dashed: this.lineStyle.lineType !== 'solid',
+      dashScale: 1,
+      dashSize: this.lineStyle.lineType === 'dotted' ? 0.12 : 1,
+      gapSize: this.lineStyle.lineType === 'dotted' ? 0.28 : 1,
+      resolution: new THREE.Vector2(window.innerWidth, window.innerHeight)
+    });
+    this.line = new Line2(geo, mat);
+    this.line.computeLineDistances();
     this.line.visible = this.showLine;
+  }
+
+  setLineStyle(style = {}) {
+    this.lineStyle = {
+      color: /^#[0-9a-f]{6}$/i.test(style.color) ? style.color : '#00a9c7',
+      lineType: ['solid', 'dashed', 'dotted'].includes(style.lineType)
+        ? style.lineType
+        : 'solid',
+      lineWidth: Number.isFinite(style.lineWidth)
+        ? THREE.MathUtils.clamp(style.lineWidth, 1, 20)
+        : 2
+    };
+    if (this.line) {
+      this.line.material.color.set(this.lineStyle.color);
+      this.line.material.linewidth = this.lineStyle.lineWidth;
+      this.line.material.dashed = this.lineStyle.lineType !== 'solid';
+      this.line.material.dashSize = this.lineStyle.lineType === 'dotted' ? 0.12 : 1;
+      this.line.material.gapSize = this.lineStyle.lineType === 'dotted' ? 0.28 : 1;
+      this.line.material.needsUpdate = true;
+      this.line.computeLineDistances();
+    }
+  }
+
+  setLineResolution(width, height) {
+    if (this.line?.material?.resolution) {
+      this.line.material.resolution.set(width, height);
+      this.line.material.needsUpdate = true;
+    }
   }
 
   setShowLine(v) {
