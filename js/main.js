@@ -9,11 +9,11 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import {
   parseLandXML, surfaceToMesh, alignmentToPoints, profileToPoints,
   alignmentModelOrigin, crossSectionSurfaceToMesh, crossSectionComponentMeshes, crossSectionRoadMarkings,
-  surfaceModelOrigin, profileElevationAt, roadSurfaceElevationAt, roadFootprintIndex, trimSurfaceMeshToRoad, corridorComponentStyles,
+  surfaceModelOrigin, horizontalToScene, profileElevationAt, roadSurfaceElevationAt, roadFootprintIndex, trimSurfaceMeshToRoad, corridorComponentStyles,
   corridorSlopeStyleKey,
   corridorMaterialPresets, applyCorridorMaterialPreset, resetCorridorComponentMaterial,
   resampleCrossSectionsAtInterval
-} from './landxml.js?v=20261216-5';
+} from './landxml.js?v=20261217-2';
 import {
   addMarkingRibbons, buildManualRoadMarkingShapes, DEFAULT_EDGE_INSET, MARKING_COLORS,
   markingRibbonMaterial, roadMarkingFrameAtStation,
@@ -22,7 +22,7 @@ import {
   SPEED_LIMIT_RING_SEGMENTS
 } from './markings.js?v=20261216-33';
 import { parseDXF, dxfToSurfaces, dxfToAlignments } from './dxf.js';
-import { loadAlignmentCSV, loadGLTFFile, loadGLTFUrl } from './loaders.js?v=20261214-2';
+import { loadAlignmentCSV, loadGLTFFile, loadGLTFUrl } from './loaders.js?v=20261217-2';
 import {
   attachMeshComponentsToWheelPivots,
   applyWheelRoll,
@@ -40,20 +40,36 @@ import {
   getFollowedVehicleState,
   inferWheelAxleDirection,
   signedCurvatureFromPoints,
-  speedWithDesignAndCurveLimit
-} from './traffic-geometry.js?v=20261212-04';
+  speedWithDesignAndCurveLimit,
+  approachTrafficSpeed,
+  brakingSpeedLimit,
+  followingSpeedLimit,
+  followingTravelDistanceLimit,
+  opposingTrafficSpeedLimit,
+  hasSafeLateralSeparation,
+  trafficLaneOffsetBounds,
+  isTrafficPavementSurfaceName
+} from './traffic-geometry.js?v=20261217-18';
+import {
+  closestTopPlanSegment,
+  createTopPlanAlignmentPath
+} from './top-plan-alignment.mjs?v=20261217-1';
 import {
   guardrailLateralOffset,
   roadSideSign
 } from './roadside-placement.js?v=20261214-2';
 import { DriveController } from './drive.js?v=20261216-2';
-import { RouteSectionView } from './route-section-view.js?v=20261208-19';
-import { LongitudinalProfileView } from './longitudinal-profile.js?v=20261208-26';
-import { createWorldImagery } from './satellite.js?v=20261203-1';
+import { RouteSectionView } from './route-section-view.js?v=20261217-21';
+import { createWorldImagery } from './satellite.js?v=20261217-2';
+import { parseSurveyPointText } from './survey-points.js?v=20261216-2';
 import {
   exportProjectDocument, getRecentProject, importProjectDocument,
   listRecentProjects, projectFilesToMap, saveRecentProject
 } from './project-files.js?v=20261216-3';
+import {
+  assignAlignmentVerticalProfile,
+  LongitudinalProfileView
+} from './longitudinal-profile.js?v=20261217-35';
 
 const $ = id => document.getElementById(id);
 
@@ -134,6 +150,13 @@ const trafficRoadBoundsCache = new WeakMap();
 const pathSamplingCache = new WeakMap();
 let activeSurfaceData = null;
 let activePath = [];
+let activeTopPlanCommand = null;
+let topPlanDraftPoints = [];
+let topPlanPointIdentities = new Set();
+let topPlanPreviewGroup = null;
+let topPlanEditingAlignment = null;
+let topPlanSelectedVertex = null;
+let topPlanInsertVertex = false;
 const importedAlignmentLines = [];
 const importedFeatureLines = [];
 const importedSolids = [];
@@ -262,6 +285,7 @@ function applyAlignmentStyleToActive() {
   const key = getAlignmentToolspaceKey(activeAlignment);
   const style = alignmentStyleForKey(key);
   drive.setLineStyle(style);
+  updateAlignmentPlanVisibility();
   if (alignmentLabelRoot) {
     alignmentLabelRoot.userData.alignmentStyle = style;
   }
@@ -282,6 +306,7 @@ function addImportedAlignmentLine(points, name) {
   line.visible = $('chkShowAlign')?.checked ?? true;
   scene.add(line);
   importedAlignmentLines.push(line);
+  updateAlignmentPlanVisibility();
 }
 
 let currentProfile = null;
@@ -341,7 +366,9 @@ function useModelOrigin(candidate) {
       y: Number.isFinite(candidate.y) ? candidate.y : 0,
       elevation: Number.isFinite(candidate.elevation) ? candidate.elevation : 0,
       // Civil 3D UTM LandXML commonly writes northing before easting.
-      xIsNorthing: Math.abs(candidate.x) > 1000000 && Math.abs(candidate.y) < 1000000
+      xIsNorthing: typeof candidate.xIsNorthing === 'boolean'
+        ? candidate.xIsNorthing
+        : Math.abs(candidate.x) > 1000000 && Math.abs(candidate.y) < 1000000
     };
     const originInfo = $('coordinateOrigin');
     if (originInfo) {
@@ -461,6 +488,11 @@ function setImportedCorridorData(
   const baselines = (data.alignments || [])
     .filter(alignment => alignment.points?.length > 1)
     .map((alignment, index) => {
+      if (alignment.planCreated || String(sourceName).startsWith('alineamiento-top-')) {
+        alignment.planCreated = true;
+        alignment.autoBuildCorridor = false;
+        alignment.planSourceFileName ||= sourceName;
+      }
       const key = corridorBaselineKey(alignment, sourceName, index);
       const selectedProfileName = corridorReferenceProfileOverrides.get(key);
       const selectedProfile = alignment.profiles?.find(profile =>
@@ -497,7 +529,10 @@ function copyElementConfigs(configs) {
           : config.laneOffsets,
         heightOffsets: config.heightOffsets && typeof config.heightOffsets === 'object'
           ? { ...config.heightOffsets }
-          : config.heightOffsets
+          : config.heightOffsets,
+        speedOverrides: config.speedOverrides && typeof config.speedOverrides === 'object'
+          ? { ...config.speedOverrides }
+          : config.speedOverrides
       }))
     : [];
 }
@@ -553,6 +588,7 @@ function selectCorridorBaseline(record, { announce = true, force = false } = {})
     const input = $(id);
     if (input) delete input.dataset.userSet;
   });
+  updateVehiclePlacementControls();
   renderActiveBaselineSelector();
   renderTrafficConfigList();
   renderGuardrailConfigList();
@@ -596,11 +632,10 @@ function applyCurrentProfile(points) {
 
 function realModelCenter(localCenter) {
   const origin = modelOrigin || { x: 0, y: 0, elevation: 0 };
-  const fileX = localCenter.x + origin.x;
-  const fileY = localCenter.z + origin.y;
+  const originNorthing = origin.xIsNorthing ? origin.x : origin.y;
   return {
-    easting: origin.xIsNorthing ? fileY : fileX,
-    northing: origin.xIsNorthing ? fileX : fileY,
+    easting: localCenter.x + (origin.xIsNorthing ? origin.y : origin.x),
+    northing: originNorthing - localCenter.z,
     elevation: localCenter.y / CONFIG.vertExag + origin.elevation
   };
 }
@@ -1454,10 +1489,11 @@ function rebuildSurveyPointLabels(group) {
       depthTest: false
     });
     const label = new THREE.Sprite(material);
+    const position = horizontalToScene(point, group.origin);
     label.position.set(
-      point.x - group.origin.x,
+      position.x,
       (point.z - group.origin.elevation) * exaggeration + 0.35,
-      point.y - group.origin.y
+      position.z
     );
     label.scale.set(2.8, 1.05, 1);
     label.center.set(0, 0.5);
@@ -1539,10 +1575,11 @@ function getSurveyPointSelectionTarget(index, groupKey) {
   const point = group.points[index];
   const mesh = ensureSurveyPointSelectionMesh();
   const exaggeration = Number.parseFloat($('vertExag')?.value) || 1;
+  const position = horizontalToScene(point, group.origin);
   mesh.position.set(
-    point.x - group.origin.x,
+    position.x,
     (point.z - group.origin.elevation) * exaggeration,
-    point.y - group.origin.y
+    position.z
   );
   mesh.name = `Punto ${point.id} · ${group.name}`;
   mesh.userData.surveyPointGroupKey = group.key;
@@ -1560,10 +1597,11 @@ function addSurveyPointGroup(parsed, file) {
   if (!origin) throw new Error('No se pudo determinar el origen de coordenadas.');
   const positions = new Float32Array(points.length * 3);
   points.forEach((point, index) => {
-    positions[index * 3] = point.x - origin.x;
+    const position = horizontalToScene(point, origin);
+    positions[index * 3] = position.x;
     positions[index * 3 + 1] = (point.z - origin.elevation) *
       (Number.parseFloat($('vertExag')?.value) || 1);
-    positions[index * 3 + 2] = point.y - origin.y;
+    positions[index * 3 + 2] = position.z;
   });
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -1608,6 +1646,971 @@ function addSurveyPointGroup(parsed, file) {
   renderToolspace();
   return group;
 }
+
+function topPlanProjectOrigin() {
+  return modelOrigin || { x: 0, y: 0, elevation: 0, xIsNorthing: false };
+}
+
+function topPlanWorldToCoordinates(position) {
+  const origin = topPlanProjectOrigin();
+  const originEasting = origin.xIsNorthing ? origin.y : origin.x;
+  const originNorthing = origin.xIsNorthing ? origin.x : origin.y;
+  const easting = originEasting + position.x;
+  const northing = originNorthing - position.z;
+  return {
+    x: origin.xIsNorthing ? northing : easting,
+    y: origin.xIsNorthing ? easting : northing,
+    z: position.y / (Number.parseFloat($('vertExag')?.value) || 1) + origin.elevation
+  };
+}
+
+function topPlanCoordinatesToWorld(coordinates) {
+  const origin = topPlanProjectOrigin();
+  const originEasting = origin.xIsNorthing ? origin.y : origin.x;
+  const originNorthing = origin.xIsNorthing ? origin.x : origin.y;
+  const easting = origin.xIsNorthing ? coordinates.y : coordinates.x;
+  const northing = origin.xIsNorthing ? coordinates.x : coordinates.y;
+  return new THREE.Vector3(
+    easting - originEasting,
+    (coordinates.z - origin.elevation) * (Number.parseFloat($('vertExag')?.value) || 1),
+    originNorthing - northing
+  );
+}
+
+function topPlanSurveyPointPosition(group, point) {
+  const groupOrigin = group.origin;
+  const groupEasting = groupOrigin.xIsNorthing ? point.y : point.x;
+  const groupNorthing = groupOrigin.xIsNorthing ? point.x : point.y;
+  const origin = topPlanProjectOrigin();
+  const originEasting = origin.xIsNorthing ? origin.y : origin.x;
+  const originNorthing = origin.xIsNorthing ? origin.x : origin.y;
+  return new THREE.Vector3(
+    groupEasting - originEasting,
+    (point.z - origin.elevation) * (Number.parseFloat($('vertExag')?.value) || 1),
+    originNorthing - groupNorthing
+  );
+}
+
+function updateTopPlanAlignmentPanel() {
+  const editing = activeTopPlanCommand === 'edit';
+  $('topPlanAlignmentPointCount').textContent =
+    `${topPlanDraftPoints.length} ${topPlanDraftPoints.length === 1 ? 'punto' : 'puntos'}`;
+  $('topPlanAlignmentUndo').textContent = editing ? 'Quitar vértice' : 'Deshacer punto';
+  $('topPlanAlignmentUndo').disabled = editing
+    ? topPlanSelectedVertex === null || topPlanDraftPoints.length <= 2
+    : topPlanDraftPoints.length === 0;
+  $('topPlanAlignmentAddVertex').hidden = !editing;
+  $('topPlanAlignmentFinish').disabled = topPlanDraftPoints.length < 2;
+  $('topPlanAlignmentFinish').textContent = editing ? 'Guardar cambios' : 'Crear alineamiento';
+  const selected = topPlanSelectedVertex === null
+    ? null
+    : topPlanDraftPoints[topPlanSelectedVertex]?.position;
+  const coordinate = selected ? topPlanWorldToCoordinates(selected) : null;
+  $('topPlanSelectedVertexXField').hidden = !coordinate;
+  $('topPlanSelectedVertexYField').hidden = !coordinate;
+  $('topPlanApplyVertexCoordinates').hidden = !coordinate;
+  if (coordinate) {
+    const selectedDraft = topPlanDraftPoints[topPlanSelectedVertex];
+    const isPi = topPlanSelectedVertex > 0 &&
+      topPlanSelectedVertex < topPlanDraftPoints.length - 1 &&
+      Number(selectedDraft.radius) > 0;
+    const pointName = isPi
+      ? `PI ${topPlanSelectedVertex}`
+      : `Vértice ${topPlanSelectedVertex + 1}`;
+    $('topPlanSelectedVertexXField').firstChild.nodeValue =
+      `${pointName} · Coordenada X `;
+    $('topPlanSelectedVertexYField').firstChild.nodeValue =
+      `${pointName} · Coordenada Y `;
+    $('topPlanSelectedVertexX').value = coordinate.x.toFixed(3);
+    $('topPlanSelectedVertexY').value = coordinate.y.toFixed(3);
+    $('topPlanApplyVertexCoordinates').textContent =
+      `Aplicar posición ${pointName}`;
+    if (topPlanSelectedVertex > 0 &&
+      topPlanSelectedVertex < topPlanDraftPoints.length - 1) {
+      $('topPlanAlignmentRadius').value = String(selectedDraft.radius ?? 0);
+    }
+  }
+}
+
+function topPlanDraftRadii() {
+  const defaultRadius = Number($('topPlanAlignmentRadius').value);
+  return topPlanDraftPoints.map((point, index) =>
+    index > 0 && index < topPlanDraftPoints.length - 1 &&
+      Number.isFinite(point.radius)
+      ? point.radius
+      : defaultRadius
+  );
+}
+
+function updateTopPlanCurveRadius() {
+  const radius = Number($('topPlanAlignmentRadius').value);
+  if (!Number.isFinite(radius) || radius < 0) return;
+  if (topPlanSelectedVertex !== null &&
+    topPlanSelectedVertex > 0 &&
+    topPlanSelectedVertex < topPlanDraftPoints.length - 1) {
+    topPlanDraftPoints[topPlanSelectedVertex].radius = radius;
+  } else {
+    topPlanDraftPoints.forEach((point, index) => {
+      if (index > 0 && index < topPlanDraftPoints.length - 1) {
+        point.radius = radius;
+      }
+    });
+  }
+  updateTopPlanAlignmentPreview();
+  updateTopPlanAlignmentPanel();
+}
+
+function updateTopPlanAlignmentPreview() {
+  if (!topPlanPreviewGroup) {
+    topPlanPreviewGroup = new THREE.Group();
+    topPlanPreviewGroup.name = 'Vista previa de alineamiento en planta';
+    const line = new THREE.Line(
+      new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({
+        color: 0x32e6e2,
+        depthTest: false,
+        depthWrite: false,
+        transparent: true
+      })
+    );
+    line.name = 'Trazo provisional';
+    line.renderOrder = 999;
+    const points = new THREE.Points(
+      new THREE.BufferGeometry(),
+      new THREE.PointsMaterial({
+        color: 0xffc857,
+        size: 9,
+        sizeAttenuation: false,
+        depthTest: false,
+        depthWrite: false,
+        transparent: true
+      })
+    );
+    points.name = 'Vértices provisionales';
+    points.renderOrder = 1000;
+    const selectedPoint = new THREE.Points(
+      new THREE.BufferGeometry(),
+      new THREE.PointsMaterial({
+        color: 0xffc857,
+        size: 15,
+        sizeAttenuation: false,
+        depthTest: false,
+        depthWrite: false
+      })
+    );
+    selectedPoint.name = 'Vértice seleccionado';
+    selectedPoint.renderOrder = 1001;
+    topPlanPreviewGroup.add(line, points, selectedPoint);
+    scene.add(topPlanPreviewGroup);
+  }
+  const controlPositions = topPlanDraftPoints.map(item => item.position);
+  const path = createTopPlanAlignmentPath(controlPositions, topPlanDraftRadii());
+  const positions = (path.error ? controlPositions : path.points)
+    .map(point => new THREE.Vector3(point.x, point.y, point.z));
+  const line = topPlanPreviewGroup.children[0];
+  const points = topPlanPreviewGroup.children[1];
+  const lineGeometry = new THREE.BufferGeometry().setFromPoints(positions);
+  const pointGeometry = new THREE.BufferGeometry().setFromPoints(controlPositions);
+  line.geometry.dispose();
+  points.geometry.dispose();
+  line.geometry = lineGeometry;
+  points.geometry = pointGeometry;
+  const selectedPoint = topPlanPreviewGroup.children[2];
+  const selectedPosition = topPlanSelectedVertex === null
+    ? []
+    : [topPlanDraftPoints[topPlanSelectedVertex]?.position].filter(Boolean);
+  const selectedGeometry = new THREE.BufferGeometry().setFromPoints(selectedPosition);
+  selectedPoint.geometry.dispose();
+  selectedPoint.geometry = selectedGeometry;
+}
+
+function clearTopPlanAlignmentPreview() {
+  if (!topPlanPreviewGroup) return;
+  scene.remove(topPlanPreviewGroup);
+  topPlanPreviewGroup.traverse(object => {
+    object.geometry?.dispose();
+    if (Array.isArray(object.material)) object.material.forEach(material => material.dispose());
+    else object.material?.dispose();
+  });
+  topPlanPreviewGroup = null;
+}
+
+function closeTopPlanAlignmentCommand() {
+  activeTopPlanCommand = null;
+  topPlanDraftPoints = [];
+  topPlanPointIdentities.clear();
+  topPlanEditingAlignment = null;
+  topPlanSelectedVertex = null;
+  topPlanInsertVertex = false;
+  clearTopPlanAlignmentPreview();
+  $('topPlanAlignmentPanel').hidden = true;
+  renderer.domElement.style.cursor = '';
+  $('topPlanAlignmentCancel').setAttribute('aria-label', 'Cancelar creación de alineamiento');
+}
+
+function replaceTopPlanAlignmentSourceFile(alignment, fileMap = currentProjectFiles) {
+  const sourceName = alignment.planSourceFileName;
+  if (!sourceName) throw new Error('No se encontró el archivo fuente del alineamiento.');
+  const sourceFiles = projectFiles(fileMap.fileLandXML);
+  if (!sourceFiles.some(file => file.name === sourceName)) {
+    throw new Error(`No se encontró "${sourceName}" entre los archivos del proyecto.`);
+  }
+  const replacement = new File(
+    [JSON.stringify({ alignments: [alignment], profiles: [] })],
+    sourceName,
+    { type: 'application/json' }
+  );
+  return {
+    ...fileMap,
+    fileLandXML: sourceFiles.map(file => file.name === sourceName ? replacement : file)
+  };
+}
+
+function startTopPlanAlignmentCommand(mode) {
+  if (mode === 'points' && !surveyPointGroups.length) {
+    setStatus('Importa primero un grupo de puntos topográficos para crear el alineamiento.');
+    return;
+  }
+  if (activeTopPlanCommand) closeTopPlanAlignmentCommand();
+  if (activeCameraView !== 'Top') {
+    applyNamedCameraView(standardCameraViews.top, 'Top', false, false);
+  } else if (!orbitControls.enabled) {
+    enableOrbitMode(true);
+  }
+  activeTopPlanCommand = mode;
+  topPlanEditingAlignment = null;
+  topPlanSelectedVertex = null;
+  topPlanInsertVertex = false;
+  topPlanDraftPoints = [];
+  topPlanPointIdentities.clear();
+  $('topPlanAlignmentTitle').textContent = mode === 'points'
+    ? 'Alineamiento desde puntos'
+    : 'Dibujar alineamiento';
+  $('topPlanAlignmentInstructions').textContent = mode === 'points'
+    ? 'Haz clic en los puntos topográficos siguiendo el orden del eje.'
+    : 'Haz clic en el terreno para agregar los vértices del eje.';
+  $('topPlanAlignmentName').value = `Alineamiento ${corridorBaselines.length + 1}`;
+  $('topPlanAlignmentStationStart').value = '0';
+  $('topPlanAlignmentRadius').value = '0';
+  $('topPlanAlignmentCancel').setAttribute('aria-label', 'Cancelar creación de alineamiento');
+  $('topPlanAlignmentPanel').hidden = false;
+  renderer.domElement.style.cursor = 'crosshair';
+  updateTopPlanAlignmentPreview();
+  updateTopPlanAlignmentPanel();
+  renderer.domElement.focus();
+  setStatus(mode === 'points'
+    ? 'Top: selecciona puntos del eje en orden; Enter crea el alineamiento y Esc cancela.'
+    : 'Top: haz clic para marcar vértices; Enter crea el alineamiento y Esc cancela.');
+}
+
+function startTopPlanAlignmentEdit() {
+  if (!activeAlignment?.planCreated || !Array.isArray(activeAlignment.points) ||
+      activeAlignment.points.length < 2) {
+    setStatus('Selecciona un alineamiento creado en Top para editar sus vértices.');
+    return;
+  }
+  prepareTopPlanTool();
+  topPlanEditingAlignment = activeAlignment;
+  topPlanSelectedVertex = null;
+  topPlanInsertVertex = false;
+  activeTopPlanCommand = 'edit';
+  const controlPoints = activeAlignment.planControlPoints?.length > 1
+    ? activeAlignment.planControlPoints
+    : activeAlignment.points;
+  topPlanDraftPoints = controlPoints.map((point, index) => ({
+    position: topPlanCoordinatesToWorld(point),
+    identity: null,
+    radius: Number(activeAlignment.planCurveRadii?.[index] ??
+      activeAlignment.planCurveRadius ?? 0)
+  }));
+  $('topPlanAlignmentTitle').textContent = `Editar: ${activeAlignment.name}`;
+  $('topPlanAlignmentInstructions').textContent =
+    'Selecciona un PI/vértice para moverlo haciendo clic en Top o ajusta sus coordenadas X/Y. ' +
+    'Modifica el radio para agrandar o reducir las curvas; Enter guarda los cambios.';
+  $('topPlanAlignmentName').value = activeAlignment.name || '';
+  $('topPlanAlignmentStationStart').value = String(activeAlignment.stationStart || 0);
+  $('topPlanAlignmentRadius').value = String(activeAlignment.planCurveRadius || 0);
+  $('topPlanAlignmentCancel').setAttribute('aria-label', 'Cancelar edición del alineamiento');
+  $('topPlanAlignmentPanel').hidden = false;
+  renderer.domElement.style.cursor = 'crosshair';
+  updateTopPlanAlignmentPreview();
+  updateTopPlanAlignmentPanel();
+  renderer.domElement.focus();
+  setStatus(`Editando "${activeAlignment.name}" en Top. Selecciona un vértice para moverlo.`);
+}
+
+function addTopPlanAlignmentPoint(position, identity = null) {
+  if (identity && topPlanPointIdentities.has(identity)) {
+    setStatus('Ese punto ya está incluido en el alineamiento.');
+    return;
+  }
+  const previous = topPlanDraftPoints.at(-1)?.position;
+  if (previous && previous.distanceToSquared(position) < 0.0025) {
+    setStatus('El nuevo vértice está demasiado cerca del anterior.');
+    return;
+  }
+  topPlanDraftPoints.push({
+    position,
+    identity,
+    radius: Number($('topPlanAlignmentRadius').value) || 0
+  });
+  if (identity) topPlanPointIdentities.add(identity);
+  updateTopPlanAlignmentPreview();
+  updateTopPlanAlignmentPanel();
+  setStatus(
+    `${topPlanDraftPoints.length} punto${topPlanDraftPoints.length === 1 ? '' : 's'} ` +
+    'en el alineamiento provisional.'
+  );
+}
+
+function topPlanPositionFromEvent(event) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const surfaces = [terrainMesh, ...retainedTerrainMeshes]
+    .filter(mesh => mesh?.geometry && isEffectivelyVisible(mesh));
+  const terrainHit = raycaster.intersectObjects(surfaces, false)[0];
+  if (terrainHit) return terrainHit.point.clone();
+  return raycaster.ray.intersectPlane(
+    new THREE.Plane(new THREE.Vector3(0, 1, 0), 0),
+    new THREE.Vector3()
+  );
+}
+
+function topPlanSurveyPointAtEvent(event) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  const worldPerPixel = camera.isPerspectiveCamera
+    ? 2 * camera.position.distanceTo(orbitControls.target) *
+      Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(rect.height, 1)
+    : (camera.top - camera.bottom) / (camera.zoom * Math.max(rect.height, 1));
+  raycaster.params.Points.threshold = THREE.MathUtils.clamp(worldPerPixel * 7, 0.05, 3.5);
+  raycaster.setFromCamera(pointer, camera);
+  const groups = surveyPointGroups
+    .filter(group => isEffectivelyVisible(group.object))
+    .map(group => group.object);
+  const hit = raycaster.intersectObjects(groups, false)[0];
+  if (!hit || !Number.isInteger(hit.index)) return null;
+  const group = surveyPointGroups.find(item => item.object === hit.object);
+  return group ? { group, index: hit.index } : null;
+}
+
+function topPlanVertexAtEvent(event) {
+  const points = topPlanPreviewGroup?.children[1];
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (!points || !rect.width || !rect.height) return null;
+  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  const worldPerPixel = camera.isPerspectiveCamera
+    ? 2 * camera.position.distanceTo(orbitControls.target) *
+      Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(rect.height, 1)
+    : (camera.top - camera.bottom) / (camera.zoom * Math.max(rect.height, 1));
+  raycaster.params.Points.threshold = THREE.MathUtils.clamp(worldPerPixel * 9, 0.1, 4);
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObject(points, false)[0];
+  return Number.isInteger(hit?.index) ? hit.index : null;
+}
+
+function handleTopPlanAlignmentClick(event) {
+  if (!activeTopPlanCommand) return false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (activeTopPlanCommand === 'draw') {
+    const position = topPlanPositionFromEvent(event);
+    if (!position) {
+      setStatus('No se pudo determinar la posición en la vista Top.');
+      return true;
+    }
+    addTopPlanAlignmentPoint(position);
+    return true;
+  }
+
+  if (activeTopPlanCommand === 'edit') {
+    if (topPlanInsertVertex) {
+      const position = topPlanPositionFromEvent(event);
+      if (!position) {
+        setStatus('No se pudo determinar dónde agregar el vértice.');
+        return true;
+      }
+      const controls = topPlanDraftPoints.map(item => item.position);
+      const segment = closestTopPlanSegment(controls, position);
+      if (!segment) {
+        setStatus('No se encontró un tramo donde insertar el vértice.');
+        return true;
+      }
+      const start = controls[segment.index];
+      const end = controls[segment.index + 1];
+      if (Math.min(
+        (position.x - start.x) ** 2 + (position.z - start.z) ** 2,
+        (position.x - end.x) ** 2 + (position.z - end.z) ** 2
+      ) < 0.0025) {
+        setStatus('El nuevo vértice está demasiado cerca de otro vértice.');
+        return true;
+      }
+      position.y = start.y + (end.y - start.y) * segment.fraction;
+      const insertAt = segment.index + 1;
+      topPlanDraftPoints.splice(insertAt, 0, {
+        position,
+        identity: null,
+        radius: Number($('topPlanAlignmentRadius').value) || 0
+      });
+      topPlanSelectedVertex = insertAt;
+      topPlanInsertVertex = false;
+      updateTopPlanAlignmentPreview();
+      updateTopPlanAlignmentPanel();
+      setStatus(
+        `Vértice ${topPlanSelectedVertex + 1} agregado en el tramo indicado por el clic. ` +
+        'Enter guarda los cambios.'
+      );
+      return true;
+    }
+    if (topPlanSelectedVertex !== null) {
+      const position = topPlanPositionFromEvent(event);
+      if (!position) {
+        setStatus('No se pudo determinar la nueva posición del vértice.');
+        return true;
+      }
+      position.y = topPlanDraftPoints[topPlanSelectedVertex].position.y;
+      topPlanDraftPoints[topPlanSelectedVertex].position = position;
+      const movedIndex = topPlanSelectedVertex;
+      topPlanSelectedVertex = null;
+      updateTopPlanAlignmentPreview();
+      updateTopPlanAlignmentPanel();
+      setStatus(`Vértice ${movedIndex + 1} movido. Enter guarda los cambios.`);
+      return true;
+    }
+    const vertexIndex = topPlanVertexAtEvent(event);
+    if (vertexIndex === null) {
+      setStatus('Haz clic sobre un vértice del alineamiento para seleccionarlo.');
+      return true;
+    }
+    topPlanSelectedVertex = vertexIndex;
+    updateTopPlanAlignmentPreview();
+    updateTopPlanAlignmentPanel();
+    const isPi = vertexIndex > 0 &&
+      vertexIndex < topPlanDraftPoints.length - 1 &&
+      Number($('topPlanAlignmentRadius').value) > 0;
+    setStatus(
+      `${isPi ? `PI ${vertexIndex}` : `Vértice ${vertexIndex + 1}`} seleccionado. ` +
+      'Haz clic en nueva posición o edita X/Y y pulsa Aplicar posición.'
+    );
+    return true;
+  }
+
+  const selection = topPlanSurveyPointAtEvent(event);
+  if (!selection) {
+    setStatus('Haz clic sobre un punto topográfico visible.');
+    return true;
+  }
+  const { group, index } = selection;
+  const point = group.points[index];
+  if (!point) {
+    setStatus('No se pudo leer el punto seleccionado.');
+    return true;
+  }
+  const identity = `${group.key}:${index}`;
+  addTopPlanAlignmentPoint(topPlanSurveyPointPosition(group, point), identity);
+  return true;
+}
+
+function saveTopPlanAlignmentEdit(
+  alignment,
+  name,
+  stationStart,
+  length,
+  points,
+  controlPoints,
+  curveRadius,
+  curveRadii,
+  planGeometryPoints
+) {
+  const record = corridorBaselines.find(item => item.alignment === alignment);
+  if (!record) {
+    setStatus('No se encontró el alineamiento seleccionado para guardar los cambios.');
+    return false;
+  }
+  const previous = {
+    name: alignment.name,
+    stationStart: alignment.stationStart,
+    length: alignment.length,
+    points: alignment.points,
+    planControlPoints: alignment.planControlPoints,
+    planCurveRadius: alignment.planCurveRadius,
+    planCurveRadii: alignment.planCurveRadii,
+    planGeometryPoints: alignment.planGeometryPoints
+  };
+  const previousFiles = currentProjectFiles;
+  Object.assign(alignment, {
+    name,
+    stationStart,
+    length,
+    points,
+    planControlPoints: controlPoints,
+    planCurveRadius: curveRadius,
+    planCurveRadii: curveRadii,
+    planGeometryPoints
+  });
+  try {
+    currentProjectFiles = replaceTopPlanAlignmentSourceFile(alignment);
+    record.path = alignmentToPoints(
+      alignment,
+      CONFIG.vertExag,
+      modelOrigin || record.origin || alignmentModelOrigin(alignment)
+    );
+    record.regions = inferAlignmentRegions(alignment);
+    buildAlignmentVisualization(alignment);
+    selectCorridorBaseline(record, { announce: false, force: true });
+    applyNamedCameraView(standardCameraViews.top, 'Top', false, false);
+    closeTopPlanAlignmentCommand();
+    setStatus(
+      `Alineamiento "${name}" actualizado: ${length.toFixed(2)} m, ` +
+      `${points.length} vértices.`
+    );
+    renderToolspace();
+    void storeCurrentProjectAsRecent()
+      .then(refreshRecentProjects)
+      .catch(error => setStatus(
+        `Alineamiento "${name}" editado, pero no se pudo actualizar Recientes: ${error.message}`
+      ));
+    return true;
+  } catch (error) {
+    Object.assign(alignment, previous);
+    currentProjectFiles = previousFiles;
+    record.path = alignmentToPoints(
+      alignment,
+      CONFIG.vertExag,
+      modelOrigin || record.origin || alignmentModelOrigin(alignment)
+    );
+    record.regions = inferAlignmentRegions(alignment);
+    try {
+      buildAlignmentVisualization(alignment);
+      selectCorridorBaseline(record, { announce: false, force: true });
+    } catch (restoreError) {
+      setStatus(
+        `No se guardaron los cambios: ${error.message}. ` +
+        `Tampoco se pudo restaurar la vista: ${restoreError.message}`
+      );
+      return false;
+    }
+    setStatus(`No se guardaron los cambios del alineamiento: ${error.message}`);
+    return false;
+  }
+}
+
+function finishTopPlanAlignmentCommand() {
+  if (!activeTopPlanCommand || topPlanDraftPoints.length < 2) {
+    setStatus(topPlanEditingAlignment
+      ? 'El alineamiento debe conservar al menos dos vértices.'
+      : 'Agrega al menos dos puntos para crear un alineamiento.');
+    return false;
+  }
+  const name = $('topPlanAlignmentName').value.trim();
+  const stationStart = Number($('topPlanAlignmentStationStart').value);
+  if (!name) {
+    $('topPlanAlignmentName').focus();
+    setStatus('Escribe un nombre para el alineamiento.');
+    return false;
+  }
+  if (!Number.isFinite(stationStart)) {
+    $('topPlanAlignmentStationStart').focus();
+    setStatus('La progresiva inicial debe ser un número válido.');
+    return false;
+  }
+  if (corridorBaselines.some(record =>
+    record.alignment !== topPlanEditingAlignment &&
+    record.alignment.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase()
+  )) {
+    $('topPlanAlignmentName').focus();
+    setStatus('Ya existe un alineamiento con ese nombre.');
+    return false;
+  }
+
+  const curveRadius = Number($('topPlanAlignmentRadius').value);
+  if (!Number.isFinite(curveRadius) || curveRadius < 0) {
+    $('topPlanAlignmentRadius').focus();
+    setStatus('El radio de curva debe ser un número mayor o igual a cero.');
+    return false;
+  }
+  const curveRadii = topPlanDraftRadii();
+  const path = createTopPlanAlignmentPath(
+    topPlanDraftPoints.map(item => item.position),
+    curveRadii
+  );
+  if (path.error) {
+    $('topPlanAlignmentRadius').focus();
+    setStatus(path.error);
+    return false;
+  }
+  const length = path.length;
+  const alignmentPoints = path.points.map(point => ({
+    ...topPlanWorldToCoordinates(point),
+    station: stationStart + point.station
+  }));
+  const controlPoints = topPlanDraftPoints.map(item =>
+    topPlanWorldToCoordinates(item.position)
+  );
+  const planGeometryPoints = (path.geometryPoints || []).map(point => ({
+    ...topPlanWorldToCoordinates(point),
+    station: stationStart + point.station,
+    geometryType: point.geometryType
+  }));
+  if (!Number.isFinite(length) || length < 0.05) {
+    setStatus('El alineamiento debe tener una longitud horizontal mayor que cero.');
+    return false;
+  }
+  if (topPlanEditingAlignment) {
+    return saveTopPlanAlignmentEdit(
+      topPlanEditingAlignment,
+      name,
+      stationStart,
+      length,
+      alignmentPoints,
+      controlPoints,
+      curveRadius,
+      curveRadii,
+      planGeometryPoints
+    );
+  }
+  const alignment = {
+    name,
+    stationStart,
+    length,
+    points: alignmentPoints,
+    planControlPoints: controlPoints,
+    planCurveRadius: curveRadius,
+    planCurveRadii: curveRadii,
+    planGeometryPoints,
+    crossSections: [],
+    profiles: [],
+    planCreated: true,
+    autoBuildCorridor: false
+  };
+  const sourceName = `alineamiento-top-${Date.now()}.json`;
+  alignment.planSourceFileName = sourceName;
+  const generatedFile = new File(
+    [JSON.stringify({ alignments: [alignment], profiles: [] })],
+    sourceName,
+    { type: 'application/json' }
+  );
+  const previousFiles = currentProjectFiles;
+  const previousProfile = currentProfile;
+  closeTopPlanAlignmentCommand();
+  try {
+    currentProjectFiles = mergeProjectFileMaps(
+      currentProjectFiles,
+      { fileLandXML: [generatedFile] }
+    );
+    setImportedCorridorData(
+      { alignments: [alignment], profiles: [] },
+      modelOrigin || alignmentModelOrigin(alignment),
+      sourceName
+    );
+  } catch (error) {
+    currentProjectFiles = previousFiles;
+    currentProfile = previousProfile;
+    setStatus(`No se pudo completar el alineamiento: ${error.message}`);
+    return false;
+  }
+
+  currentProfile = null;
+  try {
+    buildAlignmentVisualization(alignment);
+    const record = corridorBaselines.find(item => item.alignment === alignment);
+    if (record) selectCorridorBaseline(record, { announce: false, force: true });
+    applyNamedCameraView(standardCameraViews.top, 'Top', false, false);
+    currentProjectName = currentProjectName || name;
+    setStatus(
+      `Alineamiento "${name}" creado: ${length.toFixed(2)} m, ` +
+      `${alignmentPoints.length} vértices. Perfil y secciones disponibles desde Crear.`
+    );
+  } catch (error) {
+    currentProfile = previousProfile;
+    setStatus(
+      `Alineamiento "${name}" guardado, pero no se pudo completar su visualización: ${error.message}`
+    );
+  }
+  renderToolspace();
+  void storeCurrentProjectAsRecent()
+    .then(refreshRecentProjects)
+    .catch(error => setStatus(
+      `Alineamiento "${name}" creado, pero no se pudo actualizar Recientes: ${error.message}`
+    ));
+  return true;
+}
+
+function cancelTopPlanAlignmentCommand() {
+  if (!activeTopPlanCommand) return;
+  const wasEditing = activeTopPlanCommand === 'edit';
+  closeTopPlanAlignmentCommand();
+  setStatus(wasEditing
+    ? 'Edición del alineamiento cancelada; no se guardaron los cambios.'
+    : 'Creación de alineamiento cancelada.');
+}
+
+function prepareTopPlanTool() {
+  if (activeTopPlanCommand) cancelTopPlanAlignmentCommand();
+  if (activeCameraView !== 'Top') {
+    applyNamedCameraView(standardCameraViews.top, 'Top', false, false);
+  } else if (!orbitControls.enabled) {
+    enableOrbitMode(true);
+  }
+}
+
+function openTopPlanPointEditor() {
+  prepareTopPlanTool();
+  const selectedGroup = surveyPointGroups.find(group =>
+    group.key === selectedObject?.userData?.surveyPointGroupKey
+  ) || selectedSurveyPointGroup();
+  openSurveyPointEditor(selectedGroup);
+}
+
+function openTopPlanProfile() {
+  prepareTopPlanTool();
+  if (activePath.length < 2) {
+    setStatus('Crea o selecciona un alineamiento para generar el perfil longitudinal.');
+    return;
+  }
+  if (!longitudinalProfileDialog.open) longitudinalProfileToggle.click();
+}
+
+function openTopPlanSection() {
+  prepareTopPlanTool();
+  if (activePath.length < 2) {
+    setStatus('Crea o selecciona un alineamiento para ver secciones transversales.');
+    return;
+  }
+  setRouteStationOverlayVisible(routeStationOverlay.hidden);
+}
+
+document.addEventListener('keydown', event => {
+  if (!activeTopPlanCommand) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    cancelTopPlanAlignmentCommand();
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    finishTopPlanAlignmentCommand();
+  } else if (event.key === 'Backspace' && !isTextEntryTarget(event.target)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    $('topPlanAlignmentUndo').click();
+  }
+}, true);
+
+function selectedPlacedSceneModel() {
+  if (!selectedObject) return null;
+  return placedSceneModels.find(model =>
+    model.object === selectedObject ||
+    model.object.getObjectById(selectedObject.id) === selectedObject
+  ) || null;
+}
+
+function selectedSurveyPointGroup() {
+  if (!selectedObject) return null;
+  return surveyPointGroups.find(group =>
+    group.object === selectedObject ||
+    group.object.getObjectById(selectedObject.id) === selectedObject
+  ) || null;
+}
+
+function selectedObjectClipboardPayload() {
+  const placed = selectedPlacedSceneModel();
+  if (placed) {
+    return {
+      app: 'kamino360',
+      version: 1,
+      kind: 'scene-model',
+      assetId: placed.asset.id,
+      position: {
+        x: placed.object.position.x,
+        y: placed.object.position.y,
+        z: placed.object.position.z
+      },
+      rotation: {
+        x: placed.object.rotation.x,
+        y: placed.object.rotation.y,
+        z: placed.object.rotation.z
+      },
+      scale: {
+        x: placed.object.scale.x,
+        y: placed.object.scale.y,
+        z: placed.object.scale.z
+      }
+    };
+  }
+
+  const group = selectedSurveyPointGroup();
+  if (group) {
+    const swapAxes = Boolean(group.origin?.xIsNorthing);
+    const rows = group.points.map(point =>
+      [point.id, point.x, point.y, point.z, point.description]
+        .map(value => `"${String(value ?? '').replace(/"/g, '""')}"`)
+        .join(',')
+    );
+    const header = swapAxes
+      ? 'Punto,Norte,Este,Z,Descripcion'
+      : 'Punto,E,N,Z,Descripcion';
+    return `${header}\n${rows.join('\n')}`;
+  }
+
+  return null;
+}
+
+async function writeClipboardText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.append(textarea);
+    textarea.select();
+    const copied = document.execCommand('copy');
+    textarea.remove();
+    if (!copied) throw new Error('El navegador bloqueó el acceso al portapapeles.');
+    return true;
+  }
+}
+
+async function copySelectedObjectToClipboard() {
+  const text = selectedObjectClipboardPayload();
+  if (!text) {
+    setStatus('Selecciona un modelo 3D o un grupo de puntos para copiar.');
+    return false;
+  }
+  try {
+    const serialized = typeof text === 'string' ? text : JSON.stringify(text);
+    await writeClipboardText(serialized);
+    setStatus('Selección copiada al portapapeles.');
+    return true;
+  } catch (error) {
+    setStatus(`No se pudo copiar: ${error.message}`);
+    return false;
+  }
+}
+
+async function cutSelectedObject() {
+  if (await copySelectedObjectToClipboard()) deleteSelectedObject();
+}
+
+function validClipboardVector(value) {
+  return value &&
+    ['x', 'y', 'z'].every(key => Number.isFinite(value[key]));
+}
+
+async function pasteSceneModelPayload(payload, offset = null) {
+  if (payload.app !== 'kamino360' ||
+      payload.kind !== 'scene-model' ||
+      !validClipboardVector(payload.position) ||
+      !validClipboardVector(payload.rotation) ||
+      !validClipboardVector(payload.scale)) {
+    throw new Error('Los datos del modelo 3D no son válidos.');
+  }
+  const asset = sceneModelCatalog.find(item => item.id === payload.assetId);
+  if (!asset) throw new Error('El modelo 3D copiado ya no está disponible en la biblioteca.');
+
+  const template = await getSceneModelTemplate(asset);
+  const model = template.clone(true);
+  model.name = asset.label;
+  model.position.set(
+    payload.position.x + (offset?.x || 0),
+    payload.position.y + (offset?.y || 0),
+    payload.position.z + (offset?.z || 0)
+  );
+  model.rotation.set(payload.rotation.x, payload.rotation.y, payload.rotation.z);
+  model.scale.set(payload.scale.x, payload.scale.y, payload.scale.z);
+  model.userData.sceneModelId = asset.id;
+  model.userData.sceneModelCategory = asset.category;
+  model.userData.toolspaceKey = `scene-model:${nextSceneModelId++}`;
+  model.traverse(object => {
+    if (object.isMesh) {
+      object.castShadow = true;
+      object.receiveShadow = true;
+    }
+  });
+  scene.add(model);
+  registerPlacedSceneModel(asset, model);
+  const placed = placedSceneModels[placedSceneModels.length - 1];
+  pushUndoAction({
+    label: offset ? 'duplicar modelo 3D' : 'pegar modelo 3D',
+    undo: () => {
+      const index = placedSceneModels.indexOf(placed);
+      if (index >= 0) placedSceneModels.splice(index, 1);
+      scene.remove(model);
+      if (selectedObject === model ||
+          model.getObjectById(selectedObject?.id) === selectedObject) clearSelection();
+      renderToolspace();
+    },
+    redo: () => {
+      if (!placedSceneModels.includes(placed)) placedSceneModels.push(placed);
+      scene.add(model);
+      renderToolspace();
+    }
+  });
+  selectObject(model);
+  setStatus(`"${asset.label}" pegado con sus coordenadas originales.`);
+}
+
+async function pasteClipboardText(text) {
+  if (!text?.trim()) {
+    setStatus('El portapapeles está vacío.');
+    return;
+  }
+  try {
+    let payload = null;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = null;
+    }
+    if (payload?.app === 'kamino360') {
+      await pasteSceneModelPayload(payload);
+      return;
+    }
+
+    const parsed = parseSurveyPointText(
+      text,
+      $('surveyPointFormat')?.value || 'auto'
+    );
+    addSurveyPointGroup(parsed, { name: 'Portapapeles.csv' });
+    setStatus(`Se pegaron ${parsed.points.length} puntos con sus coordenadas originales.`);
+  } catch (error) {
+    setStatus(`No se pudo pegar el contenido: ${error.message}`);
+  }
+}
+
+async function duplicateSelectedObject() {
+  const placed = selectedPlacedSceneModel();
+  if (!placed) {
+    setStatus('Solo se pueden duplicar modelos 3D con Ctrl+D.');
+    return;
+  }
+  try {
+    await pasteSceneModelPayload(selectedObjectClipboardPayload(), {
+      x: 1,
+      y: 0,
+      z: 1
+    });
+  } catch (error) {
+    setStatus(`No se pudo duplicar: ${error.message}`);
+  }
+}
+
+document.addEventListener('paste', event => {
+  if (isTextEntryTarget(event.target)) return;
+  event.preventDefault();
+  const text = event.clipboardData?.getData('text/plain') || '';
+  void pasteClipboardText(text);
+});
 
 function clearSurveyPointGroups() {
   if (selectedObject === surveyPointsRoot ||
@@ -1963,9 +2966,10 @@ function updateSurveyPointCloud(group) {
   const exaggeration = Number.parseFloat($('vertExag')?.value) || 1;
   const positions = new Float32Array(group.points.length * 3);
   group.points.forEach((point, index) => {
-    positions[index * 3] = point.x - origin.x;
+    const position = horizontalToScene(point, origin);
+    positions[index * 3] = position.x;
     positions[index * 3 + 1] = (point.z - origin.elevation) * exaggeration;
-    positions[index * 3 + 2] = point.y - origin.y;
+    positions[index * 3 + 2] = position.z;
   });
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -2441,10 +3445,11 @@ function loadLandXMLSurfaces(surfaces, origin, preserveActiveSurface = false) {
 }
 
 function landXMLPointToScene(point, origin) {
+  const horizontal = horizontalToScene(point, origin);
   return new THREE.Vector3(
-    point.x - origin.x,
+    horizontal.x,
     (point.z - origin.elevation) * CONFIG.vertExag,
-    point.y - origin.y
+    horizontal.z
   );
 }
 
@@ -2454,6 +3459,19 @@ function entityProperties(properties) {
       value !== undefined && value !== null && value !== ''
     )
   );
+}
+
+function updateAlignmentSceneObjectProperties(alignment) {
+  if (!drive.line || !alignment) return;
+  drive.line.name = alignment.name || 'Alineamiento';
+  drive.line.userData.source = 'Alineamiento horizontal';
+  drive.line.userData.properties = entityProperties({
+    Nombre: alignment.name,
+    'Progresiva inicial': alignment.stationStart,
+    Longitud: alignment.length,
+    'Puntos de geometría': alignment.points?.length,
+    'Secciones transversales': alignment.crossSections?.length
+  });
 }
 
 function loadLandXMLFeatureLines(featureLines, origin) {
@@ -2658,6 +3676,7 @@ let trafficConfigs = [];
 let vehiclePlacementDrafts = [];
 let trafficBuildDiagnostic = '';
 let trafficPaused = true;
+let trafficSimulationMode = 'kinematic';
 const vehicleMonitorToken = new URLSearchParams(window.location.search).get('vehicleMonitor');
 const vehicleMonitorMode = Boolean(vehicleMonitorToken && 'BroadcastChannel' in window);
 const vehicleMonitorChannel = vehicleMonitorMode
@@ -5919,6 +6938,17 @@ function hasAlignmentDesignSpeed() {
     (Number.isFinite(fallbackSpeed) && fallbackSpeed >= 1);
 }
 
+function configuredTrafficSpeedKmh(config, vehicleIndex, designSpeedKmh) {
+  const speedOverride = Number(config.speedOverrides?.[vehicleIndex]);
+  if (Number.isFinite(speedOverride) && speedOverride >= 1) {
+    return Math.min(180, speedOverride);
+  }
+  if (config.speedMode === 'custom' && Number.isFinite(config.speedKmh)) {
+    return Math.min(180, config.speedKmh);
+  }
+  return Math.min(180, designSpeedKmh);
+}
+
 function trafficSpeedAtProgress(group, path, progress) {
   const designSpeed = group.userData.designSpeedMps;
   const sample = getPathSample(path, progress, group.userData.curvatureProbeDistance);
@@ -5930,6 +6960,155 @@ function trafficSpeedAtProgress(group, path, progress) {
   );
 }
 
+function trafficMovementDirection(group) {
+  return group.userData.direction || 1;
+}
+
+function trafficSpeedWithCurveBraking(group, path, progress, currentSpeedMps) {
+  const pathLength = group.userData.pathLength;
+  if (!Number.isFinite(pathLength) || pathLength <= 0) return 0;
+  const deceleration = group.userData.comfortableDecelerationMps2 || 2.5;
+  let targetSpeed = trafficSpeedAtProgress(group, path, progress);
+  const direction = trafficMovementDirection(group);
+  const lookAheadDistance = THREE.MathUtils.clamp(currentSpeedMps * 4 + 20, 40, 160);
+
+  for (let distance = 5; distance <= lookAheadDistance; distance += 5) {
+    let futureProgress = progress + direction * distance / pathLength;
+    if (group.userData.loop && direction > 0 && futureProgress > 1) {
+      const loopLength = 1 - group.userData.configuredProgress;
+      if (loopLength <= 0) break;
+      futureProgress = group.userData.configuredProgress +
+        ((futureProgress - 1) % loopLength);
+    } else if (futureProgress < 0 || futureProgress > 1) {
+      break;
+    }
+    const futureSpeed = trafficSpeedAtProgress(group, path, futureProgress);
+    targetSpeed = Math.min(
+      targetSpeed,
+      brakingSpeedLimit(futureSpeed, distance, deceleration)
+    );
+  }
+
+  if (!group.userData.loop) {
+    const distanceToEnd = (direction > 0 ? 1 - progress : progress) * pathLength;
+    targetSpeed = Math.min(
+      targetSpeed,
+      brakingSpeedLimit(0, Math.max(0, distanceToEnd), deceleration)
+    );
+  }
+  return targetSpeed;
+}
+
+function trafficLeaderFor(group, snapshots) {
+  const direction = trafficMovementDirection(group);
+  const pathLength = group.userData.pathLength;
+  const groupLoop = Boolean(group.userData.loop);
+  const ownSnapshot = snapshots.find(snapshot => snapshot.group === group);
+  let nearest = null;
+  snapshots.forEach(snapshot => {
+    const other = snapshot.group;
+    if (other === group || trafficMovementDirection(other) !== direction ||
+      Math.abs(other.userData.pathLength - pathLength) > 0.01) return;
+    if (Number.isFinite(ownSnapshot?.station) &&
+      Number.isFinite(snapshot.station)) {
+      const meetingStation = (ownSnapshot.station + snapshot.station) / 2;
+      const roadBounds = getTrafficRoadBoundsAtStation(meetingStation);
+      const ownLaneOffset = trafficLaneOffsetFor(
+        group,
+        roadBounds
+      );
+      const otherLaneOffset = trafficLaneOffsetFor(
+        other,
+        roadBounds
+      );
+      const lateralSeparation = Math.abs(
+        (group.userData.direction || 1) * ownLaneOffset -
+          (other.userData.direction || 1) * otherLaneOffset
+      );
+      if (hasSafeLateralSeparation(
+        lateralSeparation,
+        group.userData.dimensions?.width || 2,
+        other.userData.dimensions?.width || 2
+      )) return;
+    }
+
+    let distanceAhead = (snapshot.progress - group.userData.progress) *
+      pathLength * direction;
+    if (groupLoop && other.userData.loop && distanceAhead <= 0) {
+      distanceAhead = ((distanceAhead % pathLength) + pathLength) % pathLength;
+    }
+    if (distanceAhead <= 1e-3 || distanceAhead >= pathLength ||
+      (nearest && distanceAhead >= nearest.distanceAhead)) return;
+
+    const halfVehicleLengths =
+      ((group.userData.dimensions?.length || 0) +
+        (other.userData.dimensions?.length || 0)) / 2;
+    nearest = {
+      group: other,
+      distanceAhead,
+      gap: Math.max(0, distanceAhead - halfVehicleLengths),
+      speedMps: snapshot.speedMps
+    };
+  });
+  return nearest;
+}
+
+function trafficOncomingConflictFor(group, snapshots) {
+  const direction = trafficMovementDirection(group);
+  const ownSnapshot = snapshots.find(snapshot => snapshot.group === group);
+  if (!ownSnapshot) return null;
+  let nearest = null;
+
+  snapshots.forEach(snapshot => {
+    const other = snapshot.group;
+    if (other === group || trafficMovementDirection(other) !== -direction ||
+      Math.abs(other.userData.pathLength - group.userData.pathLength) > 0.01) return;
+    const hasStationing = Number.isFinite(snapshot.station) &&
+      Number.isFinite(ownSnapshot.station);
+    const distanceAhead = hasStationing
+      ? (snapshot.station - ownSnapshot.station) * direction
+      : (snapshot.progress - ownSnapshot.progress) *
+        group.userData.pathLength * direction;
+    if (distanceAhead <= 0 ||
+      (nearest && distanceAhead >= nearest.distanceAhead)) return;
+
+    const meetingStation = hasStationing
+      ? (snapshot.station + ownSnapshot.station) / 2
+      : null;
+    const roadBounds = Number.isFinite(meetingStation)
+      ? getTrafficRoadBoundsAtStation(meetingStation)
+      : null;
+    const ownLaneOffset = trafficLaneOffsetFor(
+      group,
+      roadBounds
+    );
+    const otherLaneOffset = trafficLaneOffsetFor(
+      other,
+      roadBounds
+    );
+    const lateralSeparation = Math.abs(
+      (group.userData.direction || 1) * ownLaneOffset -
+        (other.userData.direction || 1) * otherLaneOffset
+    );
+    const requiredSeparation =
+      ((group.userData.dimensions?.width || 2) +
+        (other.userData.dimensions?.width || 2)) / 2 + 0.25;
+    if (lateralSeparation >= requiredSeparation) return;
+
+    const halfVehicleLengths =
+      ((group.userData.dimensions?.length || 0) +
+        (other.userData.dimensions?.length || 0)) / 2;
+    nearest = {
+      other,
+      distanceAhead,
+      gap: Math.max(0, distanceAhead - halfVehicleLengths),
+      speedMps: snapshot.speedMps,
+      decelerationMps2: other.userData.comfortableDecelerationMps2 || 2.5
+    };
+  });
+  return nearest;
+}
+
 function getTrafficRoadBoundsAtStation(station) {
   if (!activeAlignment || !Number.isFinite(station)) return null;
   let roadSections = trafficRoadBoundsCache.get(activeAlignment);
@@ -5937,7 +7116,7 @@ function getTrafficRoadBoundsAtStation(station) {
     roadSections = (activeAlignment.crossSections || [])
       .map(section => {
         const asphaltSurfaces = (section.surfaces || []).filter(surface =>
-          /asphalt|asfalto/i.test(surface.name || '') && surface.points?.length >= 2
+          isTrafficPavementSurfaceName(surface.name) && surface.points?.length >= 2
         );
         if (!asphaltSurfaces.length || !Number.isFinite(section.station)) return null;
         const offsets = asphaltSurfaces.flatMap(surface => surface.points.map(point => point.offset));
@@ -5951,7 +7130,12 @@ function getTrafficRoadBoundsAtStation(station) {
       .sort((a, b) => a.station - b.station);
     trafficRoadBoundsCache.set(activeAlignment, roadSections);
   }
-  if (!roadSections.length) return null;
+  if (!roadSections.length) {
+    const generatedRoadWidth = Number(corridorMesh?.userData?.markingData?.width);
+    return Number.isFinite(generatedRoadWidth) && generatedRoadWidth > 0
+      ? { station, min: -generatedRoadWidth / 2, max: generatedRoadWidth / 2 }
+      : null;
+  }
   const nextIndex = roadSections.findIndex(section => section.station >= station);
   if (nextIndex < 0) return roadSections[roadSections.length - 1];
   if (nextIndex === 0) return roadSections[0];
@@ -5971,6 +7155,34 @@ function trafficRoadOffsetToNormalSign() {
     ? origin.xIsNorthing
     : Math.abs(origin?.x || 0) > 1000000 && Math.abs(origin?.y || 0) < 1000000;
   return xIsNorthing ? 1 : -1;
+}
+
+function trafficLaneOffsetFor(group, roadBounds) {
+  const manualOffset = Number.isFinite(group.userData.lane)
+    ? group.userData.lane
+    : 0;
+  const bounds = roadBounds
+    ? trafficLaneOffsetBounds(
+      roadBounds.min,
+      roadBounds.max,
+      (roadBounds.min + roadBounds.max) / 2,
+      group.userData.direction || 1,
+      trafficRoadOffsetToNormalSign(),
+      (Number.isFinite(group.userData.roadHalfWidth)
+        ? group.userData.roadHalfWidth
+        : (group.userData.dimensions?.width || 2) / 2) + 0.12
+    )
+    : null;
+  if (!roadBounds) return manualOffset;
+  const roadWidth = roadBounds.max - roadBounds.min;
+  if (!Number.isFinite(roadWidth) || roadWidth <= 0) return manualOffset;
+  const maximumOffset = Math.max(Math.abs(bounds.min), Math.abs(bounds.max));
+  const laneCenterOffset = Math.min(roadWidth / 4, maximumOffset);
+  return THREE.MathUtils.clamp(
+    laneCenterOffset + manualOffset,
+    bounds.min,
+    bounds.max
+  );
 }
 
 function pathProgressAtStation(path, requestedStation) {
@@ -6023,14 +7235,18 @@ function renderTrafficConfigList() {
     const directionDescription = config.placement === 'end' ? ' hacia el inicio' : '';
     const designSpeed = getAlignmentDesignSpeedKmh();
     const configuredSpeed = config.speedMode === 'custom' && Number.isFinite(config.speedKmh)
-      ? Math.min(designSpeed, config.speedKmh)
+      ? Math.min(180, config.speedKmh)
       : designSpeed;
     const designSpeedDescription =
       `${hasAlignmentDesignSpeed() ? 'diseño' : 'base'} ${designSpeed.toFixed(0)} km/h`;
     const speedDescription = config.speedMode === 'custom'
-      ? `límite ${configuredSpeed.toFixed(0)} km/h (${designSpeedDescription})`
+      ?       `límite ${configuredSpeed.toFixed(0)} km/h (${designSpeedDescription})`
       : designSpeedDescription;
-    description.textContent = `${config.count} × ${config.typeLabel} desde ${config.station.toFixed(2)} m${directionDescription}; separación ${config.spacing.toFixed(1)} m; velocidad ${speedDescription}; color ${colorDescription}`;
+    const individualSpeedCount = Object.keys(config.speedOverrides || {}).length;
+    const individualSpeedDescription = individualSpeedCount
+      ? `; ${individualSpeedCount} velocidad(es) individual(es)`
+      : '';
+    description.textContent = `${config.count} × ${config.typeLabel} desde ${config.station.toFixed(2)} m${directionDescription}; separación ${config.spacing.toFixed(1)} m; velocidad ${speedDescription}${individualSpeedDescription}; color ${colorDescription}`;
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = 'Quitar';
@@ -6062,24 +7278,55 @@ function updateTrafficSpeedControls() {
   const designSpeedOption = $('vehicleSpeedMode').querySelector('option[value="design"]');
   const speedInput = $('vehicleSpeed');
   const customMode = $('vehicleSpeedMode').value === 'custom';
-  const maxSpeed = Math.min(180, Math.max(1, designSpeed));
-  const defaultSpeed = Math.max(1, Math.floor(maxSpeed));
+  const maxSpeed = 180;
   designSpeedOption.textContent = hasAlignmentDesignSpeed()
     ? `Velocidad de diseño (${designSpeed.toFixed(0)} km/h)`
     : `Base predeterminada (${designSpeed.toFixed(0)} km/h)`;
   speedInput.max = String(maxSpeed);
   if (!speedInput.dataset.userSet || !Number.isFinite(Number(speedInput.value)) ||
     Number(speedInput.value) > maxSpeed) {
-    speedInput.value = String(defaultSpeed);
+    speedInput.value = String(Math.min(maxSpeed, Math.max(1, Math.floor(designSpeed))));
   }
   $('vehicleSpeedRow').hidden = !customMode;
   $('vehicleSpeedHint').textContent = hasAlignmentDesignSpeed()
     ? customMode
-      ? `El límite no puede superar ${maxSpeed.toFixed(0)} km/h ni la velocidad de diseño; en curvas puede reducirse.`
+      ? `Límite máximo manual: ${maxSpeed.toFixed(0)} km/h; en curvas y por seguridad puede reducirse.`
       : `Por defecto usa ${designSpeed.toFixed(0)} km/h de diseño; la velocidad baja automáticamente en curvas.`
     : customMode
-      ? `Sin velocidad de diseño: base ${designSpeed.toFixed(0)} km/h; límite manual máximo ${maxSpeed.toFixed(0)} km/h, reducible en curvas.`
+      ? `Sin velocidad de diseño: base ${designSpeed.toFixed(0)} km/h; límite manual máximo ${maxSpeed.toFixed(0)} km/h, reducible en curvas y por seguridad.`
       : `Sin velocidad de diseño disponible; se usa una base de ${designSpeed.toFixed(0)} km/h.`;
+}
+
+function updateTrafficDrivingMode() {
+  const selector = $('trafficDrivingMode');
+  if (!['kinematic', 'assisted'].includes(selector.value)) {
+    selector.value = trafficSimulationMode;
+    return;
+  }
+  if (!trafficPaused) {
+    selector.value = trafficSimulationMode;
+    setStatus('Pausa el tráfico antes de cambiar el modelo de movimiento.');
+    return;
+  }
+
+  trafficSimulationMode = selector.value;
+  trafficVehicles.forEach(({ group }) => {
+    const speedMps = trafficSimulationMode === 'assisted'
+      ? 0
+      : trafficSpeedAtProgress(group, activePath, group.userData.progress);
+    group.userData.simulationSpeedMps = speedMps;
+    group.userData.realSpeedKmh = speedMps * 3.6;
+    group.userData.speed = group.userData.pathLength > 0
+      ? speedMps / group.userData.pathLength * group.userData.direction
+      : 0;
+  });
+  const followedVehicle = trafficCameraMode !== 'none'
+    ? getTrafficCameraVehicle()
+    : trafficVehicles[0]?.group;
+  if (followedVehicle) updateActiveVehicleInfo(followedVehicle);
+  setStatus(trafficSimulationMode === 'assisted'
+    ? 'Prueba activada: cambios progresivos de velocidad y frenado anticipado en curvas.'
+    : 'Movimiento directo activado con cambios progresivos de velocidad.');
 }
 
 function getPathStationRange(path) {
@@ -6094,6 +7341,23 @@ function getPathStationRange(path) {
     startStation: hasStations ? path[0].station : 0,
     endStation: hasStations ? path[path.length - 1].station : totalDistance
   };
+}
+
+function updateVehiclePlacementControls() {
+  const placement = $('vehiclePlacement').value;
+  const range = getPathStationRange(activePath);
+  const stationInput = $('vehicleStation');
+  $('vehicleStationRow').hidden = false;
+  $('vehicleStationLabel').textContent = placement === 'end'
+    ? 'Progresiva inicial (m, desde el final)'
+    : placement === 'start'
+      ? 'Progresiva inicial (m, desde el principio)'
+      : 'Progresiva inicial (m)';
+  if (stationInput.dataset.userSet === 'true') return;
+  const station = placement === 'end'
+    ? range?.endStation
+    : range?.startStation;
+  stationInput.value = Number.isFinite(station) ? station.toFixed(2) : '0';
 }
 
 function renderVehiclePlacementOffsetInputs() {
@@ -6154,7 +7418,7 @@ function addTrafficConfig() {
   const speedMode = $('vehicleSpeedMode').value;
   const speedKmh = Number.parseFloat($('vehicleSpeed').value);
   const designSpeedKmh = getAlignmentDesignSpeedKmh();
-  const maxConfiguredSpeedKmh = Math.min(180, designSpeedKmh);
+  const maxConfiguredSpeedKmh = 180;
   const selectedColor = $('vehicleColor').value;
   const selectedColorLabel = $('vehicleColor').selectedOptions[0]?.textContent;
   const count = Number.parseFloat($('vehicleCount').value);
@@ -6181,7 +7445,7 @@ function addTrafficConfig() {
     (selectedColor !== 'default' && !/^#[0-9a-f]{6}$/i.test(selectedColor)) ||
     !Number.isInteger(count) || count < 1 || count > 30 ||
     !['custom', 'start', 'end'].includes(placement) ||
-    (placement === 'custom' && !Number.isFinite(requestedStation)) ||
+    !Number.isFinite(requestedStation) ||
     !Number.isFinite(spacing) || spacing < 1 || spacing > 500) {
     setStatus('Indica un tipo y color válidos, una progresiva, una separación entre 1 y 500 m y una cantidad entre 1 y 30.');
     return;
@@ -6202,11 +7466,14 @@ function addTrafficConfig() {
     setStatus('Carga un alineamiento válido antes de distribuir vehículos.');
     return;
   }
-  const station = placement === 'start'
-    ? stationRange.startStation
-    : placement === 'end'
-      ? stationRange.endStation
-      : requestedStation;
+  const station = requestedStation;
+  if (station < stationRange.startStation || station > stationRange.endStation) {
+    setStatus(
+      `La progresiva inicial debe estar entre ${stationRange.startStation.toFixed(2)} y ` +
+      `${stationRange.endStation.toFixed(2)} m.`
+    );
+    return;
+  }
   const lastStation = placement === 'end'
     ? station - (count - 1) * spacing
     : station + (count - 1) * spacing;
@@ -6223,7 +7490,7 @@ function addTrafficConfig() {
     setStatus(`No hay longitud suficiente después de la progresiva para ubicar ${count} vehículos.`);
     return;
   }
-  const before = trafficConfigs.map(item => ({ ...item }));
+  const before = copyElementConfigs(trafficConfigs);
   const heightOffsets = {};
   const laneOffsets = {};
   for (let index = 0; index < count; index++) {
@@ -6242,7 +7509,8 @@ function addTrafficConfig() {
     color,
     colorLabel: selectedColorLabel,
     heightOffsets,
-    laneOffsets
+    laneOffsets,
+    speedOverrides: {}
   });
   renderTrafficConfigList();
   createTraffic(activePath).catch(error => {
@@ -6275,7 +7543,11 @@ async function createTraffic(path) {
   for (let i = 1; i < path.length; i++) routeLength += path[i].distanceTo(path[i - 1]);
   const stationInput = $('vehicleStation');
   if (stationInput && stationInput.dataset.userSet !== 'true') {
-    stationInput.value = Number.isFinite(path[0].station) ? path[0].station.toFixed(2) : '0';
+    const stationRange = getPathStationRange(path);
+    const station = $('vehiclePlacement').value === 'end'
+      ? stationRange?.endStation
+      : stationRange?.startStation;
+    stationInput.value = Number.isFinite(station) ? station.toFixed(2) : '0';
   }
   renderTrafficConfigList();
   const vehicleModelTypes = Object.keys(trafficModelAssets)
@@ -6356,13 +7628,14 @@ async function createTraffic(path) {
     const start = pathProgressAtStation(path, config.station);
     if (!spec || !start) return;
     if (config.type === 'gt500' && !gt500Template) return;
-    const configuredSpeedKmh = config.speedMode === 'custom' &&
-      Number.isFinite(config.speedKmh)
-      ? Math.min(designSpeedKmh, config.speedKmh)
-      : designSpeedKmh;
-    const configuredSpeedMps = configuredSpeedKmh / 3.6;
     const direction = config.placement === 'end' ? -1 : 1;
     for (let index = 0; index < config.count; index++) {
+      const configuredSpeedKmh = configuredTrafficSpeedKmh(
+        config,
+        index,
+        designSpeedKmh
+      );
+      const configuredSpeedMps = configuredSpeedKmh / 3.6;
       const vehicleName = `${spec.label} ${index + 1}`;
       const configuredStation = config.station + direction * index * config.spacing;
       const progress = pathProgressAtStation(
@@ -6441,10 +7714,17 @@ async function createTraffic(path) {
       group.userData.speedLimitMps = configuredSpeedMps;
       group.userData.maximumLateralAcceleration =
         spec.dimensions.length >= 8 ? 1.5 : 2;
+      group.userData.maximumAccelerationMps2 =
+        spec.dimensions.length >= 8 ? 0.9 : 1.8;
+      group.userData.comfortableDecelerationMps2 = 2.5;
+      group.userData.simulationSpeedMps =
+        trafficSimulationMode === 'assisted'
+          ? 0
+          : trafficSpeedAtProgress(group, path, progress.progress);
       group.userData.speed = routeLength > 0
-        ? configuredSpeedMps / routeLength * direction
+        ? group.userData.simulationSpeedMps / routeLength * direction
         : 0;
-      group.userData.realSpeedKmh = configuredSpeedKmh;
+      group.userData.realSpeedKmh = group.userData.simulationSpeedMps * 3.6;
       group.userData.loop = config.placement !== 'end';
       group.userData.configuredStation = configuredStation;
       scene.add(group);
@@ -6478,34 +7758,118 @@ function getRoadSurfaceHeight(x, z, fallbackY) {
     new THREE.Vector3(x, 10000, z),
     new THREE.Vector3(0, -1, 0)
   );
-  const targets = [];
-  if (corridorMesh) targets.push(corridorMesh);
+  const componentTargets = [];
   corridorComponents.forEach(component => {
-    if (component.key === 'asphalt' && component.mesh) targets.push(component.mesh);
+    if (['asphalt', 'shoulder-edge'].includes(component.key) && component.mesh) {
+      componentTargets.push(component.mesh);
+    }
   });
-  if (!targets.length) return fallbackY;
 
-  let highestValid = -Infinity;
-  targets.forEach(target => {
-    if (!target.visible) return;
-    const hits = raycaster.intersectObject(target, true);
-    if (hits.length) highestValid = Math.max(highestValid, hits[0].point.y);
-  });
-  return Number.isFinite(highestValid) ? highestValid : fallbackY;
+  const highestHit = targets => {
+    let highestValid = -Infinity;
+    targets.forEach(target => {
+      if (!target.visible) return;
+      const hits = raycaster.intersectObject(target, true);
+      if (hits.length) highestValid = Math.max(highestValid, hits[0].point.y);
+    });
+    return Number.isFinite(highestValid) ? highestValid : null;
+  };
+  const componentHeight = highestHit(componentTargets);
+  if (Number.isFinite(componentHeight)) return componentHeight;
+
+  const corridorHeight = corridorMesh ? highestHit([corridorMesh]) : null;
+  return Number.isFinite(corridorHeight) ? corridorHeight : fallbackY;
 }
 
 function updateTraffic(delta) {
   if (trafficPaused || !trafficVehicles.length || activePath.length < 2) return;
+  const assistedMode = trafficSimulationMode === 'assisted';
+  const snapshots = trafficVehicles.map(({ group }) => {
+    const sample = getPathSample(
+      activePath,
+      group.userData.progress,
+      group.userData.curvatureProbeDistance
+    );
+    return {
+      group,
+      progress: group.userData.progress,
+      station: Number.isFinite(sample?.station)
+        ? sample.station
+        : group.userData.progress * group.userData.pathLength,
+      movementDirection: trafficMovementDirection(group),
+      speedMps: assistedMode && Number.isFinite(group.userData.simulationSpeedMps)
+        ? group.userData.simulationSpeedMps
+        : Math.max(0, group.userData.realSpeedKmh || 0) / 3.6
+    };
+  });
   trafficVehicles.forEach(({ group }) => {
     const previousProgress = group.userData.progress;
-    const travelSpeed = trafficSpeedAtProgress(group, activePath, previousProgress);
-    const signedTravelDistance = travelSpeed * delta * group.userData.direction;
-    const nextProgress = group.userData.progress +
-      signedTravelDistance / Math.max(group.userData.pathLength, 1e-6);
+    const oncomingConflict = trafficOncomingConflictFor(group, snapshots);
+    const currentSpeed = Number.isFinite(group.userData.simulationSpeedMps)
+      ? group.userData.simulationSpeedMps
+      : Math.max(0, group.userData.realSpeedKmh || 0) / 3.6;
+    const deceleration = group.userData.comfortableDecelerationMps2 || 2.5;
+    let targetSpeed = assistedMode
+      ? trafficSpeedWithCurveBraking(group, activePath, previousProgress, currentSpeed)
+      : trafficSpeedAtProgress(group, activePath, previousProgress);
+    const leader = trafficLeaderFor(group, snapshots);
+    if (leader) {
+      targetSpeed = Math.min(
+        targetSpeed,
+        followingSpeedLimit(
+          currentSpeed,
+          leader.speedMps,
+          leader.gap,
+          2,
+          1.5,
+          deceleration
+        )
+      );
+    }
+
+    if (oncomingConflict) {
+      targetSpeed = Math.min(
+        targetSpeed,
+        opposingTrafficSpeedLimit(
+          currentSpeed,
+          oncomingConflict.speedMps,
+          oncomingConflict.gap,
+          deceleration,
+          oncomingConflict.decelerationMps2
+        )
+      );
+    }
+    let travelSpeed = approachTrafficSpeed(
+      currentSpeed,
+      targetSpeed,
+      delta,
+      group.userData.maximumAccelerationMps2 || 1.8,
+      deceleration
+    );
+    if (leader && delta > 0) {
+      const maximumSafeTravelDistance = followingTravelDistanceLimit(
+        leader.distanceAhead,
+        group.userData.dimensions?.length || 4,
+        leader.group.userData.dimensions?.length || 4,
+        leader.speedMps,
+        delta
+      );
+      travelSpeed = Math.min(
+        travelSpeed,
+        maximumSafeTravelDistance / delta
+      );
+    }
+    group.userData.simulationSpeedMps = travelSpeed;
+
+    const movementDirection = trafficMovementDirection(group);
+    const signedTravelDistance = travelSpeed * delta * movementDirection;
     group.userData.speed = group.userData.pathLength > 0
-      ? travelSpeed / group.userData.pathLength * group.userData.direction
+      ? travelSpeed / group.userData.pathLength * movementDirection
       : 0;
     group.userData.realSpeedKmh = travelSpeed * 3.6;
+
+    const nextProgress = previousProgress +
+      signedTravelDistance / Math.max(group.userData.pathLength, 1e-6);
     if (group.userData.loop) {
       const loopLength = 1 - group.userData.configuredProgress;
       group.userData.progress = loopLength > 0
@@ -6514,6 +7878,14 @@ function updateTraffic(delta) {
         : group.userData.configuredProgress;
     } else {
       group.userData.progress = THREE.MathUtils.clamp(nextProgress, 0, 1);
+    }
+    if (assistedMode && !group.userData.loop &&
+      (movementDirection > 0
+        ? group.userData.progress >= 1
+        : group.userData.progress <= 0)) {
+      group.userData.simulationSpeedMps = 0;
+      group.userData.speed = 0;
+      group.userData.realSpeedKmh = 0;
     }
     const travelDistance = group.userData.loop
       ? signedTravelDistance
@@ -6696,6 +8068,7 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
     group.userData.curvatureProbeDistance
   );
   if (!sample) return false;
+  const roadBoundsAtSample = getTrafficRoadBoundsAtStation(sample.station);
   const direction = group.userData.direction || 1;
   const wheelContacts = group.userData.wheelContacts || [];
   const chassisPosition = sample.position.clone();
@@ -6706,7 +8079,7 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
   horizontalTangent.normalize();
   const normal = new THREE.Vector3(-horizontalTangent.z, 0, horizontalTangent.x);
   const routeNormal = new THREE.Vector3(-sample.tangent.z, 0, sample.tangent.x).normalize();
-  const roadBounds = getTrafficRoadBoundsAtStation(sample.station);
+  const roadBounds = roadBoundsAtSample;
   let roadOffset = 0;
   if (roadBounds) {
     const vehicleHalfWidth = group.userData.roadHalfWidth + 0.12;
@@ -6721,7 +8094,10 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
   group.rotation.y = Math.atan2(-horizontalTangent.x, -horizontalTangent.z);
   group.position.copy(chassisPosition)
     .addScaledVector(routeNormal, roadOffset * trafficRoadOffsetToNormalSign())
-    .addScaledVector(routeNormal, direction * group.userData.lane);
+    .addScaledVector(
+      routeNormal,
+      direction * trafficLaneOffsetFor(group, roadBounds)
+    );
   const horizontalLength = Math.hypot(horizontalTangent.x, horizontalTangent.z);
   if (!wheelContacts.length) {
     group.position.y = getRoadSurfaceHeight(
@@ -6920,8 +8296,10 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
 
 function updateActiveVehicleInfo(group) {
   const origin = modelOrigin || { x: 0, y: 0, elevation: 0 };
-  const localEasting = origin.xIsNorthing ? group.position.z + origin.y : group.position.x + origin.x;
-  const localNorthing = origin.xIsNorthing ? group.position.x + origin.x : group.position.z + origin.y;
+  const localEasting = group.position.x +
+    (origin.xIsNorthing ? origin.y : origin.x);
+  const originNorthing = origin.xIsNorthing ? origin.x : origin.y;
+  const localNorthing = originNorthing - group.position.z;
   const localElevation = group.position.y / CONFIG.vertExag + origin.elevation;
   window.activeVehicleInfo = {
     easting: localEasting,
@@ -6936,6 +8314,14 @@ function resetTraffic() {
     const start = pathProgressAtStation(activePath, group.userData.configuredStation);
     if (!start) return;
     group.userData.progress = start.progress;
+    const speedMps = trafficSimulationMode === 'assisted'
+      ? 0
+      : trafficSpeedAtProgress(group, activePath, start.progress);
+    group.userData.simulationSpeedMps = speedMps;
+    group.userData.realSpeedKmh = speedMps * 3.6;
+    group.userData.speed = group.userData.pathLength > 0
+      ? speedMps / group.userData.pathLength * group.userData.direction
+      : 0;
     if (!updateTrafficVehiclePosition(group)) return;
   });
   const infoVehicle = trafficCameraMode !== 'none'
@@ -13218,7 +14604,7 @@ function subassemblyWorldPoint(path, index, componentPoint) {
   const tangentX = next.x - previous.x;
   const tangentZ = next.z - previous.z;
   const length = Math.hypot(tangentX, tangentZ) || 1;
-  const handedness = modelOrigin?.xIsNorthing ? -1 : 1;
+  const handedness = 1;
   const rightX = tangentZ / length * handedness;
   const rightZ = -tangentX / length * handedness;
   return new THREE.Vector3(
@@ -14702,6 +16088,7 @@ function buildAlignmentVisualization(alignment) {
   const origin = modelOrigin || useModelOrigin(alignmentModelOrigin(alignment));
   if (currentProfile) alignment.externalProfile = currentProfile;
   const displayAlignment = corridorDisplayAlignment(alignment);
+  const alignmentOnly = alignment.autoBuildCorridor === false;
   const naturalMesh = crossSectionSurfaceToMesh(displayAlignment, /terreno natural|natural ground|existing ground/i, CONFIG.vertExag, origin);
   if (naturalMesh && !hasImportedSurface) {
     setTerrain(naturalMesh, createSurfaceSampler(naturalMesh), false);
@@ -14718,26 +16105,27 @@ function buildAlignmentVisualization(alignment) {
   updateTrafficSpeedControls();
   const path = alignmentToPoints(alignment, CONFIG.vertExag, origin);
   activePath = path;
+  updateVehiclePlacementControls();
   rebuildAlignmentLabels(path);
   updateManualRoadMarkingStationRange();
   drive.setPoints(path);
   applyAlignmentStyleToActive();
-  if (drive.line) {
-    drive.line.userData.source = 'Alineamiento horizontal';
-    drive.line.userData.properties = entityProperties({
-      Nombre: activeAlignment.name,
-      'Progresiva inicial': activeAlignment.stationStart,
-      'Longitud': activeAlignment.length,
-      'Puntos de geometría': activeAlignment.points?.length,
-      'Secciones transversales': activeAlignment.crossSections?.length
-    });
-  }
+  updateAlignmentSceneObjectProperties(alignment);
   if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
   corridorFrequencySourceSurface = null;
   buildCorridor([], parseFloat($('corrWidth').value));
-  rebuildAlignmentCorridorComponents(displayAlignment, origin);
+  if (alignmentOnly) {
+    corridorComponents = [];
+    renderCorridorComponentControls();
+  } else {
+    rebuildAlignmentCorridorComponents(displayAlignment, origin);
+  }
 
-  const importedCorridorSurface = getImportedCorridorSurface();
+  const importedCorridorSurface = alignmentOnly ? null : getImportedCorridorSurface();
+  if (alignmentOnly) {
+    const previousCorridorSurface = getImportedCorridorSurface();
+    if (previousCorridorSurface) previousCorridorSurface.visible = false;
+  }
   const hasImportedCorridorSurface = Boolean(importedCorridorSurface);
   const hasImportedTopData = (displayAlignment.crossSections || []).some(section =>
     section.surfaces.some(surface =>
@@ -14771,7 +16159,7 @@ function buildAlignmentVisualization(alignment) {
     corridorMesh = importedCorridorSurface;
     corridorMesh.visible = $('chkCorridor').checked;
     window.corridorMesh = corridorMesh;
-  } else if (corridorComponents.length === 0 && !hasImportedTopData) {
+  } else if (!alignmentOnly && corridorComponents.length === 0 && !hasImportedTopData) {
     buildCorridor(path, parseFloat($('corrWidth').value), true);
   }
 
@@ -15018,12 +16406,33 @@ orbitControls.touches = {
   ONE: THREE.TOUCH.ROTATE,
   TWO: THREE.TOUCH.DOLLY_PAN
 };
+let cameraViewInteractionStarted = false;
+let cameraViewInteractionStartQuaternion = null;
 orbitControls.addEventListener('start', () => {
-  activeCameraView = 'Custom';
-  updateViewportViewLabel();
+  cameraViewInteractionStarted = true;
+  cameraViewInteractionStartQuaternion = activeCameraView === 'Custom'
+    ? null
+    : camera.quaternion.clone();
   beginCameraHistoryAction('navegación Orbit');
 });
-orbitControls.addEventListener('end', finishCameraHistoryAction);
+orbitControls.addEventListener('change', () => {
+  if (
+    cameraViewInteractionStarted &&
+    cameraViewInteractionStartQuaternion &&
+    1 - Math.abs(camera.quaternion.dot(cameraViewInteractionStartQuaternion)) > 1e-6
+  ) {
+    activeCameraView = 'Custom';
+    cameraViewInteractionStartQuaternion = null;
+    persistPreferredCameraView('custom');
+    updateAlignmentPlanVisibility();
+    updateViewportViewLabel();
+  }
+});
+orbitControls.addEventListener('end', () => {
+  cameraViewInteractionStarted = false;
+  cameraViewInteractionStartQuaternion = null;
+  finishCameraHistoryAction();
+});
 
 $('chkOrbit').addEventListener('change', e => {
   orbitControls.enabled = e.target.checked;
@@ -15122,6 +16531,7 @@ function restoreCameraHistoryState(state) {
   if (camera.isOrthographicCamera && state.frustum) Object.assign(camera, state.frustum);
   camera.zoom = Number.isFinite(state.zoom) ? state.zoom : 1;
   activeCameraView = state.viewLabel || 'Custom';
+  updateAlignmentPlanVisibility();
   camera.updateProjectionMatrix();
   orbitControls.target.copy(state.target);
   setActiveMode(state.mode);
@@ -15299,6 +16709,11 @@ let selectionHelper = null;
 let hoverHelper = null;
 let hoveredObject = null;
 let selectedObject = null;
+const selectedObjects = new Set();
+const selectionHelpers = new Map();
+const selectionHelperObjects = new Set();
+let viewportTransformMode = 'select';
+let viewportTransformDrag = null;
 let pendingHoverEvent = null;
 let hoverFrame = 0;
 let selectionPointerDown = null;
@@ -15318,7 +16733,8 @@ function trafficVehicleSelectionFor(object) {
 function updateSelectedVehicleProperties(
   vehicle,
   syncColorSelect = false,
-  syncPlacementInputs = false
+  syncPlacementInputs = false,
+  syncSpeedLimit = syncPlacementInputs
 ) {
   $('selectedVehicleModel').textContent = vehicle.userData.trafficModelLabel || 'Vehículo';
   const dimensions = vehicle.userData.dimensions;
@@ -15336,6 +16752,24 @@ function updateSelectedVehicleProperties(
       Number(vehicle.userData.heightOffset || 0).toFixed(2);
     $('selectedVehicleLaneOffset').value =
       Number(vehicle.userData.lane || 0).toFixed(2);
+  }
+  const config = trafficConfigs[vehicle.userData.trafficConfigIndex];
+  const vehicleIndex = vehicle.userData.trafficVehicleIndex;
+  const speedLimitInput = $('selectedVehicleSpeedLimit');
+  const speedLimitButton = $('btnApplySelectedVehicleSpeed');
+  const maxSpeedKmh = 180;
+  speedLimitInput.max = String(maxSpeedKmh);
+  speedLimitInput.disabled = vehicleMonitorMode || !config;
+  speedLimitButton.hidden = vehicleMonitorMode || !config;
+  if (syncSpeedLimit) {
+    const speedOverride = Number(config?.speedOverrides?.[vehicleIndex]);
+    const configuredLimit = Number(vehicle.userData.speedLimitMps) * 3.6;
+    const speedLimit = Number.isFinite(speedOverride) && speedOverride >= 1
+      ? speedOverride
+      : configuredLimit;
+    speedLimitInput.value = Number.isFinite(speedLimit)
+      ? speedLimit.toFixed(1)
+      : maxSpeedKmh.toFixed(1);
   }
   const color = Number(vehicle.userData.trafficColor || 0).toString(16).padStart(6, '0');
   $('selectedVehicleColor').textContent = `#${color}`;
@@ -15393,10 +16827,71 @@ function selectedObjectMaterialColorInputValue(component, meshes, materialKey) {
   return materialColorInputValue(component?.color ?? firstObjectMaterialColor(meshes));
 }
 
+function selectedObjectRenderableComponents(object) {
+  const components = [];
+  const visit = current => {
+    if (components.length >= 101) return;
+    if (current.isMesh || current.isLine || current.isLineSegments || current.isPoints) {
+      components.push(current);
+    }
+    current.children?.forEach(visit);
+  };
+  visit(object);
+  return {
+    components: components.slice(0, 100),
+    truncated: components.length > 100
+  };
+}
+
+function renderSelectedObjectComponents(object, components, truncated) {
+  const container = $('selectedObjectComponents');
+  const rows = $('selectedObjectComponentRows');
+  rows.replaceChildren();
+  if (!components.length) {
+    container.hidden = true;
+    return;
+  }
+  components.forEach((component, index) => {
+    const row = document.createElement('div');
+    row.className = 'selected-element-property-row';
+    const name = document.createElement('span');
+    name.textContent = component.name || `${component.type} ${index + 1}`;
+    const details = document.createElement('span');
+    const vertexCount = component.geometry?.attributes?.position?.count;
+    const triangleCount = component.isMesh && vertexCount
+      ? Math.round((component.geometry.index?.count || vertexCount) / 3)
+      : null;
+    const materialNames = (Array.isArray(component.material)
+      ? component.material
+      : [component.material])
+      .map(material => material?.name)
+      .filter(Boolean);
+    details.textContent = [
+      component.isMesh ? 'Malla' :
+        component.isLineSegments ? 'Segmentos de línea' :
+          component.isLine ? 'Línea' : 'Puntos',
+      component.geometry?.type,
+      vertexCount ? `${vertexCount} vértices` : '',
+      triangleCount ? `${triangleCount} triángulos` : '',
+      materialNames.join(', ')
+    ].filter(Boolean).join(' · ');
+    row.append(name, details);
+    rows.append(row);
+  });
+  if (truncated) {
+    const note = document.createElement('small');
+    note.textContent = 'Se muestran los primeros 100 componentes.';
+    rows.append(note);
+  }
+  container.hidden = false;
+}
+
 function renderSelectedObjectProperties(object) {
   const vehicle = trafficVehicleSelectionFor(object);
   $('selectedVehicleProperties').hidden = !vehicle;
   $('selectedObjectProperties').hidden = Boolean(vehicle);
+  const { components, truncated } = selectedObjectRenderableComponents(object);
+  renderSelectedObjectComponents(object, components, truncated);
   const materialSelect = $('selectedObjectMaterial');
   const materialColorInput = $('selectedObjectMaterialColor');
   const materialField = $('selectedObjectMaterialField') ||
@@ -15458,9 +16953,45 @@ function renderSelectedObjectProperties(object) {
   const propertyEntries = properties && typeof properties === 'object' && !Array.isArray(properties)
     ? Object.entries(properties)
     : [];
+  const commonProperties = [
+    ['Tipo', object.userData?.codeType || object.type || 'Objeto'],
+    ['Visibilidad efectiva', isEffectivelyVisible(object) ? 'Visible' : 'Oculto'],
+    ['Componentes renderizables', components.length + (truncated ? '+' : '')]
+  ];
+  if (object.geometry?.type) commonProperties.push(['Geometría', object.geometry.type]);
+  if (object.geometry?.attributes?.position?.count) {
+    commonProperties.push([
+      'Vértices',
+      object.geometry.attributes.position.count
+    ]);
+  }
+  commonProperties.forEach(([key, value]) => {
+    if (!propertyEntries.some(([entryKey]) => entryKey === key)) {
+      propertyEntries.push([key, value]);
+    }
+  });
   const source = object?.userData?.source;
   if (source && !propertyEntries.some(([key]) => key === 'Fuente')) {
     propertyEntries.unshift(['Fuente', source]);
+  }
+  const surveyPointGroup = object.userData?.surveyPointGroupKey
+    ? surveyPointGroups.find(group => group.key === object.userData.surveyPointGroupKey)
+    : null;
+  const surveyPoint = surveyPointGroup?.points?.[object.userData.surveyPointIndex];
+  if (surveyPoint) {
+    [
+      ['Grupo de puntos', surveyPointGroup.name],
+      ['ID del punto', surveyPoint.id],
+      ['Este (m)', surveyPoint.x],
+      ['Norte (m)', surveyPoint.y],
+      ['Elevación (m)', surveyPoint.z],
+      ['Descripción', surveyPoint.description]
+    ].forEach(([key, value]) => {
+      if (value !== undefined && value !== null &&
+          !propertyEntries.some(([entryKey]) => entryKey === key)) {
+        propertyEntries.push([key, value]);
+      }
+    });
   }
   propertyEntries.forEach(([label, value]) => {
     if (value === undefined || value === null || value === '') return;
@@ -15550,14 +17081,81 @@ function setCameraProjection(mode, recordHistory = true) {
 }
 
 let activeCameraView = 'Custom';
+const viewportViewStorageKey = 'miu-viewport-view';
 let trafficCameraInitialized = false;
 const trafficCameraLookTarget = new THREE.Vector3();
+const alignmentPlanOverlayState = new WeakMap();
+function updateAlignmentPlanVisibility() {
+  const isPlanView = activeCameraView === 'Top';
+  [drive.line, ...importedAlignmentLines].forEach(line => {
+    if (!line?.material) return;
+    if (isPlanView) {
+      if (!alignmentPlanOverlayState.has(line)) {
+        const state = {
+          renderOrder: line.renderOrder,
+          overlayRenderOrder: Math.max(line.renderOrder, 20),
+          depthTest: line.material.depthTest,
+          depthWrite: line.material.depthWrite,
+          transparent: line.material.transparent
+        };
+        alignmentPlanOverlayState.set(line, state);
+        line.renderOrder = state.overlayRenderOrder;
+      }
+      line.material.depthTest = false;
+      line.material.depthWrite = false;
+      line.material.transparent = true;
+    } else {
+      const state = alignmentPlanOverlayState.get(line);
+      if (state) {
+        if (line.renderOrder === state.overlayRenderOrder) {
+          line.renderOrder = state.renderOrder;
+        }
+        line.material.depthTest = state.depthTest;
+        line.material.depthWrite = state.depthWrite;
+        line.material.transparent = state.transparent;
+        alignmentPlanOverlayState.delete(line);
+      } else {
+        line.material.depthTest = true;
+      }
+    }
+    line.material.needsUpdate = true;
+  });
+}
+
 const trafficCameraLabels = {
   chase: 'Trasera 3/4',
   side: 'Lateral - ruedas',
   wheel: 'Rueda delantera'
 };
+
+function persistPreferredCameraView(view) {
+  try {
+    if (view === 'custom') {
+      window.localStorage.removeItem(viewportViewStorageKey);
+    } else {
+      window.localStorage.setItem(viewportViewStorageKey, view);
+    }
+  } catch (error) {
+    setStatus(`No se pudo guardar la vista: ${error.message}`);
+  }
+}
+
+function restorePreferredCameraView() {
+  let savedView;
+  try {
+    savedView = window.localStorage.getItem(viewportViewStorageKey);
+  } catch (error) {
+    setStatus(`No se pudo recuperar la vista guardada: ${error.message}`);
+    return;
+  }
+  const view = standardCameraViews[savedView];
+  if (view) applyNamedCameraView(view, view.label);
+}
+
 function updateViewportViewLabel() {
+  if (activeTopPlanCommand && activeCameraView !== 'Top') {
+    cancelTopPlanAlignmentCommand();
+  }
   const label = $('viewportViewLabel');
   if (label) label.textContent = activeCameraView;
   const currentView = Object.entries(standardCameraViews)
@@ -15578,6 +17176,7 @@ function updateViewportViewLabel() {
     const bearing = THREE.MathUtils.radToDeg(Math.atan2(offset.x, -offset.z));
     compassIndicator.style.setProperty('--compass-bearing', `${bearing}deg`);
   }
+
 }
 
 function setTrafficCameraMode(mode, recordHistory = true) {
@@ -15607,6 +17206,7 @@ function setTrafficCameraMode(mode, recordHistory = true) {
       orbitControls.update();
       setActiveMode('orbit');
       activeCameraView = 'Custom';
+      updateAlignmentPlanVisibility();
     }
     if (recordHistory && before) {
       recordCameraHistoryAction('Cámara libre del vehículo', before);
@@ -15623,6 +17223,7 @@ function setTrafficCameraMode(mode, recordHistory = true) {
   if (manualControls.isLocked) manualControls.unlock();
   setActiveMode('vehicle');
   activeCameraView = trafficCameraLabels[mode];
+  updateAlignmentPlanVisibility();
   if (recordHistory && before) {
     recordCameraHistoryAction(`Cámara ${trafficCameraLabels[mode]}`, before);
   }
@@ -15646,10 +17247,18 @@ function setActiveMode(mode) {
   $('btnOrbit').classList.toggle('active', mode === 'orbit');
   $('btnWalk').classList.toggle('active', mode === 'walk');
   $('btnDrive').classList.toggle('active', mode === 'drive');
+  syncCrosshairVisibility();
   setToolbarButtonState('hudOrbit', mode === 'orbit');
   setToolbarButtonState('hudWalk', mode === 'walk');
   setToolbarButtonState('hudDrive', mode === 'drive');
   syncDriveSpeedControl();
+}
+
+function syncCrosshairVisibility() {
+  const crosshair = $('crosshair');
+  if (crosshair) {
+    crosshair.hidden = !manualControls.isLocked;
+  }
 }
 
 function syncDriveSpeedControl() {
@@ -15784,13 +17393,14 @@ function fitCameraToBox(box, minimumDistance = 20, preserveView = false) {
   orbitControls.update();
 }
 
-function visibleSceneBounds() {
+function visibleSceneBounds(excludedObjects = null) {
   const bounds = new THREE.Box3();
   const includeFarAreas = $('chkFarAreas')?.checked ?? false;
   scene.updateMatrixWorld(true);
   scene.traverse(object => {
     if ((!object.isMesh && !object.isLine && !object.isPoints) ||
-      object === sky || object === selectionHelper || object === hoverHelper) return;
+      object === sky || object === selectionHelper || object === hoverHelper ||
+      excludedObjects?.has(object)) return;
     for (let parent = object; parent && parent !== scene; parent = parent.parent) {
       if (!parent.visible) return;
     }
@@ -15838,9 +17448,9 @@ function toggleViewportMenu(menuId, buttonId) {
   $(buttonId).setAttribute('aria-expanded', String(!menu.hidden));
 }
 
-function applyNamedCameraView(view, label) {
+function applyNamedCameraView(view, label, recordHistory = true, announce = true) {
   finishCameraHistoryAction();
-  const before = captureCameraHistoryState();
+  const before = recordHistory ? captureCameraHistoryState() : null;
   if (!orbitControls.enabled) enableOrbitMode(true);
   drive.pause();
   drive.follow = false;
@@ -15854,14 +17464,19 @@ function applyNamedCameraView(view, label) {
   camera.lookAt(target);
   orbitControls.update();
   activeCameraView = label;
+  updateAlignmentPlanVisibility();
+  persistPreferredCameraView(
+    Object.entries(standardCameraViews)
+      .find(([, standardView]) => standardView === view)?.[0] || 'custom'
+  );
   updateViewportViewLabel();
-  recordCameraHistoryAction(`Vista ${label}`, before);
-  setStatus(`Vista ${label} aplicada.`);
+  if (recordHistory) recordCameraHistoryAction(`Vista ${label}`, before);
+  if (announce) setStatus(`Vista ${label} aplicada.`);
 }
 
 const standardCameraViews = {
-  top: { label: 'Top', direction: new THREE.Vector3(0, 1, 0), up: new THREE.Vector3(0, 0, 1) },
-  bottom: { label: 'Bottom', direction: new THREE.Vector3(0, -1, 0), up: new THREE.Vector3(0, 0, 1) },
+  top: { label: 'Top', direction: new THREE.Vector3(0, 1, 0), up: new THREE.Vector3(0, 0, -1) },
+  bottom: { label: 'Bottom', direction: new THREE.Vector3(0, -1, 0), up: new THREE.Vector3(0, 0, -1) },
   left: { label: 'Left', direction: new THREE.Vector3(-1, 0, 0), up: new THREE.Vector3(0, 1, 0) },
   right: { label: 'Right', direction: new THREE.Vector3(1, 0, 0), up: new THREE.Vector3(0, 1, 0) },
   front: { label: 'Front', direction: new THREE.Vector3(0, 0, 1), up: new THREE.Vector3(0, 1, 0) },
@@ -15901,6 +17516,7 @@ function refreshSavedCameraViews() {
       orbitControls.target.copy(view.target);
       orbitControls.update();
       activeCameraView = view.name || `View ${index + 1}`;
+      updateAlignmentPlanVisibility();
       updateViewportViewLabel();
       recordCameraHistoryAction(`Vista ${activeCameraView}`, before);
       closeViewportMenus();
@@ -15916,6 +17532,7 @@ function refreshSavedCameraViews() {
       const [removed] = cameraKeys.splice(index, 1);
       if (activeCameraView === removed?.name) {
         activeCameraView = 'Custom';
+        updateAlignmentPlanVisibility();
         updateViewportViewLabel();
       }
       refreshSavedCameraViews();
@@ -16117,6 +17734,8 @@ if (viewcubeCompass) {
     camera.lookAt(orbitControls.target);
     orbitControls.update();
     activeCameraView = 'Custom';
+    updateAlignmentPlanVisibility();
+    persistPreferredCameraView('custom');
     updateViewportViewLabel();
   });
   const finishCompassDrag = event => {
@@ -16184,6 +17803,7 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !$('viewportViewMenu').hidden) closeViewportMenus();
 }, true);
 refreshSavedCameraViews();
+restorePreferredCameraView();
 updateViewportViewLabel();
 updateViewportProjectionMenu();
 setViewportVisualStyle(activeVisualStyle);
@@ -16311,6 +17931,8 @@ function updateZoomWindowPointer(event) {
       previousZoomState = interaction.before;
       recordCameraHistoryAction('Zoom Window', interaction.before);
       activeCameraView = 'Custom';
+      updateAlignmentPlanVisibility();
+      persistPreferredCameraView('custom');
       updateViewportViewLabel();
       setStatus('Zoom por ventana completado.');
     }
@@ -16483,9 +18105,7 @@ function updateCorridorComponentSelectionButtons() {
 
 function clearCorridorComponentSelection() {
   if (selectionHelper?.userData.corridorComponentSelection) {
-    scene.remove(selectionHelper);
-    selectionHelper.geometry?.dispose();
-    selectionHelper.material?.dispose();
+    disposeHelper(selectionHelper);
     selectionHelper = null;
     if (surveyPointSelectionMesh) surveyPointSelectionMesh.visible = false;
   }
@@ -16507,9 +18127,7 @@ function refreshCorridorComponentSelection() {
     return;
   }
   if (selectionHelper?.userData.corridorComponentSelection) {
-    scene.remove(selectionHelper);
-    selectionHelper.geometry?.dispose();
-    selectionHelper.material?.dispose();
+    disposeHelper(selectionHelper);
   }
   selectionHelper = new THREE.Box3Helper(bounds, 0xffc857);
   selectionHelper.userData.selection = true;
@@ -16570,18 +18188,20 @@ function updateSkyForBox(box) {
 
 function clearSelection() {
   closeSelectionCandidates();
+  closeSelectionContextMenu();
   clearHoverSelection();
   clearCorridorComponentSelection();
-  if (selectionHelper) {
-    scene.remove(selectionHelper);
-    selectionHelper.geometry?.dispose();
-    selectionHelper.material?.dispose();
-  }
+  clearSelectionHelpers();
+  selectedObjects.clear();
   selectionHelper = null;
   selectedObject = null;
   $('selectionInfo').textContent = 'Ninguno.';
+  $('selectedObjectActions').hidden = true;
+  $('selectedObjectActions').replaceChildren();
   $('selectedObjectProperties').hidden = true;
   $('selectedVehicleProperties').hidden = true;
+  $('selectedObjectComponents').hidden = true;
+  $('selectedObjectComponentRows').replaceChildren();
   $('selectedRoadMarkingProperties').hidden = true;
   $('selectedRoadsideAssetProperties').hidden = true;
   $('btnUpdateRoadsideAsset').hidden = true;
@@ -16603,6 +18223,12 @@ function deleteSelectedObject() {
   }
   if (isToolspaceObjectLocked(selectedObject)) {
     setStatus('El elemento está bloqueado. Desbloquéalo desde Toolspace para eliminarlo.');
+    return;
+  }
+  if (!canDeleteSelectedObjectFromContextMenu(selectedObject)) {
+    setStatus(
+      `No hay una operación de eliminación segura para "${selectionObjectLabel(selectedObject)}".`
+    );
     return;
   }
 
@@ -16774,6 +18400,8 @@ function selectObject(object, refreshProperties = true) {
   closeSelectionCandidates();
   clearHoverSelection();
   clearCorridorComponentSelection();
+  clearSelectionHelpers();
+  selectedObjects.clear();
   if (surveyPointSelectionMesh && !object.userData?.surveyPointSelection) {
     surveyPointSelectionMesh.visible = false;
   }
@@ -16783,17 +18411,12 @@ function selectObject(object, refreshProperties = true) {
   $('panelRestore').hidden = true;
   $('panelRestore').setAttribute('aria-expanded', 'true');
   updatePanelWindowControls();
-  if (selectionHelper) {
-    scene.remove(selectionHelper);
-    selectionHelper.geometry?.dispose();
-    selectionHelper.material?.dispose();
-  }
+  selectionHelper = createObjectSelectionHelper(object, 0x00aaff);
+  selectedObjects.add(object);
+  selectionHelpers.set(object, selectionHelper);
+  selectionHelperObjects.add(selectionHelper);
+  scene.add(selectionHelper);
   const box = new THREE.Box3().setFromObject(object);
-  if (!box.isEmpty()) {
-    selectionHelper = new THREE.Box3Helper(box, 0x00ffff);
-    selectionHelper.userData.selection = true;
-    scene.add(selectionHelper);
-  }
   const triangles = object.geometry?.attributes?.position
     ? (object.geometry.index ? object.geometry.index.count / 3 : object.geometry.attributes.position.count / 3)
     : null;
@@ -16808,8 +18431,7 @@ function selectObject(object, refreshProperties = true) {
     `<b>${safeName}</b><br>` +
     `Coord. reales E/N/Z: ${real.easting.toFixed(3)}, ${real.northing.toFixed(3)}, ${real.elevation.toFixed(3)}<br>` +
     `Dimensiones reales: ${size.x.toFixed(1)} x ${(size.y / CONFIG.vertExag).toFixed(1)} x ${size.z.toFixed(1)} m<br>` +
-    (triangles ? `Triangulos: ${Math.round(triangles)}<br>` : '') +
-    `<button id="btnFitSelection" type="button">Enfocar objeto</button>`;
+    (triangles ? `Triangulos: ${Math.round(triangles)}` : '');
   if (refreshProperties) renderSelectedObjectProperties(object);
   const roadsideAssetId = object.userData?.roadsideAssetId;
   const roadsideConfig = roadsideAssetConfigs.find(config => config.id === roadsideAssetId);
@@ -16819,6 +18441,7 @@ function selectObject(object, refreshProperties = true) {
     loadRoadsideAssetEditor(roadsideConfig);
     $('selectedRoadsideAssetProperties').scrollIntoView({ block: 'nearest' });
   }
+
   const roadMarking = object.userData?.roadMarkingId
     ? object
     : object.children?.find(child => child.userData?.roadMarkingId);
@@ -16830,21 +18453,782 @@ function selectObject(object, refreshProperties = true) {
       roadMarkingProperties.scrollIntoView({ block: 'nearest' });
     }
   }
-  $('btnFitSelection').addEventListener('click', () => {
-    enableOrbitMode(true);
-    fitCameraToObject(selectedObject);
+  renderSelectedObjectActions(object);
+}
+
+function clearSelectionHelpers() {
+  selectionHelpers.forEach(helper => disposeHelper(helper));
+  selectionHelpers.clear();
+  selectionHelperObjects.clear();
+  selectionHelper = null;
+}
+
+function refreshSelectionHelpers() {
+  const primary = selectedObject;
+  clearSelectionHelpers();
+  selectedObjects.forEach(object => {
+    const helper = addSelectionHelper(object);
+    if (object === primary) selectionHelper = helper;
   });
+}
+
+function sceneRootForObject(object) {
+  let root = object;
+  while (root?.parent && root.parent !== scene) root = root.parent;
+  return root?.parent === scene ? root : null;
+}
+
+function selectedSceneRoots() {
+  const objects = selectedObjects.size
+    ? [...selectedObjects]
+    : selectedObject ? [selectedObject] : [];
+  return Array.from(new Set(objects.map(sceneRootForObject).filter(Boolean)));
+}
+
+function objectRenderOrderEntries(root) {
+  const entries = [];
+  root.traverse(object => {
+    if (object.isMesh || object.isLine || object.isLineSegments || object.isPoints) {
+      entries.push(object);
+    }
+  });
+  return entries;
+}
+
+function reorderSceneChildren(roots, action) {
+  const selected = new Set(roots);
+  const original = scene.children.slice();
+  const selectedInOriginal = original.filter(object => selected.has(object));
+  const remaining = original.filter(object => !selected.has(object));
+  let nextOrder;
+  if (action === 'front') {
+    nextOrder = [...remaining, ...selectedInOriginal];
+  } else if (action === 'back') {
+    nextOrder = [...selectedInOriginal, ...remaining];
+  } else {
+    const selectedIndexes = original
+      .map((object, index) => selected.has(object) ? index : -1)
+      .filter(index => index >= 0);
+    if (action === 'forward') {
+      const lastIndex = Math.max(...selectedIndexes);
+      const nextNonSelected = original.slice(lastIndex + 1)
+        .find(object => !selected.has(object));
+      const insertIndex = nextNonSelected
+        ? remaining.indexOf(nextNonSelected) + 1
+        : remaining.length;
+      nextOrder = [
+        ...remaining.slice(0, insertIndex),
+        ...selectedInOriginal,
+        ...remaining.slice(insertIndex)
+      ];
+    } else {
+      const firstIndex = Math.min(...selectedIndexes);
+      const previousNonSelected = original.slice(0, firstIndex)
+        .reverse()
+        .find(object => !selected.has(object));
+      const insertIndex = previousNonSelected
+        ? remaining.indexOf(previousNonSelected)
+        : 0;
+      nextOrder = [
+        ...remaining.slice(0, insertIndex),
+        ...selectedInOriginal,
+        ...remaining.slice(insertIndex)
+      ];
+    }
+  }
+  scene.children.splice(0, scene.children.length, ...nextOrder);
+}
+
+function setSelectedObjectDrawOrder(action) {
+  const roots = selectedSceneRoots();
+  if (!roots.length) {
+    setStatus('Selecciona uno o más objetos para cambiar su orden.');
+    return;
+  }
+  const beforeSceneOrder = scene.children.slice();
+  const beforeRenderOrders = new Map();
+  scene.traverse(object => beforeRenderOrders.set(object, object.renderOrder));
+
+  const selectedEntries = roots.flatMap(objectRenderOrderEntries);
+  const allEntries = [];
+  scene.traverse(object => {
+    if (object.isMesh || object.isLine || object.isLineSegments || object.isPoints) {
+      allEntries.push(object);
+    }
+  });
+  const selectedOrders = selectedEntries.map(object => object.renderOrder);
+  const allOrders = allEntries.map(object => object.renderOrder);
+  const beforeDepthStates = new Map();
+  selectedEntries.forEach(object => {
+    const materials = Array.isArray(object.material)
+      ? object.material
+      : [object.material];
+    materials.filter(Boolean).forEach(material => {
+      beforeDepthStates.set(material, {
+        depthTest: material.depthTest,
+        depthWrite: material.depthWrite
+      });
+    });
+  });
+  const selectedMin = Math.min(...selectedOrders);
+  const selectedMax = Math.max(...selectedOrders);
+  let targetOrder;
+  if (action === 'front') targetOrder = Math.max(...allOrders) + 1;
+  else if (action === 'back') targetOrder = Math.min(...allOrders) - 1;
+  else if (action === 'forward') {
+    const next = allOrders.filter(order => order > selectedMax)
+      .sort((a, b) => a - b)[0];
+    targetOrder = Number.isFinite(next)
+      ? next - 0.001
+      : Math.max(...allOrders) + 1;
+  } else {
+    const previous = allOrders.filter(order => order < selectedMin)
+      .sort((a, b) => b - a)[0];
+    targetOrder = Number.isFinite(previous)
+      ? previous + 0.001
+      : Math.min(...allOrders) - 1;
+  }
+  selectedEntries.forEach(object => {
+    object.renderOrder = targetOrder;
+  });
+  const forceOnTop = action === 'front' || action === 'forward';
+  selectedEntries.forEach(object => {
+    const materials = Array.isArray(object.material)
+      ? object.material
+      : [object.material];
+    materials.filter(Boolean).forEach(material => {
+      material.depthTest = !forceOnTop;
+      material.depthWrite = !forceOnTop;
+      material.needsUpdate = true;
+    });
+  });
+  roots.forEach(root => {
+    root.renderOrder = targetOrder;
+  });
+  reorderSceneChildren(roots, action);
+
+  const afterSceneOrder = scene.children.slice();
+  const afterRenderOrders = new Map();
+  scene.traverse(object => afterRenderOrders.set(object, object.renderOrder));
+  const afterDepthStates = new Map();
+  selectedEntries.forEach(object => {
+    const materials = Array.isArray(object.material)
+      ? object.material
+      : [object.material];
+    materials.filter(Boolean).forEach(material => {
+      afterDepthStates.set(material, {
+        depthTest: material.depthTest,
+        depthWrite: material.depthWrite
+      });
+    });
+  });
+  pushUndoAction({
+    label: action === 'front'
+      ? 'traer objetos al frente'
+      : action === 'back'
+        ? 'enviar objetos atrás'
+        : action === 'forward'
+          ? 'traer objetos adelante'
+          : 'enviar objetos detrás',
+    undo: () => {
+      scene.children.splice(0, scene.children.length, ...beforeSceneOrder);
+      beforeRenderOrders.forEach((order, object) => {
+        object.renderOrder = order;
+      });
+      beforeDepthStates.forEach((state, material) => {
+        material.depthTest = state.depthTest;
+        material.depthWrite = state.depthWrite;
+        material.needsUpdate = true;
+      });
+    },
+    redo: () => {
+      scene.children.splice(0, scene.children.length, ...afterSceneOrder);
+      afterRenderOrders.forEach((order, object) => {
+        object.renderOrder = order;
+      });
+      afterDepthStates.forEach((state, material) => {
+        material.depthTest = state.depthTest;
+        material.depthWrite = state.depthWrite;
+        material.needsUpdate = true;
+      });
+    }
+  });
+  setStatus(action === 'front'
+    ? 'Objetos traídos al frente.'
+    : action === 'back'
+      ? 'Objetos enviados al fondo.'
+      : action === 'forward'
+        ? 'Objetos movidos un nivel hacia delante.'
+        : 'Objetos movidos un nivel hacia atrás.');
+}
+
+function addSelectionHelper(object, color = 0x00aaff) {
+  const helper = createObjectSelectionHelper(object, color);
+  selectionHelpers.set(object, helper);
+  selectionHelperObjects.add(helper);
+  scene.add(helper);
+  return helper;
+}
+
+function updateMultiSelectionSummary() {
+  const count = selectedObjects.size;
+  if (!count) {
+    clearSelection();
+    return;
+  }
+  const primaryName = selectionObjectLabel(selectedObject);
+  const preview = $('selectionInfo');
+  if (count === 1) {
+    preview.innerHTML = `<b>${primaryName}</b><br>${count} objeto seleccionado`;
+  } else {
+    preview.innerHTML =
+      `<b>${primaryName}</b><br>${count} objetos seleccionados<br>` +
+      `<button id="btnFitSelection" type="button">Enfocar selección</button>`;
+  }
+  const fitButton = $('btnFitSelection');
+  fitButton?.addEventListener('click', () => {
+    const bounds = new THREE.Box3();
+    selectedObjects.forEach(object => bounds.expandByObject(object));
+    if (!bounds.isEmpty()) fitCameraToBox(bounds);
+  });
+  renderSelectedObjectActions(count === 1 ? selectedObject : null);
+}
+
+function addObjectToSelection(object) {
+  if (!object) return;
+  if (!selectedObject) {
+    selectObject(object);
+    return;
+  }
+  if (selectedObjects.has(object)) return;
+  if (isToolspaceObjectLocked(object)) {
+    setStatus('El elemento está bloqueado. Desbloquéalo desde Toolspace para seleccionarlo.');
+    return;
+  }
+  selectedObjects.add(object);
+  addSelectionHelper(object);
+  updateMultiSelectionSummary();
+}
+
+function toggleObjectInSelection(object) {
+  if (!object) return;
+  if (!selectedObjects.has(object)) {
+    addObjectToSelection(object);
+    return;
+  }
+  const helper = selectionHelpers.get(object);
+  if (helper) {
+    disposeHelper(helper);
+    selectionHelpers.delete(object);
+    selectionHelperObjects.delete(helper);
+  }
+  selectedObjects.delete(object);
+  if (selectedObject === object) {
+    selectedObject = selectedObjects.values().next().value || null;
+    selectionHelper = selectedObject ? selectionHelpers.get(selectedObject) || null : null;
+    if (selectedObject) {
+      renderSelectedObjectProperties(selectedObject);
+      updateMultiSelectionSummary();
+    } else {
+      clearSelection();
+    }
+  } else {
+    updateMultiSelectionSummary();
+  }
+}
+
+function selectObjectWithModifiers(object, event) {
+  if (!object) return;
+  if (event?.ctrlKey || event?.metaKey) {
+    toggleObjectInSelection(object);
+  } else if (event?.shiftKey) {
+    addObjectToSelection(object);
+  } else {
+    selectObject(object);
+  }
+}
+
+function viewportTransformPlane(center) {
+  const normal = camera.getWorldDirection(new THREE.Vector3());
+  return new THREE.Plane().setFromNormalAndCoplanarPoint(normal, center);
+}
+
+function viewportTransformPoint(event, plane) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  return raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+}
+
+function startViewportTransformDrag(event) {
+  if (viewportTransformMode === 'select' ||
+      event.button !== 0 ||
+      !selectedObjects.size) return;
+  const { targets } = getSceneSelectionTargets(event);
+  const target = targets.find(item => selectedObjects.has(item.object));
+  if (!target) return;
+  const center = new THREE.Box3().setFromObject(selectedObject).getCenter(
+    new THREE.Vector3()
+  );
+  const plane = viewportTransformPlane(center);
+  const startPoint = viewportTransformPoint(event, plane);
+  if (!startPoint) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  viewportTransformDrag = {
+    mode: viewportTransformMode,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastX: event.clientX,
+    lastY: event.clientY,
+    startPoint,
+    lastPoint: startPoint.clone(),
+    plane,
+    before: new Map([...selectedObjects].map(object => [
+      object,
+      {
+        position: object.position.clone(),
+        rotation: object.rotation.clone(),
+        scale: object.scale.clone()
+      }
+    ]))
+  };
+  renderer.domElement.setPointerCapture(event.pointerId);
+  renderer.domElement.style.cursor =
+    viewportTransformMode === 'translate'
+      ? 'move'
+      : viewportTransformMode === 'rotate'
+        ? 'crosshair'
+        : 'nwse-resize';
+}
+
+function applyViewportTransformDrag(event) {
+  const drag = viewportTransformDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (drag.mode === 'translate') {
+    const point = viewportTransformPoint(event, drag.plane);
+    if (!point) return;
+    const delta = point.clone().sub(drag.lastPoint);
+    selectedObjects.forEach(object => object.position.add(delta));
+    drag.lastPoint.copy(point);
+  } else {
+    const deltaX = event.clientX - drag.lastX;
+    const deltaY = event.clientY - drag.lastY;
+    if (drag.mode === 'rotate') {
+      selectedObjects.forEach(object => {
+        object.rotation.x += deltaY * 0.01;
+        object.rotation.y += deltaX * 0.01;
+      });
+    } else {
+      const factor = Math.max(0.01, 1 + (deltaX - deltaY) * 0.005);
+      selectedObjects.forEach(object => object.scale.multiplyScalar(factor));
+    }
+    drag.lastX = event.clientX;
+    drag.lastY = event.clientY;
+  }
+  selectedObjects.forEach(object => object.updateMatrixWorld(true));
+  refreshSelectionHelpers();
+}
+
+function finishViewportTransformDrag(event) {
+  const drag = viewportTransformDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (renderer.domElement.hasPointerCapture(event.pointerId)) {
+    renderer.domElement.releasePointerCapture(event.pointerId);
+  }
+  viewportTransformDrag = null;
+  suppressSceneClick = true;
+  renderer.domElement.style.cursor = '';
+  const after = new Map([...selectedObjects].map(object => [
+    object,
+    {
+      position: object.position.clone(),
+      rotation: object.rotation.clone(),
+      scale: object.scale.clone()
+    }
+  ]));
+  const changed = [...drag.before].some(([object, before]) =>
+    objectTransformChanged(before, after.get(object))
+  );
+  if (changed) {
+    pushUndoAction({
+      label: drag.mode === 'translate'
+        ? 'mover objeto'
+        : drag.mode === 'rotate'
+          ? 'rotar objeto'
+          : 'escalar objeto',
+      undo: () => {
+        drag.before.forEach((transform, object) =>
+          restoreObjectTransform(object, transform)
+        );
+        refreshSelectionHelpers();
+      },
+      redo: () => {
+        after.forEach((transform, object) =>
+          restoreObjectTransform(object, transform)
+        );
+        refreshSelectionHelpers();
+      }
+    });
+  }
+  if (selectedObject) renderSelectedObjectProperties(selectedObject);
+  setStatus(changed
+    ? `${drag.mode === 'translate'
+      ? 'Movimiento'
+      : drag.mode === 'rotate'
+        ? 'Rotación'
+        : 'Escala'} aplicado.`
+    : 'No hubo cambios.');
 }
 
 function selectionObjectLabel(object) {
   return String(object?.name || object?.userData?.name || object?.type || 'Objeto');
 }
 
+function closeSelectionContextMenu() {
+  const menu = $('selectionContextMenu');
+  if (menu) menu.hidden = true;
+}
+
+function focusSelectedObjectProperties(edit = false) {
+  if (!selectedObject) return;
+  $('panel').hidden = false;
+  $('panel').classList.remove('minimized');
+  $('panelRestore').hidden = true;
+  updatePanelWindowControls();
+  const vehicle = trafficVehicleSelectionFor(selectedObject);
+  const section = vehicle
+    ? $('selectedVehicleProperties')
+    : $('selectedObjectProperties');
+  section.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (edit && !vehicle &&
+      !selectedObject.userData?.surveyPointSelection) {
+    $('selectedPositionX').focus({ preventScroll: true });
+  }
+  setStatus(edit
+    ? `Edita las propiedades de "${selectionObjectLabel(selectedObject)}" en el panel.`
+    : `Propiedades de "${selectionObjectLabel(selectedObject)}" visibles en el panel.`);
+}
+
+function editSelectedSceneObject() {
+  if (!selectedObject) return;
+  if (selectedObject === drive.line) {
+    if (activeAlignment?.planCreated) startTopPlanAlignmentEdit();
+    else if (activeAlignment) openAlignmentStyleDialog(getAlignmentToolspaceKey(activeAlignment));
+    else focusSelectedObjectProperties(true);
+    return;
+  }
+  const pointGroupKey = selectedObject.userData?.surveyPointGroupKey;
+  if (pointGroupKey) {
+    const group = surveyPointGroups.find(item => item.key === pointGroupKey);
+    if (group) {
+      openSurveyPointEditor(group);
+      return;
+    }
+  }
+  const roadsideAsset = selectedObject.userData?.roadsideAssetId !== undefined;
+  const roadMarking = selectedObject.userData?.roadMarkingId ||
+    selectedObject.children?.find(child => child.userData?.roadMarkingId);
+  const specializedEditor = roadsideAsset
+    ? $('selectedRoadsideAssetProperties')
+    : roadMarking ? $('selectedRoadMarkingProperties') : null;
+  if (specializedEditor) {
+    specializedEditor.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    specializedEditor.querySelector('input, select, button')?.focus({ preventScroll: true });
+    setStatus(`Edita "${selectionObjectLabel(selectedObject)}" en sus propiedades específicas.`);
+    return;
+  }
+  focusSelectedObjectProperties(true);
+}
+
+function selectedSurfacePropertiesEntry(object) {
+  const meshes = [terrainMesh, ...retainedTerrainMeshes].filter(Boolean);
+  const mesh = meshes.find(surface =>
+    surface === object || surface.getObjectById(object.id) === object
+  );
+  if (!mesh) return null;
+  return {
+    kind: 'surface',
+    key: getSurfaceToolspaceKey(mesh),
+    label: mesh.name || 'Superficie sin nombre',
+    isTin: /TIN/i.test(String(mesh.userData?.source || '')),
+    object: mesh
+  };
+}
+
+function canDeleteSelectedObjectFromContextMenu(object) {
+  if (!object || isToolspaceObjectLocked(object) ||
+      object.userData?.surveyPointSelection) return false;
+  if (trafficVehicleSelectionFor(object) ||
+      object.userData?.roadsideAssetId !== undefined ||
+      selectedPlacedSceneModel()) return true;
+
+  for (let current = object; current && current !== scene; current = current.parent) {
+    if (current.userData?.manualRoadMarkingId !== undefined ||
+        current.userData?.roadsideAssetId !== undefined ||
+        roadsideTrees.includes(current) || guardrailGroups.includes(current)) {
+      return true;
+    }
+  }
+  const root = sceneRootForObject(object);
+  return Boolean(root && root === object &&
+    root !== drive.line && root !== terrainMesh && root !== corridorMesh &&
+    root !== surveyPointsRoot && !root.userData?.toolspaceKey &&
+    !root.userData?.toolspaceOwnerKey && !root.userData?.selection &&
+    !root.userData?.contourOverlay);
+}
+
+function selectedObjectActionDefinitions(object = selectedObject, options = {}) {
+  if (!object || object !== selectedObject || selectedObjects.size > 1) return [];
+  const isAlignment = object === drive.line;
+  const isPlanAlignment = isAlignment && Boolean(activeAlignment?.planCreated);
+  const isSurveyPoint = Boolean(object.userData?.surveyPointGroupKey);
+  const actions = [{
+    id: 'edit',
+    label: isPlanAlignment ? 'Editar alineamiento' :
+      isAlignment ? 'Editar estilo de alineamiento' :
+      isSurveyPoint ? 'Editar grupo de puntos' : 'Editar propiedades',
+    action: editSelectedSceneObject
+  }];
+  if (isPlanAlignment) {
+    actions.push({
+      id: 'alignment-style',
+      label: 'Estilo de alineamiento...',
+      action: () => openAlignmentStyleDialog(getAlignmentToolspaceKey(activeAlignment))
+    });
+  }
+  actions.push({
+    id: 'properties',
+    label: 'Ver propiedades',
+    action: () => focusSelectedObjectProperties()
+  });
+  const surfaceEntry = selectedSurfacePropertiesEntry(object);
+  if (surfaceEntry?.isTin) {
+    actions.push({
+      id: 'surface-properties',
+      label: 'Propiedades de superficie...',
+      action: () => openSurfaceProperties(surfaceEntry)
+    });
+  }
+  actions.push({
+    id: 'focus',
+    label: 'Enfocar objeto',
+    action: () => {
+      enableOrbitMode(true);
+      fitCameraToObject(object);
+    }
+  });
+  if (options.includeOverlaps && options.targets?.length > 1) {
+    actions.push({
+      id: 'overlaps',
+      label: 'Elegir elemento superpuesto...',
+      action: () => showSelectionCandidates(
+        options.targets,
+        options.ambiguityDistance,
+        options.event
+      )
+    });
+  }
+  if (selectedObjectClipboardPayload()) {
+    actions.push({
+      id: 'copy',
+      label: 'Copiar',
+      section: 'modify',
+      action: () => void copySelectedObjectToClipboard()
+    });
+  }
+  if (selectedPlacedSceneModel()) {
+    actions.push({
+      id: 'duplicate',
+      label: 'Duplicar',
+      section: 'modify',
+      action: () => void duplicateSelectedObject()
+    });
+  }
+  if (canDeleteSelectedObjectFromContextMenu(object)) {
+    actions.push({
+      id: 'delete',
+      label: 'Eliminar',
+      section: 'modify',
+      danger: true,
+      action: deleteSelectedObject
+    });
+  }
+  return actions;
+}
+
+function renderSelectedObjectActions(object) {
+  const container = $('selectedObjectActions');
+  container.replaceChildren();
+  const actions = selectedObjectActionDefinitions(object);
+  if (!actions.length) {
+    container.hidden = true;
+    return;
+  }
+  actions.forEach(action => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = action.label;
+    button.title = action.label;
+    if (action.danger) button.classList.add('is-danger');
+    button.addEventListener('click', action.action);
+    container.append(button);
+  });
+  container.hidden = false;
+}
+
+function showSelectionContextMenu(event, targets = [], ambiguityDistance = 0) {
+  const menu = $('selectionContextMenu');
+  if (!menu || !selectedObject) return;
+  menu.replaceChildren();
+  const heading = document.createElement('div');
+  heading.className = 'toolspace-context-heading';
+  heading.textContent = selectionObjectLabel(selectedObject);
+  menu.append(heading);
+
+  const addItem = (label, action, options = {}) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('role', 'menuitem');
+    if (options.danger) button.classList.add('is-danger');
+    button.disabled = Boolean(options.disabled);
+    button.textContent = label;
+    button.addEventListener('click', () => {
+      closeSelectionContextMenu();
+      action();
+    });
+    menu.append(button);
+  };
+  const addSeparator = () => {
+    const separator = document.createElement('div');
+    separator.className = 'toolspace-context-separator';
+    separator.setAttribute('role', 'separator');
+    menu.append(separator);
+  };
+  let modifySectionAdded = false;
+  selectedObjectActionDefinitions(selectedObject, {
+    includeOverlaps: true,
+    targets,
+    ambiguityDistance,
+    event
+  }).forEach(action => {
+    if (action.section === 'modify' && !modifySectionAdded) {
+      addSeparator();
+      modifySectionAdded = true;
+    }
+    addItem(action.label, action.action, { danger: action.danger });
+  });
+
+  menu.hidden = false;
+  const left = Math.max(8, Math.min(event.clientX, window.innerWidth - menu.offsetWidth - 8));
+  const top = Math.max(8, Math.min(event.clientY, window.innerHeight - menu.offsetHeight - 8));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  menu.querySelector('button:not(:disabled)')?.focus();
+}
+
+function handleSceneContextMenu(event) {
+  if (activeTopPlanCommand) {
+    event.preventDefault();
+    return;
+  }
+  event.preventDefault();
+  const { targets, ambiguityDistance } = getSceneSelectionTargets(event, true);
+  if (!targets.length) {
+    closeSelectionContextMenu();
+    return;
+  }
+  closeToolspaceContextMenu();
+  closeSelectionContextMenu();
+  closeSelectionCandidates();
+  selectObject(targets[0].object);
+  showSelectionContextMenu(event, targets, ambiguityDistance);
+}
+
 function disposeHelper(helper) {
   if (!helper) return;
   scene.remove(helper);
+  helper.traverse?.(child => {
+    child.geometry?.dispose();
+    const materials = Array.isArray(child.material) ? child.material : [child.material];
+    materials.forEach(material => material?.dispose?.());
+  });
   helper.geometry?.dispose();
   helper.material?.dispose();
+}
+
+function createObjectSelectionHelper(object, color) {
+  const helper = new THREE.Group();
+  helper.name = 'Selección';
+  helper.userData.selection = true;
+  helper.renderOrder = 1000;
+  object.updateMatrixWorld(true);
+
+  const outlineMaterial = new THREE.LineBasicMaterial({
+    color,
+    transparent: true,
+    opacity: 0.95,
+    depthTest: false,
+    depthWrite: false
+  });
+  let outlineCount = 0;
+  object.traverse(current => {
+    if (outlineCount >= 250) return;
+    if (current.isMesh && current.geometry?.attributes?.position) {
+      const triangleCount = current.geometry.index
+        ? current.geometry.index.count / 3
+        : current.geometry.attributes.position.count / 3;
+      if (triangleCount > 120000) return;
+      const overlayMaterial = new THREE.MeshBasicMaterial({
+        color,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2
+      });
+      const outline = new THREE.Mesh(current.geometry.clone(), overlayMaterial);
+      outline.matrix.copy(current.matrixWorld);
+      outline.matrixAutoUpdate = false;
+      outline.renderOrder = 1001;
+      helper.add(outline);
+      outlineCount += 1;
+    } else if ((current.isLine || current.isLineSegments) &&
+               current.geometry?.attributes?.position) {
+      const outline = current.isLineSegments
+        ? new THREE.LineSegments(current.geometry.clone(), outlineMaterial)
+        : new THREE.Line(current.geometry.clone(), outlineMaterial);
+      outline.matrix.copy(current.matrixWorld);
+      outline.matrixAutoUpdate = false;
+      outline.renderOrder = 1001;
+      helper.add(outline);
+      outlineCount += 1;
+    }
+  });
+  helper.userData.hasOutline = outlineCount > 0;
+  if (!outlineCount) {
+    const bounds = new THREE.Box3().setFromObject(object);
+    if (!bounds.isEmpty()) {
+      const boxHelper = new THREE.Box3Helper(bounds, color);
+      boxHelper.material.depthTest = false;
+      boxHelper.material.depthWrite = false;
+      boxHelper.material.transparent = true;
+      boxHelper.material.opacity = 0.9;
+      boxHelper.renderOrder = 1000;
+      helper.add(boxHelper);
+    }
+  }
+  return helper;
 }
 
 function clearHoverSelection() {
@@ -16862,14 +19246,8 @@ function updateHoverSelection(target, event) {
     hoverHelper = null;
     hoveredObject = target;
     if (target && target !== selectedObject) {
-      const bounds = target.userData?.mainBox
-        ? target.userData.mainBox.clone()
-        : new THREE.Box3().setFromObject(target);
-      if (!bounds.isEmpty()) {
-        hoverHelper = new THREE.Box3Helper(bounds, 0xffc857);
-        hoverHelper.userData.selection = true;
-        scene.add(hoverHelper);
-      }
+      hoverHelper = createObjectSelectionHelper(target, 0xffc857);
+      scene.add(hoverHelper);
     }
   }
   const preview = $('selectionPreview');
@@ -16885,8 +19263,10 @@ function updateHoverSelection(target, event) {
   renderer.domElement.style.cursor = 'pointer';
 }
 
-function getSceneSelectionTargets(event) {
-  if (!orbitControls.enabled) return { targets: [], ambiguityDistance: 0 };
+function getSceneSelectionTargets(event, allowInactiveMode = false) {
+  if (!orbitControls.enabled && !allowInactiveMode) {
+    return { targets: [], ambiguityDistance: 0 };
+  }
   const rect = renderer.domElement.getBoundingClientRect();
   if (!rect.width || !rect.height) return { targets: [], ambiguityDistance: 0 };
   pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
@@ -16925,7 +19305,8 @@ function getSceneSelectionTargets(event) {
       return;
     }
     for (let current = hit.object; current && current !== scene; current = current.parent) {
-      if (current === sky || current === selectionHelper || current === hoverHelper ||
+      if (current === sky || selectionHelperObjects.has(current) ||
+        current === selectionHelper || current === hoverHelper ||
         current.userData.selection || current.userData.contourOverlay) return;
     }
     target = hit.object;
@@ -16980,7 +19361,13 @@ function showSelectionCandidates(targets, ambiguityDistance, event) {
     details.className = 'selection-candidate-details';
     details.textContent = `${type} · ${size.x.toFixed(1)} × ${(size.y / CONFIG.vertExag).toFixed(1)} × ${size.z.toFixed(1)} m · ${distance.toFixed(1)} m`;
     button.append(name, details);
-    button.addEventListener('click', () => selectObject(object));
+    button.addEventListener('click', candidateEvent =>
+      selectObjectWithModifiers(object, {
+        ctrlKey: event.ctrlKey || candidateEvent.ctrlKey,
+        metaKey: event.metaKey || candidateEvent.metaKey,
+        shiftKey: event.shiftKey || candidateEvent.shiftKey
+      })
+    );
     list.append(button);
   });
   const dialog = $('selectionCandidates');
@@ -17265,6 +19652,79 @@ function applySelectedVehiclePlacement() {
   setStatus(`Posición de ${vehicle.userData.trafficModelLabel} actualizada.`);
 }
 
+function updateTrafficVehicleSpeedLimit(vehicle) {
+  const config = trafficConfigs[vehicle.userData.trafficConfigIndex];
+  if (!config || !activePath.length) return false;
+  const designSpeedKmh = Number(vehicle.userData.designSpeedMps) * 3.6;
+  const speedLimitKmh = configuredTrafficSpeedKmh(
+    config,
+    vehicle.userData.trafficVehicleIndex,
+    designSpeedKmh
+  );
+  if (!Number.isFinite(speedLimitKmh) || speedLimitKmh < 1) return false;
+  vehicle.userData.speedLimitMps = speedLimitKmh / 3.6;
+  const actualSpeedMps = trafficSimulationMode === 'assisted'
+    ? Math.max(0, vehicle.userData.simulationSpeedMps || 0)
+    : trafficSpeedAtProgress(vehicle, activePath, vehicle.userData.progress);
+  vehicle.userData.realSpeedKmh = actualSpeedMps * 3.6;
+  vehicle.userData.speed = vehicle.userData.pathLength > 0
+    ? actualSpeedMps / vehicle.userData.pathLength * vehicle.userData.direction
+    : 0;
+  updateActiveVehicleInfo(vehicle);
+  return true;
+}
+
+function applySelectedVehicleSpeed() {
+  const vehicle = trafficVehicleSelectionFor(selectedObject);
+  const input = $('selectedVehicleSpeedLimit');
+  if (!vehicle || vehicleMonitorMode) {
+    setStatus('Selecciona un vehículo editable antes de cambiar su velocidad.');
+    return;
+  }
+  const requestedSpeed = Number.parseFloat(input.value);
+  const maximumSpeed = 180;
+  if (!Number.isFinite(requestedSpeed) || requestedSpeed < 1 ||
+      requestedSpeed > maximumSpeed) {
+    input.focus();
+    setStatus(`La velocidad debe estar entre 1 y ${maximumSpeed.toFixed(1)} km/h.`);
+    return;
+  }
+
+  const config = trafficConfigs[vehicle.userData.trafficConfigIndex];
+  const vehicleIndex = vehicle.userData.trafficVehicleIndex;
+  if (!config || !Number.isInteger(vehicleIndex) || vehicleIndex < 0) {
+    setStatus('No se pudo encontrar la configuración del vehículo seleccionado.');
+    return;
+  }
+
+  const before = copyElementConfigs(trafficConfigs);
+  config.speedOverrides = {
+    ...(config.speedOverrides || {}),
+    [vehicleIndex]: requestedSpeed
+  };
+  if (!updateTrafficVehicleSpeedLimit(vehicle)) {
+    trafficConfigs = before;
+    setStatus('No se pudo aplicar la velocidad al vehículo.');
+    return;
+  }
+  const after = copyElementConfigs(trafficConfigs);
+  const restoreSpeeds = snapshot => {
+    trafficConfigs = copyElementConfigs(snapshot);
+    trafficVehicles.forEach(({ group }) => updateTrafficVehicleSpeedLimit(group));
+    renderTrafficConfigList();
+    const currentVehicle = trafficVehicleSelectionFor(selectedObject);
+    if (currentVehicle) updateSelectedVehicleProperties(currentVehicle, false, false, true);
+    updateFollowedVehicleSpeedDisplay();
+  };
+  pushSnapshotUndo('cambiar velocidad del vehículo', before, after, restoreSpeeds);
+  updateSelectedVehicleProperties(vehicle, false, false, true);
+  updateFollowedVehicleSpeedDisplay();
+  setStatus(
+    `Límite de ${vehicle.userData.trafficModelLabel} actualizado a ` +
+    `${requestedSpeed.toFixed(1)} km/h.`
+  );
+}
+
 function isEffectivelyVisible(object) {
   for (let current = object; current; current = current.parent) {
     if (!current.visible) return false;
@@ -17315,16 +19775,8 @@ function handleSceneSelection(event) {
     clearSelection();
     return;
   }
-  if (event.shiftKey) {
-    const selectedIndex = targets.findIndex(target => target.object === selectedObject);
-    const nextTarget = selectedIndex >= 0
-      ? targets[(selectedIndex + 1) % targets.length]
-      : targets[0];
-    selectObject(nextTarget.object);
-    return;
-  }
   if (showSelectionCandidates(targets, ambiguityDistance, event)) return;
-  selectObject(targets[0].object);
+  selectObjectWithModifiers(targets[0].object, event);
 }
 
 function scheduleSceneSelectionPreview(event) {
@@ -17366,6 +19818,43 @@ $('vehicleCameraMode').addEventListener('change', event => {
   setTrafficCameraMode(event.target.value);
 });
 window.addEventListener('keydown', event => {
+  const shortcut = (event.ctrlKey || event.metaKey) &&
+    !event.altKey &&
+    !isTextEntryTarget(event.target);
+  if (shortcut) {
+    const key = event.key.toLowerCase();
+    if (key === 'c') {
+      event.preventDefault();
+      event.stopPropagation();
+      void copySelectedObjectToClipboard();
+      return;
+    }
+    if (key === 'x') {
+      event.preventDefault();
+      event.stopPropagation();
+      void cutSelectedObject();
+      return;
+    }
+    if (key === 'd') {
+      event.preventDefault();
+      event.stopPropagation();
+      void duplicateSelectedObject();
+      return;
+    }
+    if (key === 'z') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.shiftKey) redoApplicationAction();
+      else undoApplicationAction();
+      return;
+    }
+    if (key === 'y') {
+      event.preventDefault();
+      event.stopPropagation();
+      redoApplicationAction();
+      return;
+    }
+  }
   if ((event.key === 'Delete' || event.key === 'Backspace') &&
     !event.repeat &&
     !(event.target instanceof HTMLInputElement) &&
@@ -17427,8 +19916,33 @@ $('btnDrive').addEventListener('click', () => {
   }
 });
 
+renderer.domElement.addEventListener('pointerdown', event => {
+  if (activeTopPlanCommand && event.button === 0) {
+    event.stopImmediatePropagation();
+  }
+}, true);
+renderer.domElement.addEventListener('click', handleTopPlanAlignmentClick, true);
 renderer.domElement.addEventListener('pointermove', scheduleSceneSelectionPreview);
 renderer.domElement.addEventListener('pointerleave', clearHoverSelection);
+renderer.domElement.addEventListener('contextmenu', handleSceneContextMenu);
+renderer.domElement.addEventListener('keydown', event => {
+  if (event.key !== 'ContextMenu' &&
+      !(event.shiftKey && event.key === 'F10')) return;
+  if (!selectedObject) return;
+  event.preventDefault();
+  const center = new THREE.Box3().setFromObject(selectedObject)
+    .getCenter(new THREE.Vector3())
+    .project(camera);
+  const rect = renderer.domElement.getBoundingClientRect();
+  showSelectionContextMenu({
+    clientX: rect.left + (center.x + 1) * rect.width / 2,
+    clientY: rect.top + (1 - center.y) * rect.height / 2
+  });
+});
+renderer.domElement.addEventListener('pointerdown', startViewportTransformDrag, true);
+renderer.domElement.addEventListener('pointermove', applyViewportTransformDrag);
+renderer.domElement.addEventListener('pointerup', finishViewportTransformDrag);
+renderer.domElement.addEventListener('pointercancel', finishViewportTransformDrag);
 renderer.domElement.addEventListener('pointerdown', event => {
   if (event.button !== 0) return;
   suppressSceneClick = false;
@@ -17783,6 +20297,8 @@ function validateRibbonLoadFiles() {
     : { valid: true, message: '' };
 }
 async function handleLoad(options = null) {
+  if (manualControls.isLocked) manualControls.unlock();
+  syncCrosshairVisibility();
   const overrides = options?.files && typeof options.files === 'object' ? options.files : null;
   const fileFields = ['fileLandXML', 'fileTerrain', 'filePoints', 'fileAlign', 'fileProfile', 'fileCorridor', 'fileModel'];
   const filesForLoad = Object.fromEntries(fileFields.map(id => [
@@ -17790,7 +20306,17 @@ async function handleLoad(options = null) {
     projectFiles(overrides ? overrides[id] : $(id).files)
   ]));
   const hasSelectedFiles = Object.values(filesForLoad).some(files => files.length > 0);
+  if (hasSelectedFiles) finishCameraHistoryAction();
   if (hasSelectedFiles || options?.projectSettings) resetApplicationHistory();
+  const renderablesBeforeImport = new Set();
+  if (hasSelectedFiles) {
+    scene.traverse(object => {
+      if (object.isMesh || object.isLine || object.isPoints) {
+        renderablesBeforeImport.add(object);
+      }
+    });
+    applyNamedCameraView(standardCameraViews.top, 'Top', false, false);
+  }
   if (options?.replaceProjectFiles && !options?.projectSettings) {
     corridorElementConfigurations.clear();
     activeElementBaselineKey = null;
@@ -17820,6 +20346,7 @@ async function handleLoad(options = null) {
     currentRoadwayName = '';
     importedCorridorProfiles = [];
   }
+  const existingCorridorBaselines = new Set(corridorBaselines);
   if (options?.projectSettings) applyProjectInputSettings(options.projectSettings);
   if (overrides && options.replaceProjectFiles) {
     currentProjectFiles = mergeProjectFileMaps({}, filesForLoad, true);
@@ -17858,7 +20385,6 @@ async function handleLoad(options = null) {
         const loadedSurfaces = loadLandXMLSurfaces(data.surfaces, origin, importedSurfaceLoaded);
         separateTerrainLoaded = true;
         importedSurfaceLoaded = true;
-        fitCameraToBox(visibleSceneBounds());
         setStatus(`${loadedSurfaces.map(({ surface, mesh }) =>
           surfaceLoadSummary(surface, mesh)
         ).join(' · ')} cargada${loadedSurfaces.length === 1 ? '' : 's'}.`);
@@ -17979,7 +20505,6 @@ async function handleLoad(options = null) {
       } else if (data.surfaces.length > 0) {
         importedCorridorProfiles.push(...data.profiles);
         profilesToActivate.push(...data.profiles);
-        fitCameraToBox(visibleSceneBounds());
         setStatus(separateTerrainLoaded
           ? `Corredor sin eje; se conserva la superficie "${terrainMesh?.name || 'seleccionada'}".`
           : `Superficie de corredor "${data.surfaces[0].name}" cargada; el XML no contiene eje.`);
@@ -18013,7 +20538,6 @@ async function handleLoad(options = null) {
             separateTerrainLoaded || importedSurfaceLoaded
           );
           importedSurfaceLoaded = true;
-          fitCameraToBox(visibleSceneBounds());
           msg.push(loadedSurfaces.map(({ surface, mesh }) =>
             surfaceLoadSummary(surface, mesh)
           ).join(' · '));
@@ -18064,7 +20588,6 @@ async function handleLoad(options = null) {
         if (surfaces.length) importedSurfaceLoaded = true;
         if (surfaces.length > 0) {
           showBBox(surfaces[0].mesh);
-          fitCameraToBox(visibleSceneBounds());
         }
         const alignments = dxfToAlignments(data, CONFIG.vertExag, origin);
         alignments.forEach(alignment => csvAlignmentPaths.push({
@@ -18135,9 +20658,6 @@ async function handleLoad(options = null) {
           const profile = selectDesignProfile(data.profiles, data.alignments?.[0]);
           msg.push(`Perfil "${profile.name}" (${profile.points.length} PVI)`);
         }
-        if (data.surfaces.length > 0 && data.alignments.length === 0) {
-          fitCameraToBox(visibleSceneBounds());
-        }
         setStatus((msg.join(' | ') || 'LandXML cargado sin elementos reconocidos.') + ' (' + (t1-t0).toFixed(0) + ' ms)');
       } catch (e) {
         loadErrors.push(`${landFile.name}: ${e.message}`);
@@ -18158,6 +20678,15 @@ async function handleLoad(options = null) {
         setStatus(`Error al cargar perfil "${profile.name}": ${error.message}`);
       }
     }
+  }
+  let importedCorridorComponentsVisible = null;
+  const hasImportedCorridorSections = corridorBaselines.some(record =>
+    !existingCorridorBaselines.has(record) &&
+    record.alignment?.crossSections?.some(section => section?.surfaces?.length)
+  );
+  if (alignmentNeedsRefresh && hasImportedCorridorSections) {
+    importedCorridorComponentsVisible = await askCorridorComponentsVisibility();
+    $('chkComponents').checked = importedCorridorComponentsVisible;
   }
   let alignmentVisualizationFailed = false;
   if (alignmentNeedsRefresh && corridorBaselines.length) {
@@ -18193,6 +20722,7 @@ async function handleLoad(options = null) {
       activeAlignment = null;
       updateTrafficSpeedControls();
       activePath = first.points;
+      updateVehiclePlacementControls();
       drive.setPoints(activePath);
       if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
       buildCorridor(activePath, parseFloat($('corrWidth').value));
@@ -18282,6 +20812,10 @@ async function handleLoad(options = null) {
   savedActiveElementBaselineKey = null;
 
   if (options?.projectSettings) applyProjectDisplaySettings(options.projectSettings);
+  if (importedCorridorComponentsVisible !== null) {
+    $('chkComponents').checked = importedCorridorComponentsVisible;
+    $('chkComponents').dispatchEvent(new Event('change', { bubbles: true }));
+  }
   if (loadErrors.length) {
     setStatus(`${$('status').textContent} Errores: ${loadErrors.join(' · ')}`);
   }
@@ -18301,6 +20835,11 @@ async function handleLoad(options = null) {
   if (hasFilesToLoad && retainedTerrainMeshes.size) {
     const count = retainedTerrainMeshes.size;
     setStatus(`${$('status').textContent} Se conserva${count === 1 ? '' : 'n'} ${count} superficie${count === 1 ? '' : 's'} previamente cargada${count === 1 ? '' : 's'}.`);
+  }
+  if (hasSelectedFiles) {
+    const importedBounds = visibleSceneBounds(renderablesBeforeImport);
+    applyNamedCameraView(standardCameraViews.top, 'Top', false, false);
+    if (!importedBounds.isEmpty()) fitCameraToBox(importedBounds, 20, true);
   }
   if (!overrides) {
     fileFields.forEach(id => {
@@ -18370,6 +20909,7 @@ function setCurrentProfile(profile, deferSceneUpdate = false) {
   } else if (activePath.length >= 2) {
     clearRoadsideTrees();
     activePath = applyCurrentProfile(activePath);
+    updateVehiclePlacementControls();
     drive.setPoints(activePath);
     if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
     buildCorridor(activePath, parseFloat($('corrWidth').value));
@@ -18655,15 +21195,15 @@ function applyProjectInputSettings(settings) {
           !Array.isArray(style)) {
         alignmentStyleSettings.set(key, normalizeAlignmentStyle(style));
       }
-      if (settings.alignmentLabelStyles &&
-          typeof settings.alignmentLabelStyles === 'object' &&
-          !Array.isArray(settings.alignmentLabelStyles)) {
-        Object.entries(settings.alignmentLabelStyles).forEach(([key, style]) => {
-          if (key.length <= 320 && style && typeof style === 'object' &&
-              !Array.isArray(style)) {
-            alignmentLabelSettings.set(key, normalizeAlignmentLabelStyle(style));
-          }
-        });
+    });
+  }
+  if (settings.alignmentLabelStyles &&
+      typeof settings.alignmentLabelStyles === 'object' &&
+      !Array.isArray(settings.alignmentLabelStyles)) {
+    Object.entries(settings.alignmentLabelStyles).forEach(([key, style]) => {
+      if (key.length <= 320 && style && typeof style === 'object' &&
+          !Array.isArray(style)) {
+        alignmentLabelSettings.set(key, normalizeAlignmentLabelStyle(style));
       }
     });
   }
@@ -19061,6 +21601,76 @@ function exportViewportImage() {
   }
 }
 
+$('ribbonEditSurveyPoints').addEventListener('click', openTopPlanPointEditor);
+$('ribbonDrawPlanAlignment').addEventListener('click', () =>
+  startTopPlanAlignmentCommand('draw')
+);
+$('ribbonConnectPlanPoints').addEventListener('click', () =>
+  startTopPlanAlignmentCommand('points')
+);
+$('ribbonEditPlanAlignment').addEventListener('click', startTopPlanAlignmentEdit);
+$('ribbonOpenPlanProfile').addEventListener('click', openTopPlanProfile);
+$('ribbonOpenPlanSection').addEventListener('click', openTopPlanSection);
+$('topPlanAlignmentUndo').addEventListener('click', () => {
+  if (activeTopPlanCommand === 'edit') {
+    if (topPlanSelectedVertex === null) {
+      setStatus('Selecciona el vértice que quieres quitar.');
+      return;
+    }
+    if (topPlanDraftPoints.length <= 2) {
+      setStatus('Un alineamiento necesita al menos dos vértices.');
+      return;
+    }
+    topPlanDraftPoints.splice(topPlanSelectedVertex, 1);
+    topPlanSelectedVertex = null;
+    topPlanInsertVertex = false;
+    updateTopPlanAlignmentPreview();
+    updateTopPlanAlignmentPanel();
+    setStatus('Vértice eliminado del alineamiento provisional. Enter guarda los cambios.');
+    return;
+  }
+  const removed = topPlanDraftPoints.pop();
+  if (removed?.identity) topPlanPointIdentities.delete(removed.identity);
+  updateTopPlanAlignmentPreview();
+  updateTopPlanAlignmentPanel();
+});
+$('topPlanAlignmentAddVertex').addEventListener('click', () => {
+  if (activeTopPlanCommand !== 'edit') return;
+  topPlanInsertVertex = true;
+  topPlanSelectedVertex = null;
+  updateTopPlanAlignmentPreview();
+  updateTopPlanAlignmentPanel();
+  setStatus(
+    'Haz clic en Top donde irá el vértice; se insertará en el tramo del eje más cercano.'
+  );
+});
+$('topPlanAlignmentRadius').addEventListener('input', updateTopPlanCurveRadius);
+$('topPlanApplyVertexCoordinates').addEventListener('click', () => {
+  if (activeTopPlanCommand !== 'edit' || topPlanSelectedVertex === null) return;
+  const x = Number($('topPlanSelectedVertexX').value);
+  const y = Number($('topPlanSelectedVertexY').value);
+  const selected = topPlanDraftPoints[topPlanSelectedVertex]?.position;
+  if (!selected || !Number.isFinite(x) || !Number.isFinite(y)) {
+    setStatus('Ingresa coordenadas X e Y válidas para mover el PI.');
+    return;
+  }
+  const existingCoordinates = topPlanWorldToCoordinates(selected);
+  const moved = topPlanCoordinatesToWorld({
+    x,
+    y,
+    z: existingCoordinates.z
+  });
+  topPlanDraftPoints[topPlanSelectedVertex].position = moved;
+  const index = topPlanSelectedVertex;
+  updateTopPlanAlignmentPreview();
+  updateTopPlanAlignmentPanel();
+  setStatus(`Posición del ${index > 0 && index < topPlanDraftPoints.length - 1
+    ? `PI ${index}`
+    : `vértice ${index + 1}`} actualizada. Pulsa Enter para guardar.`);
+});
+$('topPlanAlignmentFinish').addEventListener('click', finishTopPlanAlignmentCommand);
+$('topPlanAlignmentCancel').addEventListener('click', cancelTopPlanAlignmentCommand);
+
 $('appFileMenuButton').addEventListener('click', () => {
   const menu = $('appFileMenu');
   const isCurrent = $('appFileMenuButton').classList.contains('is-current');
@@ -19201,14 +21811,26 @@ document.addEventListener('pointerdown', event => {
   if (!menu?.hidden && event.button === 0 && !menu.contains(event.target)) {
     closeToolspaceContextMenu();
   }
+  const selectionMenu = $('selectionContextMenu');
+  if (!selectionMenu?.hidden && event.button === 0 &&
+      !selectionMenu.contains(event.target)) {
+    closeSelectionContextMenu();
+  }
 });
 $('toolspaceSave').addEventListener('click', async () => {
   await saveProject();
   $('toolspaceProjectStatus').textContent = $('fileMenuStatus').textContent;
 });
-function showConfirmToast({ title, message, confirmLabel, onConfirm }) {
+function showConfirmToast({
+  title,
+  message,
+  confirmLabel,
+  cancelLabel = 'Cancelar',
+  onConfirm,
+  onCancel = () => {}
+}) {
   const region = $('toastRegion');
-  if (!region) return;
+  if (!region) throw new Error('No se pudo mostrar la confirmación.');
   window.clearTimeout(noticeToastTimer);
   region.replaceChildren();
 
@@ -19237,13 +21859,19 @@ function showConfirmToast({ title, message, confirmLabel, onConfirm }) {
   actions.className = 'app-toast-actions';
   const cancel = document.createElement('button');
   cancel.type = 'button';
-  cancel.textContent = 'Cancelar';
-  cancel.addEventListener('click', () => region.replaceChildren());
+  cancel.textContent = cancelLabel;
+  cancel.addEventListener('click', () => {
+    region.replaceChildren();
+    onCancel();
+  });
   const confirm = document.createElement('button');
   confirm.type = 'button';
   confirm.className = 'app-toast-confirm';
   confirm.textContent = confirmLabel;
-  confirm.addEventListener('click', onConfirm);
+  confirm.addEventListener('click', () => {
+    region.replaceChildren();
+    onConfirm();
+  });
   actions.append(cancel, confirm);
   toast.append(heading, description, actions);
   region.append(toast);
@@ -19251,10 +21879,25 @@ function showConfirmToast({ title, message, confirmLabel, onConfirm }) {
   toast.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       region.replaceChildren();
+      onCancel();
       $('fileMenuNew').focus();
     }
   });
 }
+
+function askCorridorComponentsVisibility() {
+  return new Promise(resolve => {
+    showConfirmToast({
+      title: 'Capas del corredor detectadas',
+      message: '¿Deseas activar las capas y componentes del corredor en la vista 3D? Podrás cambiarlos después desde “Ver componentes”.',
+      confirmLabel: 'Activar capas',
+      cancelLabel: 'Dejarlas ocultas',
+      onConfirm: () => resolve(true),
+      onCancel: () => resolve(false)
+    });
+  });
+}
+
 let noticeToastTimer = 0;
 function showNoticeToast(title, message) {
   const region = $('toastRegion');
@@ -19331,6 +21974,11 @@ document.addEventListener('pointerdown', event => {
   }
 });
 document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !$('selectionContextMenu').hidden) {
+    closeSelectionContextMenu();
+    renderer.domElement.focus();
+    return;
+  }
   if (event.key === 'Escape' && !$('toolspaceContextMenu').hidden) {
     closeToolspaceContextMenu();
     return;
@@ -19398,8 +22046,21 @@ $('selectedManualRoadMarkingType').addEventListener('change', event =>
 $('manualRoadMarkingType').dispatchEvent(new Event('change'));
 $('selectedMarkingCenterType').addEventListener('change', syncRoadMarkingControlState);
 $('btnApplySelectedObjectProperties').addEventListener('click', applySelectedObjectProperties);
+$('btnBringToFront').addEventListener('click', () =>
+  setSelectedObjectDrawOrder('front')
+);
+$('btnBringForward').addEventListener('click', () =>
+  setSelectedObjectDrawOrder('forward')
+);
+$('btnSendBackward').addEventListener('click', () =>
+  setSelectedObjectDrawOrder('backward')
+);
+$('btnSendToBack').addEventListener('click', () =>
+  setSelectedObjectDrawOrder('back')
+);
 $('btnApplySelectedVehicleColor').addEventListener('click', applySelectedVehicleColor);
 $('btnApplySelectedVehiclePlacement').addEventListener('click', applySelectedVehiclePlacement);
+$('btnApplySelectedVehicleSpeed').addEventListener('click', applySelectedVehicleSpeed);
 $('roadsideAssetType').addEventListener('change', updateRoadsideAssetHeight);
 $('roadsideProjectType').addEventListener('change', () => {
   renderRoadsideAssetTypeOptions();
@@ -19699,9 +22360,10 @@ observeSelectsIn($('panel'));
 observeSelectsIn($('ribbonToolsFlyout'));
 observeSelectsIn($('max-toolbar'));
 $('vehiclePlacement').addEventListener('change', event => {
-  $('vehicleStationRow').hidden = event.target.value !== 'custom';
+  updateVehiclePlacementControls();
 });
 $('vehicleSpeedMode').addEventListener('change', updateTrafficSpeedControls);
+$('trafficDrivingMode').addEventListener('change', updateTrafficDrivingMode);
 $('vehicleSpeed').addEventListener('input', event => {
   event.target.dataset.userSet = 'true';
 });
@@ -19709,6 +22371,7 @@ $('vehicleStation').addEventListener('input', event => {
   event.target.dataset.userSet = 'true';
 });
 updateTrafficSpeedControls();
+updateVehiclePlacementControls();
 renderTrafficCameraTargets();
 
 $('btnOpenVehicleMonitor').addEventListener('click', () => {
@@ -19910,10 +22573,7 @@ function sampleNaturalTerrainProfile(alignment, station, referenceSurfaces = [])
   if (tangentLength < 1e-8) return null;
 
   const origin = modelOrigin || alignmentModelOrigin(alignment);
-  const xIsNorthing = typeof origin?.xIsNorthing === 'boolean'
-    ? origin.xIsNorthing
-    : Math.abs(origin?.x || 0) > 1000000 && Math.abs(origin?.y || 0) < 1000000;
-  const handedness = xIsNorthing ? -1 : 1;
+  const handedness = 1;
   const rightX = tangentZ / tangentLength * handedness;
   const rightZ = -tangentX / tangentLength * handedness;
   const elevationOrigin = Number.isFinite(origin?.elevation) ? origin.elevation : 0;
@@ -19972,10 +22632,7 @@ function createLongitudinalTerrainSampler(alignment) {
   const origin = modelOrigin || alignmentModelOrigin(alignment);
   const elevationOrigin = Number.isFinite(origin?.elevation) ? origin.elevation : 0;
   const verticalScale = CONFIG.vertExag || 1;
-  const lateralOffsets = [0];
-  for (let offset = 2; offset <= 12; offset += 2) {
-    lateralOffsets.push(offset, -offset);
-  }
+  const lateralOffsets = [0, 0.5, -0.5, 1, -1];
 
   return station => {
     let low = 0;
@@ -20072,7 +22729,16 @@ const longitudinalProfileView = new LongitudinalProfileView({
   verticalExaggerationValue: $('longitudinalVerticalExaggerationValue'),
   fitButton: $('fitLongitudinalProfile'),
   closeButton: $('closeLongitudinalProfile'),
-  formatStation
+  formatStation,
+  profileName: $('longitudinalProfileName'),
+  createProfileButton: $('createLongitudinalProfile'),
+  addPviButton: $('addLongitudinalProfilePvi'),
+  removePviButton: $('removeLongitudinalProfilePvi'),
+  pviTableBody: $('longitudinalProfilePviBody'),
+  curveType: $('longitudinalProfileCurveType'),
+  curveLength: $('longitudinalProfileCurveLength'),
+  addCurveButton: $('addLongitudinalProfileCurve'),
+  removeCurveButton: $('removeLongitudinalProfileCurve')
 });
 let lastRouteSectionAlignment = null;
 let lastRouteSectionStationKey = null;
@@ -20102,6 +22768,12 @@ let routeSeekActionActive = false;
 const routeProgress = $('routeProgress');
 const routeStationOverlay = $('routeStationOverlay');
 const routeStationOverlayToggle = $('btnToggleStationOverlay');
+const routeStationOverlayClose = $('routeStationOverlayClose');
+function setRouteStationOverlayVisible(visible) {
+  routeStationOverlay.hidden = !visible;
+  routeStationOverlayToggle.setAttribute('aria-pressed', String(visible));
+  if (visible) updateRouteStationOverlay(drive.stationAt(drive.t), true);
+}
 longitudinalProfileToggle.addEventListener('click', () => {
   const alignment = activeAlignment || {
     name: 'Alineamiento activo',
@@ -20123,21 +22795,79 @@ longitudinalProfileToggle.addEventListener('click', () => {
       ? profileElevationAt(alignment, station)
       : null,
     hasDesignProfile,
-    currentStation: drive.stationAt(drive.t)
+    currentStation: drive.stationAt(drive.t),
+    onProfileChanged: profile => {
+      currentProfile = profile;
+      if (activeAlignment) {
+        assignAlignmentVerticalProfile(activeAlignment, profile);
+        const baseline = corridorBaselines.find(record =>
+          record.alignment === activeAlignment
+        );
+        if (baseline?.key) {
+          corridorReferenceProfileOverrides.set(baseline.key, profile.name);
+        }
+        buildAlignmentVisualization(activeAlignment);
+      } else if (activePath.length >= 2) {
+        drawProfile(profileToPoints(profile));
+      }
+      setStatus(`Perfil vertical "${profile.name || 'Rasante'}" actualizado.`);
+    }
   }).catch(error => {
     console.error('Error generando el perfil longitudinal:', error);
     $('longitudinalProfileStatus').textContent =
       `No se pudo generar el perfil longitudinal: ${error.message}`;
   });
 });
+function createCorridorFromActiveVerticalProfile() {
+  const alignment = activeAlignment;
+  const profile = currentProfile ||
+    alignment?.externalProfile ||
+    alignment?.profiles?.find(candidate => candidate.points?.length >= 2);
+  if (!alignment || !profile?.points?.length) {
+    setStatus('Crea primero el perfil vertical y selecciona un alineamiento horizontal.');
+    if ($('longitudinalProfileStatus')) {
+      $('longitudinalProfileStatus').textContent =
+        'No se puede crear el corredor: falta el perfil vertical o el alineamiento.';
+    }
+    return false;
+  }
+  assignAlignmentVerticalProfile(alignment, profile);
+  const baseline = corridorBaselines.find(record =>
+    record.alignment === alignment
+  );
+  if (baseline?.key) {
+    corridorReferenceProfileOverrides.set(baseline.key, profile.name);
+  }
+  alignment.autoBuildCorridor = true;
+  currentProfile = profile;
+  try {
+    buildAlignmentVisualization(alignment);
+    rebuildAppliedSubassemblyComponents();
+    renderToolspace();
+    setStatus(
+      `Corredor creado con "${alignment.name}" y el perfil "${profile.name}". ` +
+      `PVI: ${profile.points.length}.`
+    );
+    if ($('longitudinalProfileStatus')) {
+      $('longitudinalProfileStatus').textContent =
+        `Corredor creado · Alineamiento: ${alignment.name} · Perfil: ${profile.name} · ` +
+        `${profile.points.length} PVI.`;
+    }
+    return true;
+  } catch (error) {
+    console.error('Error creando el corredor desde el perfil vertical:', error);
+    setStatus(`No se pudo crear el corredor: ${error.message}`);
+    return false;
+  }
+}
+$('createProfileCorridor')?.addEventListener('click', createCorridorFromActiveVerticalProfile);
 longitudinalProfileDialog.addEventListener('close', () => {
   longitudinalProfileToggle.setAttribute('aria-pressed', 'false');
 });
 routeStationOverlayToggle.addEventListener('click', () => {
-  routeStationOverlay.hidden = !routeStationOverlay.hidden;
-  routeStationOverlayToggle.setAttribute('aria-pressed', String(!routeStationOverlay.hidden));
-  updateRouteStationOverlay(drive.stationAt(drive.t), true);
+  setRouteStationOverlayVisible(routeStationOverlay.hidden);
 });
+routeStationOverlayClose.addEventListener('click', () => setRouteStationOverlayVisible(false));
 routeProgress.addEventListener('input', () => {
   if (drive.totalLength() <= 0) return;
   const maximum = Number(routeProgress.max);
@@ -21147,6 +23877,11 @@ function selectToolspaceEntry(entry) {
   selectedToolspaceKey = entry.key || null;
   if (entry.kind === 'alignment' && entry.baseline?.key) {
     selectCorridorBaseline(entry.baseline);
+    if (activeAlignment === entry.baseline.alignment && drive.line) {
+      updateAlignmentSceneObjectProperties(activeAlignment);
+      selectObject(drive.line);
+    }
+    renderToolspace();
     return;
   }
   const selectionObject = getToolspaceEntryLockTarget(entry);
@@ -21277,6 +24012,17 @@ function showToolspaceContextMenu(event, entry) {
     addSeparator();
   }
   if (entry.kind === 'alignment') {
+    if (entry.baseline?.alignment?.planCreated) {
+      addItem('Editar geometría del alineamiento', () => {
+        selectToolspaceEntry(entry);
+        if (activeAlignment === entry.baseline.alignment) {
+          startTopPlanAlignmentEdit();
+        }
+      }, { disabled: locked });
+    }
+    addItem('Propiedades del alineamiento', () => selectToolspaceEntry(entry), {
+      disabled: locked
+    });
     addItem('Estilos de alineamiento...', () => openAlignmentStyleDialog(entry.key), {
       disabled: locked
     });
@@ -22145,22 +24891,39 @@ document.addEventListener('keydown', event => {
   checkbox.addEventListener('change', () => setToolbarButtonState(toolbarId, checkbox.checked));
 });
 setActiveMode($('chkOrbit').checked ? 'orbit' : 'walk');
-bindToolbarButton('toolSelect', () => enableOrbitMode(true));
-bindToolbarButton('toolMove', () => {
-  const mode = $('transformMode');
-  if (mode) mode.value = 'translate';
+function activateViewportTransformTool(mode) {
+  viewportTransformMode = mode;
+  const modeValue = mode === 'select'
+    ? 'translate'
+    : mode;
+  const transformMode = $('transformMode');
+  if (transformMode) transformMode.value = modeValue;
+  ['toolSelect', 'toolMove', 'toolRotate', 'toolScale'].forEach(id =>
+    setToolbarButtonState(
+      id,
+      id === `tool${mode === 'select'
+        ? 'Select'
+        : mode === 'translate'
+          ? 'Move'
+          : mode === 'rotate'
+            ? 'Rotate'
+            : 'Scale'}`
+    )
+  );
   enableOrbitMode(true);
-});
-bindToolbarButton('toolRotate', () => {
-  const mode = $('transformMode');
-  if (mode) mode.value = 'rotate';
-  enableOrbitMode(true);
-});
-bindToolbarButton('toolScale', () => {
-  const mode = $('transformMode');
-  if (mode) mode.value = 'scale';
-  enableOrbitMode(true);
-});
+  setStatus(mode === 'select'
+    ? 'Herramienta Seleccionar activa.'
+    : `${mode === 'translate'
+      ? 'Mover'
+      : mode === 'rotate'
+        ? 'Rotar'
+        : 'Escalar'}: arrastra el objeto seleccionado.`);
+}
+bindToolbarButton('toolSelect', () => activateViewportTransformTool('select'));
+bindToolbarButton('toolMove', () => activateViewportTransformTool('translate'));
+bindToolbarButton('toolRotate', () => activateViewportTransformTool('rotate'));
+bindToolbarButton('toolScale', () => activateViewportTransformTool('scale'));
+activateViewportTransformTool('select');
 
 $('speed').addEventListener('input', e => {
   if (trafficCameraMode !== 'none') return;
@@ -22339,10 +25102,12 @@ const infoEl = $('info');
 manualControls.addEventListener('lock', () => {
   beginCameraHistoryAction('navegación Walk');
   infoEl.style.display = 'none';
+  syncCrosshairVisibility();
 });
 manualControls.addEventListener('unlock', () => {
   finishCameraHistoryAction();
   infoEl.style.display = 'block';
+  syncCrosshairVisibility();
 });
 
 const commandForm = $('commandBar');

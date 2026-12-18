@@ -27,21 +27,29 @@ export async function loadAlignmentCSV(file, sharedOrigin = null) {
           sum.elevation += point.elevation;
           return sum;
         }, { x: 0, y: 0, elevation: 0 });
+        const xIsNorthing = Boolean(sharedOrigin?.xIsNorthing ||
+          (!sharedOrigin && coordinates[0].x > 1000000 &&
+            coordinates[0].northing < 1000000));
         if (!sharedOrigin) {
           origin.x /= coordinates.length;
           origin.y /= coordinates.length;
           origin.elevation /= coordinates.length;
+          origin.xIsNorthing = xIsNorthing;
         }
+        const originEasting = xIsNorthing ? origin.y : origin.x;
+        const originNorthing = xIsNorthing ? origin.x : origin.y;
         let station = 0;
         const points = coordinates.map((coordinate, index) => {
           if (index > 0) {
             const previous = coordinates[index - 1];
             station += Math.hypot(coordinate.x - previous.x, coordinate.northing - previous.northing);
           }
+          const easting = xIsNorthing ? coordinate.northing : coordinate.x;
+          const northing = xIsNorthing ? coordinate.x : coordinate.northing;
           const point = new THREE.Vector3(
-            coordinate.x - origin.x,
+            easting - originEasting,
             coordinate.elevation - origin.elevation,
-            coordinate.northing - origin.y
+            originNorthing - northing
           );
           point.station = station;
           return point;

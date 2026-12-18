@@ -3,7 +3,7 @@ import {
   sampleProfileAtStation
 } from './landxml-parser.js?v=20261208-46';
 
-const MAX_PROFILE_SAMPLES = 241;
+const MAX_PROFILE_SAMPLES = 1201;
 const PROFILE_SEGMENT_LENGTH = 1000;
 const PROFILE_CHART_STATION_INTERVAL = 100;
 const PROFILE_CHART_BOTTOM_MARGIN = 46;
@@ -70,6 +70,188 @@ export function moveSelectedBandKeys(order, selectedKeys, direction) {
     }
   }
   return reordered;
+}
+
+export function findProfilePviAtPoint(profile, geometry, x, y, threshold = 14) {
+  if (!profile?.points?.length || !geometry) return null;
+  let nearest = null;
+  profile.points.forEach((point, index) => {
+    const station = Number(point.station);
+    const elevation = Number.isFinite(point.elev) ? Number(point.elev) : Number(point.elevation);
+    if (!Number.isFinite(station) || !Number.isFinite(elevation)) return;
+    if (station < geometry.start || station > geometry.end) return;
+    const pointX = geometry.plotLeft +
+      (station - geometry.start) / geometry.range * geometry.plotWidth;
+    const pointY = geometry.plotTop + geometry.plotHeight / 2 -
+      (elevation - geometry.centerElevation) * geometry.verticalScale;
+    const distance = Math.hypot(x - pointX, y - pointY);
+    if (distance <= threshold && (!nearest || distance < nearest.distance)) {
+      nearest = { index, point, station, elevation, distance };
+    }
+  });
+  return nearest;
+}
+
+export function moveProfilePvi(profile, index, station, elevation) {
+  const points = profile?.points;
+  if (!Array.isArray(points) || !points[index]) return false;
+  if (!Number.isFinite(station) || !Number.isFinite(elevation)) return false;
+  const previousStation = Number(points[index].station);
+  const previousElevation = Number.isFinite(points[index].elev)
+    ? Number(points[index].elev)
+    : Number(points[index].elevation);
+  const before = points[index - 1];
+  const after = points[index + 1];
+  const attachedCurve = (profile.curves || []).find(curve =>
+    Math.abs(Number(curve.station) - previousStation) < 1e-6
+  );
+  const curveHalfLength = Number.isFinite(attachedCurve?.length)
+    ? attachedCurve.length / 2
+    : 0;
+  const minimum = Number.isFinite(before?.station)
+    ? Number(before.station) + Math.max(0.01, curveHalfLength)
+    : station;
+  const maximum = Number.isFinite(after?.station)
+    ? Number(after.station) - Math.max(0.01, curveHalfLength)
+    : station;
+  if (minimum > maximum) return false;
+  const isEndpoint = index === 0 || index === points.length - 1;
+  const nextStation = isEndpoint
+    ? previousStation
+    : Math.max(minimum, Math.min(maximum, station));
+
+  points[index].station = nextStation;
+  points[index].elev = elevation;
+  points[index].elevation = elevation;
+  points.sort((first, second) =>
+    Number(first.station) - Number(second.station)
+  );
+
+  (profile.curves || []).forEach(curve => {
+    const curveStation = Number(curve.station);
+    const curveElevation = Number.isFinite(curve.elev)
+      ? Number(curve.elev)
+      : Number(curve.elevation);
+    if (Math.abs(curveStation - previousStation) < 1e-6 &&
+      (!Number.isFinite(previousElevation) ||
+        Math.abs(curveElevation - previousElevation) < 1e-6)) {
+      curve.station = nextStation;
+      curve.elev = elevation;
+      curve.elevation = elevation;
+    }
+  });
+  return true;
+}
+
+export function createProfileFromTerrain(name, start, end, startElevation, endElevation) {
+  if (![start, end, startElevation, endElevation].every(Number.isFinite) ||
+    end <= start) return null;
+  return {
+    name: String(name || 'Rasante').trim() || 'Rasante',
+    points: [
+      { station: start, elev: startElevation, elevation: startElevation },
+      { station: end, elev: endElevation, elevation: endElevation }
+    ],
+    curves: []
+  };
+}
+
+export function assignAlignmentVerticalProfile(alignment, profile) {
+  if (!alignment || !profile?.points?.length) return false;
+  if (!Array.isArray(alignment.profiles)) alignment.profiles = [];
+  const existingIndex = alignment.profiles.findIndex(candidate =>
+    candidate.name === profile.name
+  );
+  if (existingIndex >= 0) alignment.profiles[existingIndex] = profile;
+  else alignment.profiles.push(profile);
+  alignment.externalProfile = profile;
+  alignment.corridorReferenceProfile = profile;
+  return true;
+}
+
+export function addProfilePvi(profile, station, elevation) {
+  if (!profile || !Number.isFinite(station) || !Number.isFinite(elevation)) return -1;
+  if (!Array.isArray(profile.points)) profile.points = [];
+  const existingIndex = profile.points.findIndex(point =>
+    Math.abs(Number(point.station) - station) < 0.01
+  );
+  if (existingIndex >= 0) {
+    profile.points[existingIndex].elev = elevation;
+    profile.points[existingIndex].elevation = elevation;
+    return existingIndex;
+  }
+  let insertIndex = profile.points.findIndex(point =>
+    Number(point.station) > station
+  );
+  if (insertIndex < 0) insertIndex = profile.points.length;
+  profile.points.splice(insertIndex, 0, {
+    station,
+    elev: elevation,
+    elevation
+  });
+  profile.curves = (profile.curves || []).filter(curve => {
+    const curveStation = Number(curve.station);
+    return Number.isFinite(curveStation) &&
+      profile.points.some(point => Math.abs(Number(point.station) - curveStation) < 1e-6);
+  });
+  return insertIndex;
+}
+
+export function removeProfilePvi(profile, index) {
+  if (!profile?.points || profile.points.length <= 2) return false;
+  if (!profile.points[index]) return false;
+  const removed = profile.points[index];
+  profile.points.splice(index, 1);
+  profile.curves = (profile.curves || []).filter(curve =>
+    Math.abs(Number(curve.station) - Number(removed.station)) >= 1e-6
+  );
+  return true;
+}
+
+export function setProfilePviVerticalCurve(profile, pviIndex, length, type = 'automatic') {
+  if (!profile?.points || !profile.points[pviIndex]) return null;
+  if (!Number.isFinite(length) || length <= 0) return null;
+  if (pviIndex <= 0 || pviIndex >= profile.points.length - 1) return null;
+  const pvi = profile.points[pviIndex];
+  const before = profile.points[pviIndex - 1];
+  const after = profile.points[pviIndex + 1];
+  const incomingSpan = pvi.station - before.station;
+  const outgoingSpan = after.station - pvi.station;
+  if (incomingSpan <= 0 || outgoingSpan <= 0 ||
+    length > 2 * Math.min(incomingSpan, outgoingSpan)) return null;
+  const incomingGrade = ((pvi.elev ?? pvi.elevation) - (before.elev ?? before.elevation)) / incomingSpan;
+  const outgoingGrade = ((after.elev ?? after.elevation) - (pvi.elev ?? pvi.elevation)) / outgoingSpan;
+  if (!Number.isFinite(incomingGrade) || !Number.isFinite(outgoingGrade)) return null;
+  const automaticConcave = outgoingGrade > incomingGrade;
+  if ((type === 'concave' && !automaticConcave) ||
+    (type === 'convex' && automaticConcave)) return null;
+  const concave = automaticConcave;
+  const station = pvi.station;
+  const elevation = pvi.elev ?? pvi.elevation;
+  profile.curves = (profile.curves || []).filter(curve =>
+    Math.abs(Number(curve.station) - station) >= 1e-6
+  );
+  const curve = {
+    station,
+    elev: elevation,
+    elevation,
+    length,
+    concave
+  };
+  profile.curves.push(curve);
+  profile.curves.sort((first, second) => first.station - second.station);
+  return curve;
+}
+
+export function removeProfilePviVerticalCurve(profile, pviIndex) {
+  const pvi = profile?.points?.[pviIndex];
+  if (!pvi) return false;
+  const station = pvi.station;
+  const before = profile.curves?.length || 0;
+  profile.curves = (profile.curves || []).filter(curve =>
+    Math.abs(Number(curve.station) - station) >= 1e-6
+  );
+  return profile.curves.length !== before;
 }
 
 function surfaceName(surface) {
@@ -224,22 +406,36 @@ function selectProfileSources(alignment) {
   return { designProfile, subgradeProfile, hasProfiles: profiles.length > 0 };
 }
 
-function profileStations(alignment, start, end) {
+export function profileStations(alignment, start, end) {
   const length = end - start;
-  const regularCount = Math.max(2, Math.min(241, Math.ceil(length / 20) + 1));
+  const regularCount = Math.max(2, Math.ceil(length) + 1);
   const stations = [];
+  const criticalStations = [start, end];
   for (let index = 0; index < regularCount; index++) {
     stations.push(start + length * index / (regularCount - 1));
   }
+  (alignment.points || []).forEach(point => {
+    if (Number.isFinite(point.station) && point.station >= start && point.station <= end) {
+      stations.push(point.station);
+      criticalStations.push(point.station);
+    }
+  });
   (alignment.crossSections || []).forEach(section => {
     if (Number.isFinite(section.station) && section.station >= start && section.station <= end) {
       stations.push(section.station);
+    }
+  });
+  (alignment.planGeometryPoints || []).forEach(point => {
+    if (Number.isFinite(point.station) && point.station >= start && point.station <= end) {
+      stations.push(point.station);
+      criticalStations.push(point.station);
     }
   });
   [alignment.externalProfile, ...(alignment.profiles || [])].forEach(profile => {
     (profile?.points || []).forEach(point => {
       if (Number.isFinite(point.station) && point.station >= start && point.station <= end) {
         stations.push(point.station);
+        criticalStations.push(point.station);
       }
     });
     (profile?.curves || []).forEach(curve => {
@@ -253,9 +449,24 @@ function profileStations(alignment, start, end) {
   const sorted = stations.sort((first, second) => first - second)
     .filter((station, index, values) => index === 0 || station - values[index - 1] > 0.01);
   if (sorted.length <= MAX_PROFILE_SAMPLES) return sorted;
-  return Array.from({ length: MAX_PROFILE_SAMPLES }, (_, index) =>
-    sorted[Math.round(index * (sorted.length - 1) / (MAX_PROFILE_SAMPLES - 1))]
+  const critical = criticalStations.sort((first, second) => first - second)
+    .filter((station, index, values) =>
+      index === 0 || station - values[index - 1] > 0.01
+    );
+  if (critical.length >= MAX_PROFILE_SAMPLES) {
+    return Array.from({ length: MAX_PROFILE_SAMPLES }, (_, index) =>
+      critical[Math.round(index * (critical.length - 1) / (MAX_PROFILE_SAMPLES - 1))]
+    );
+  }
+  const protectedStations = new Set(critical);
+  const candidates = sorted.filter(station => !protectedStations.has(station));
+  const remainingSlots = MAX_PROFILE_SAMPLES - critical.length;
+  const sampled = Array.from({ length: Math.min(remainingSlots, candidates.length) }, (_, index) =>
+    candidates[Math.round(index * (candidates.length - 1) /
+      Math.max(1, Math.min(remainingSlots, candidates.length) - 1))]
   );
+  sampled.forEach(station => protectedStations.add(station));
+  return Array.from(protectedStations).sort((first, second) => first - second);
 }
 
 function stationLabel(station, formatStation) {
@@ -265,6 +476,14 @@ function stationLabel(station, formatStation) {
 }
 
 function horizontalGeometryAtStation(alignment, station) {
+  const planPoint = (alignment?.planGeometryPoints || []).find(point =>
+    Number.isFinite(point.station) &&
+    Math.abs(point.station - station) <= 0.05
+  );
+  if (planPoint) return {
+    type: planPoint.geometryType,
+    planPoint: true
+  };
   const segments = alignment?.horizontalGeometry || [];
   return segments.find((segment, index) =>
     station >= segment.startStation &&
@@ -275,6 +494,11 @@ function horizontalGeometryAtStation(alignment, station) {
 
 function horizontalGeometryLabel(segment) {
   if (!segment) return '—';
+  if (segment.planPoint) {
+    if (segment.type === 'pi') return 'PI · Punto de intersección';
+    if (segment.type === 'pc') return 'PC · Inicio de curva';
+    if (segment.type === 'pt') return 'PT · Fin de curva';
+  }
   if (segment.type === 'curve') {
     const side = typeof segment.clockwise === 'boolean'
       ? segment.clockwise ? ' derecha' : ' izquierda'
@@ -342,7 +566,17 @@ export class LongitudinalProfileView {
     verticalExaggerationValue,
     fitButton,
     closeButton,
-    formatStation
+    formatStation,
+    profileName,
+    createProfileButton,
+    addPviButton,
+    removePviButton,
+    pviTableBody,
+    curveType,
+    curveLength,
+    addCurveButton,
+    removeCurveButton,
+    onProfileChanged
   }) {
     this.dialog = dialog;
     this.title = title;
@@ -382,6 +616,18 @@ export class LongitudinalProfileView {
     this.verticalExaggeration = verticalExaggeration;
     this.verticalExaggerationValue = verticalExaggerationValue;
     this.formatStation = formatStation;
+    this.onProfileChanged = onProfileChanged || null;
+    this.profileName = profileName;
+    this.createProfileButton = createProfileButton;
+    this.addPviButton = addPviButton;
+    this.removePviButton = removePviButton;
+    this.pviTableBody = pviTableBody;
+    this.selectedPviIndex = null;
+    this.curveType = curveType;
+    this.curveLength = curveLength;
+    this.addCurveButton = addCurveButton;
+    this.removeCurveButton = removeCurveButton;
+    this.pviToolMode = null;
     this.closeButton = closeButton;
     this.samples = [];
     this.currentStation = null;
@@ -393,6 +639,29 @@ export class LongitudinalProfileView {
     this.segmentIndex = 0;
     this.segmentCount = 0;
     this.curves = [];
+    this.draggedPvi = null;
+    this.canvas.addEventListener('pointerdown', event => this.handlePviPointerDown(event));
+    this.canvas.addEventListener('pointermove', event => this.handlePviPointerMove(event));
+    this.canvas.addEventListener('pointerup', event => this.handlePviPointerUp(event));
+    this.canvas.addEventListener('pointerleave', event => this.handlePviPointerUp(event));
+
+    this.createProfileButton?.addEventListener('click', () => this.createProfileFromTerrain());
+    this.addPviButton?.addEventListener('click', () => this.setPviToolMode('add'));
+    this.removePviButton?.addEventListener('click', () => this.setPviToolMode('remove'));
+    this.addCurveButton?.addEventListener('click', () => this.setPviToolMode('curve'));
+    this.removeCurveButton?.addEventListener('click', () => this.setPviToolMode('removeCurve'));
+    this.pviTableBody?.addEventListener('click', event => {
+      const applyButton = event.target.closest('button[data-apply-pvi]');
+      if (applyButton) {
+        this.applyPviEditorRow(Number(applyButton.dataset.applyPvi));
+        return;
+      }
+      const row = event.target.closest('tr[data-pvi-index]');
+      if (!row) return;
+      this.selectedPviIndex = Number(row.dataset.pviIndex);
+      this.renderPviEditor();
+      this.drawChart();
+    });
 
     [
       this.showGround,
@@ -485,8 +754,10 @@ export class LongitudinalProfileView {
     sampleTerrainAtStation,
     getDesignElevation,
     hasDesignProfile,
-    currentStation
+    currentStation,
+    onProfileChanged
   }) {
+    this.onProfileChanged = onProfileChanged || this.onProfileChanged;
     this.requestId++;
     if (!this.dialog.open) this.dialog.showModal();
     this.profileContext = null;
@@ -553,17 +824,21 @@ export class LongitudinalProfileView {
     );
     const sectionGround = sectionGroundSamples(alignment, designAt);
     this.title.textContent = alignment.name || 'Alineamiento activo';
-    this.profileContext = {
+    const context = {
       alignment,
       fullStart: start,
       fullEnd: end,
       sampleTerrainAtStation,
       designProfile,
-      designAt,
       subgradeProfile,
       subgradeSections,
       sectionGround
     };
+    context.designAt = station =>
+      profileElevationAt(context.designProfile, station) ??
+      interpolateSamples(designSections, station) ??
+      fallbackDesignAt(station);
+    this.profileContext = context;
     this.segmentCount = Math.max(1, Math.ceil((end - start) / PROFILE_SEGMENT_LENGTH));
     await this.loadSegment(this.segmentIndexForStation(currentStation));
   }
@@ -606,7 +881,7 @@ export class LongitudinalProfileView {
     this.updateCurrentMarker();
 
     const samples = [];
-    const batchSize = 6;
+    const batchSize = 24;
     for (let index = 0; index < stations.length; index += batchSize) {
       if (requestId !== this.requestId) return;
       const batch = stations.slice(index, index + batchSize);
@@ -632,6 +907,7 @@ export class LongitudinalProfileView {
     if (requestId !== this.requestId) return;
 
     this.samples = samples;
+    this.renderPviEditor();
     this.updateCurrentSummary();
     const hasProfileData = samples.some(sample =>
       Number.isFinite(sample.ground) ||
@@ -647,6 +923,141 @@ export class LongitudinalProfileView {
   render() {
     this.drawChart();
     this.renderBands();
+    this.renderPviEditor();
+  }
+
+  renderPviEditor() {
+    if (!this.pviTableBody) return;
+    this.pviTableBody.replaceChildren();
+    const profile = this.profileContext?.designProfile;
+    if (!profile?.points?.length) {
+      const row = document.createElement('tr');
+      const cell = document.createElement('td');
+      cell.colSpan = 6;
+      cell.textContent = 'Crea o selecciona una rasante para editar sus PVI.';
+      row.append(cell);
+      this.pviTableBody.append(row);
+      return;
+    }
+    profile.points.forEach((point, index) => {
+      const station = Number(point.station);
+      const elevation = Number.isFinite(point.elev) ? point.elev : point.elevation;
+      const curve = (profile.curves || []).find(item =>
+        Math.abs(Number(item.station) - station) < 1e-6
+      );
+      const row = document.createElement('tr');
+      row.dataset.pviIndex = String(index);
+      if (this.selectedPviIndex === index) row.classList.add('is-selected');
+      const label = document.createElement('th');
+      label.scope = 'row';
+      label.textContent = `PVI ${index + 1}${index === 0 || index === profile.points.length - 1 ? ' · extremo' : ''}`;
+      row.append(label);
+      const makeInput = (name, value, step, min = null) => {
+        const cell = document.createElement('td');
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.dataset.pviField = name;
+        input.step = step;
+        input.value = Number.isFinite(value) ? String(value) : '';
+        if (name === 'station' && (index === 0 || index === profile.points.length - 1)) {
+          input.disabled = true;
+          input.title = 'La progresiva inicial/final está fijada por el alineamiento.';
+        }
+        if (min !== null) input.min = String(min);
+        input.setAttribute('aria-label',
+          `${name === 'station' ? 'Progresiva' : name === 'elevation' ? 'Cota' : 'Longitud'} del PVI ${index + 1}`);
+        cell.append(input);
+        return cell;
+      };
+      row.append(makeInput('station', station, '0.01'));
+      row.append(makeInput('elevation', elevation, '0.001'));
+      const curveCell = document.createElement('td');
+      const curveSelect = document.createElement('select');
+      curveSelect.dataset.pviField = 'curveType';
+      [
+        ['none', 'Sin curva'],
+        ['convex', 'Convexa'],
+        ['concave', 'Cóncava']
+      ].forEach(([value, text]) => {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = text;
+        curveSelect.append(option);
+      });
+      curveSelect.value = curve
+        ? curve.concave ? 'concave' : 'convex'
+        : 'none';
+      curveCell.append(curveSelect);
+      row.append(curveCell);
+      row.append(makeInput('curveLength', curve?.length, '0.01', 0));
+      const actionCell = document.createElement('td');
+      const applyButton = document.createElement('button');
+      applyButton.type = 'button';
+      applyButton.dataset.applyPvi = String(index);
+      applyButton.textContent = 'Aplicar';
+      actionCell.append(applyButton);
+      row.append(actionCell);
+      this.pviTableBody.append(row);
+    });
+  }
+
+  applyPviEditorRow(index) {
+    const profile = this.profileContext?.designProfile;
+    const row = this.pviTableBody?.querySelector(`tr[data-pvi-index="${index}"]`);
+    const point = profile?.points?.[index];
+    if (!row || !point) return;
+    const value = field => Number(row.querySelector(`[data-pvi-field="${field}"]`)?.value);
+    const station = value('station');
+    const elevation = value('elevation');
+    const curveType = row.querySelector('[data-pvi-field="curveType"]')?.value;
+    const curveLengthInput = row.querySelector('[data-pvi-field="curveLength"]');
+    const curveLength = Number(curveLengthInput?.value);
+    if (![station, elevation].every(Number.isFinite)) {
+      this.status.textContent = 'La progresiva y la cota del PVI deben ser valores válidos.';
+      return;
+    }
+    const previousStation = point.station;
+    const previousElevation = point.elev ?? point.elevation;
+    if (!moveProfilePvi(profile, index, station, elevation)) {
+      this.status.textContent = 'No se pudo mover el PVI sin cruzar los PVI vecinos.';
+      return;
+    }
+    const movedPoint = profile.points[index];
+    const curve = (profile.curves || []).find(item =>
+      Math.abs(Number(item.station) - previousStation) < 1e-6
+    );
+    if (curve) {
+      curve.station = movedPoint.station;
+      curve.elev = movedPoint.elev;
+      curve.elevation = movedPoint.elev;
+    }
+    if (curveType === 'none') {
+      removeProfilePviVerticalCurve(profile, index);
+    } else {
+      if (!Number.isFinite(curveLength) || curveLength <= 0 ||
+        !setProfilePviVerticalCurve(profile, index, curveLength, curveType)) {
+        point.station = previousStation;
+        point.elev = previousElevation;
+        point.elevation = previousElevation;
+        if (curve) {
+          curve.station = previousStation;
+          curve.elev = previousElevation;
+          curve.elevation = previousElevation;
+        }
+        this.status.textContent =
+          'La curva debe caber entre PVI vecinos y coincidir con el sentido de las pendientes. ' +
+          'Ajusta cota o usa Automática.';
+        return;
+      }
+    }
+    this.selectedPviIndex = index;
+    this.onProfileChanged?.(profile);
+    this.loadSegment(this.segmentIndex).catch(error =>
+      console.error('Error aplicando edición numérica del PVI:', error)
+    );
+    this.status.textContent =
+      `PVI ${index + 1} aplicado: ${stationLabel(movedPoint.station, this.formatStation)} · ` +
+      `${movedPoint.elev.toFixed(3)} m.`;
   }
 
   updateVerticalExaggerationValue() {
@@ -859,6 +1270,244 @@ export class LongitudinalProfileView {
     this.currentTooltip.style.top = `${top}px`;
   }
 
+  pointerPosition(event) {
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: (event.clientX - rect.left) * (this.canvas.clientWidth / rect.width),
+      y: (event.clientY - rect.top) * (this.canvas.clientHeight / rect.height)
+    };
+  }
+
+  setPviToolMode(mode) {
+    this.pviToolMode = this.pviToolMode === mode ? null : mode;
+    this.addPviButton?.setAttribute('aria-pressed',
+      String(this.pviToolMode === 'add'));
+    this.removePviButton?.setAttribute('aria-pressed',
+      String(this.pviToolMode === 'remove'));
+    this.addCurveButton?.setAttribute('aria-pressed',
+      String(this.pviToolMode === 'curve'));
+    this.removeCurveButton?.setAttribute('aria-pressed',
+      String(this.pviToolMode === 'removeCurve'));
+    this.canvas.style.cursor =
+      this.pviToolMode === 'add' ? 'copy' :
+      this.pviToolMode === 'remove' ? 'not-allowed' :
+      this.pviToolMode === 'removeCurve' ? 'not-allowed' : 'crosshair';
+    if (this.pviToolMode === 'add') {
+      this.status.textContent = 'Haga clic en el perfil para agregar un PVI.';
+    } else if (this.pviToolMode === 'remove') {
+      this.status.textContent = 'Haga clic sobre un PVI para eliminarlo.';
+    } else if (this.pviToolMode === 'curve') {
+      this.status.textContent = 'Haga clic sobre un PVI para agregar una curva vertical.';
+    } else if (this.pviToolMode === 'removeCurve') {
+      this.status.textContent = 'Haga clic sobre un PVI para quitar su curva vertical.';
+    } else {
+      this.status.textContent = 'Modo PVI terminado.';
+    }
+  }
+
+  async createProfileFromTerrain() {
+    const context = this.profileContext;
+    if (!context) {
+      this.status.textContent = 'Cargue primero un alineamiento horizontal.';
+      return;
+    }
+    const start = context.fullStart;
+    const end = context.fullEnd;
+    let startElevation = await context.sampleTerrainAtStation?.(start);
+    let endElevation = await context.sampleTerrainAtStation?.(end);
+    if (!Number.isFinite(startElevation)) {
+      startElevation = this.samples.find(sample => Number.isFinite(sample.ground))?.ground;
+    }
+    if (!Number.isFinite(endElevation)) {
+      endElevation = [...this.samples].reverse()
+        .find(sample => Number.isFinite(sample.ground))?.ground;
+    }
+    if (!Number.isFinite(startElevation) || !Number.isFinite(endElevation)) {
+      startElevation = 0;
+      endElevation = 0;
+      this.status.textContent =
+        'Terreno sin cota disponible; perfil creado en 0.00 m. Agregue o arrastre PVI.';
+    }
+    const profile = createProfileFromTerrain(
+      this.profileName?.value,
+      start,
+      end,
+      startElevation,
+      endElevation
+    );
+    context.designProfile = profile;
+    context.designAt = station => profileElevationAt(profile, station);
+    context.hasProfiles = true;
+    assignAlignmentVerticalProfile(context.alignment, profile);
+    this.status.textContent =
+      `Perfil "${profile.name}" creado desde el terreno con dos PVI iniciales.`;
+    this.onProfileChanged?.(profile);
+    await this.loadSegment(this.segmentIndex);
+  }
+
+  handlePviPointerDown(event) {
+    const position = this.pointerPosition(event);
+    if (this.pviToolMode === 'curve' || this.pviToolMode === 'removeCurve') {
+      if (!this.profileContext?.designProfile?.points?.length || !this.chartGeometry) return;
+      const hit = findProfilePviAtPoint(
+        this.profileContext.designProfile,
+        this.chartGeometry,
+        position.x,
+        position.y
+      );
+      if (!hit) return;
+      event.preventDefault();
+      this.selectedPviIndex = hit.index;
+      this.renderPviEditor();
+      const profile = this.profileContext.designProfile;
+      if (this.pviToolMode === 'removeCurve') {
+        if (!removeProfilePviVerticalCurve(profile, hit.index)) {
+          this.status.textContent = 'El PVI seleccionado no tiene curva vertical.';
+          return;
+        }
+        this.status.textContent = 'Curva vertical eliminada.';
+      } else {
+        const length = Number(this.curveLength?.value);
+        if (!Number.isFinite(length) || length <= 0) {
+          this.status.textContent = 'La longitud de curva debe ser mayor que cero.';
+          return;
+        }
+        const curve = setProfilePviVerticalCurve(
+          profile,
+          hit.index,
+          length,
+          this.curveType?.value || 'automatic'
+        );
+        if (!curve) {
+          this.status.textContent =
+            'La curva no cabe entre los PVI vecinos o el sentido de las pendientes no coincide. ' +
+            'El tipo convexo/cóncavo lo determinan las cotas antes y después del PVI.';
+          return;
+        }
+        this.status.textContent =
+          `Curva ${curve.concave ? 'cóncava' : 'convexa'} agregada: ` +
+          `L=${length.toFixed(2)} m en PVI ${stationLabel(curve.station, this.formatStation)}.`;
+      }
+      this.onProfileChanged?.(profile);
+      this.loadSegment(this.segmentIndex).catch(error =>
+        console.error('Error actualizando curva vertical:', error)
+      );
+      return;
+    }
+    if (this.pviToolMode === 'add') {
+      if (!this.profileContext?.designProfile?.points?.length || !this.chartGeometry) {
+        this.status.textContent = 'Primero cree el perfil vertical desde el terreno.';
+        return;
+      }
+      event.preventDefault();
+      const geometry = this.chartGeometry;
+      const station = geometry.start +
+        (position.x - geometry.plotLeft) / geometry.plotWidth * geometry.range;
+      const elevation = geometry.centerElevation -
+        (position.y - geometry.plotTop - geometry.plotHeight / 2) / geometry.verticalScale;
+      const profile = this.profileContext.designProfile;
+      addProfilePvi(profile, station, elevation);
+      this.status.textContent =
+        `PVI agregado · P=${stationLabel(station, this.formatStation)} · Cota=${elevation.toFixed(3)} m`;
+      this.onProfileChanged?.(profile);
+      this.loadSegment(this.segmentIndex).catch(error =>
+        console.error('Error agregando PVI:', error)
+      );
+      return;
+    }
+    if (this.pviToolMode === 'remove') {
+      if (!this.profileContext?.designProfile?.points?.length || !this.chartGeometry) return;
+      const hit = findProfilePviAtPoint(
+        this.profileContext.designProfile,
+        this.chartGeometry,
+        position.x,
+        position.y
+      );
+      if (!hit) return;
+      event.preventDefault();
+      this.selectedPviIndex = hit.index;
+      this.renderPviEditor();
+      const profile = this.profileContext.designProfile;
+      if (!removeProfilePvi(profile, hit.index)) {
+        this.status.textContent = 'El perfil necesita al menos dos PVI.';
+        return;
+      }
+      this.status.textContent = 'PVI eliminado.';
+      this.onProfileChanged?.(profile);
+      this.loadSegment(this.segmentIndex).catch(error =>
+        console.error('Error eliminando PVI:', error)
+      );
+      return;
+    }
+    if (!this.profileContext?.designProfile?.points?.length || !this.chartGeometry) return;
+    const hit = findProfilePviAtPoint(
+      this.profileContext.designProfile,
+      this.chartGeometry,
+      position.x,
+      position.y
+    );
+    if (!hit) return;
+    event.preventDefault();
+    this.selectedPviIndex = hit.index;
+    this.renderPviEditor();
+    this.canvas.setPointerCapture?.(event.pointerId);
+    this.canvas.style.cursor = 'grabbing';
+    this.draggedPvi = {
+      index: hit.index,
+      originalStation: hit.station,
+      originalElevation: hit.elevation,
+      pointerId: event.pointerId
+    };
+  }
+
+  handlePviPointerMove(event) {
+    if (!this.draggedPvi || this.draggedPvi.pointerId !== event.pointerId) {
+      if (this.draggedPvi || !this.chartGeometry) return;
+      const position = this.pointerPosition(event);
+      const hit = findProfilePviAtPoint(
+        this.profileContext?.designProfile,
+        this.chartGeometry,
+        position.x,
+        position.y
+      );
+      this.canvas.style.cursor = hit ? 'grab' : 'crosshair';
+      return;
+    }
+    const position = this.pointerPosition(event);
+    const geometry = this.chartGeometry;
+    const station = geometry.start +
+      (position.x - geometry.plotLeft) / geometry.plotWidth * geometry.range;
+    const elevation = geometry.centerElevation -
+      (position.y - geometry.plotTop - geometry.plotHeight / 2) / geometry.verticalScale;
+    moveProfilePvi(
+      this.profileContext.designProfile,
+      this.draggedPvi.index,
+      station,
+      elevation
+    );
+    const point = this.profileContext.designProfile.points[this.draggedPvi.index];
+    if (point) {
+      this.status.textContent =
+        `PVI · P = ${stationLabel(point.station, this.formatStation)} · ` +
+        `Cota = ${point.elev.toFixed(3)} m`;
+    }
+    this.loadSegment(this.segmentIndex).catch(error =>
+      console.error('Error actualizando PVI del perfil longitudinal:', error)
+    );
+  }
+
+  handlePviPointerUp(event) {
+    if (!this.draggedPvi) return;
+    if (event.pointerId !== undefined && this.draggedPvi.pointerId !== event.pointerId) return;
+    const profile = this.profileContext?.designProfile;
+    this.canvas.releasePointerCapture?.(this.draggedPvi.pointerId);
+    this.canvas.style.cursor = 'crosshair';
+    this.draggedPvi = null;
+    if (!profile) return;
+    this.status.textContent = `Perfil "${profile.name || 'Rasante'}" actualizado.`;
+    this.onProfileChanged?.(profile);
+  }
+
   drawChart() {
     const context = this.canvas.getContext('2d');
     if (!context) {
@@ -936,8 +1585,13 @@ export class LongitudinalProfileView {
       plotTop: plot.top,
       plotBottom: plot.bottom,
       plotHeight,
+      plotLeft: plot.left,
+      plotWidth,
       centerElevation,
-      verticalScale: actualVerticalScale
+      verticalScale: actualVerticalScale,
+      start,
+      end,
+      range
     };
     const visibleElevationRange = plotHeight / actualVerticalScale;
     const minElevation = centerElevation - visibleElevationRange / 2;
@@ -962,7 +1616,7 @@ export class LongitudinalProfileView {
       context.fillText(value.toFixed(yStep < 1 ? 1 : 0), plot.left - 8, y);
     }
 
-    const xStep = PROFILE_CHART_STATION_INTERVAL;
+    const xStep = niceStep(range, Math.max(4, Math.floor(plotWidth / 90)));
     context.textAlign = 'center';
     context.textBaseline = 'top';
     const startStationLabel = stationLabel(start, this.formatStation).replace(/^Km\s*/, '');
@@ -1072,6 +1726,27 @@ export class LongitudinalProfileView {
     context.fillText('Cota (m)', 0, 0);
     context.restore();
     this.drawCurveAnnotations(context, curveAnnotations, xAt, yAt, plot, chartHeaderHeight);
+    const profilePoints = this.profileContext?.designProfile?.points || [];
+    profilePoints.forEach((point, index) => {
+      if (!Number.isFinite(point.station) ||
+        point.station < start || point.station > end) return;
+      const elevation = Number.isFinite(point.elev) ? point.elev : point.elevation;
+      if (!Number.isFinite(elevation)) return;
+      const x = xAt(point.station);
+      const y = yAt(elevation);
+      const radius = this.selectedPviIndex === index ? 6 : 4;
+      context.beginPath();
+      context.moveTo(x, y - radius);
+      context.lineTo(x + radius, y);
+      context.lineTo(x, y + radius);
+      context.lineTo(x - radius, y);
+      context.closePath();
+      context.fillStyle = this.selectedPviIndex === index ? '#ffd166' : '#32e6e2';
+      context.fill();
+      context.strokeStyle = '#14252b';
+      context.lineWidth = 1;
+      context.stroke();
+    });
     this.updateCurrentMarker();
   }
 

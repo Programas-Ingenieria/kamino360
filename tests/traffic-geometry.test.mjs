@@ -55,10 +55,11 @@ test('limits speed in curves while preserving design speed on straights', () => 
   assert.equal(curvatureLimitedSpeed(2, 0.05, 2), 2);
 });
 
-test('uses design speed by default and caps configured speed before curve limits', () => {
+test('uses custom speed limits above design speed while retaining curve limits', () => {
   assert.equal(speedWithDesignAndCurveLimit(20, undefined, 0, 2), 20);
   assert.equal(speedWithDesignAndCurveLimit(20, 10, 0, 2), 10);
-  assert.equal(speedWithDesignAndCurveLimit(20, 30, 0, 2), 20);
+  assert.equal(speedWithDesignAndCurveLimit(20, 30, 0, 2), 30);
+  assert.equal(speedWithDesignAndCurveLimit(20, 30, 0.05, 2), Math.sqrt(40));
   assert.ok(Math.abs(speedWithDesignAndCurveLimit(20, 10, 0.05, 2) - Math.sqrt(40)) < 1e-10);
 });
 

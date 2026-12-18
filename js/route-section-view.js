@@ -286,21 +286,21 @@ export class RouteSectionView {
   }
 
   render(alignment, station) {
-    if (!alignment?.crossSections?.length || !Number.isFinite(station)) {
-      this.showEmpty('Carga un alineamiento con secciones transversales para ver el perfil del PK.');
+    if (!alignment || !Number.isFinite(station)) {
+      this.showEmpty('Selecciona una progresiva válida para ver la sección transversal.');
       return;
     }
     const cache = this.areaCache(alignment);
-    if (!cache.sections.length) {
-      this.showEmpty('No hay secciones transversales disponibles para este alineamiento.');
-      return;
-    }
-    const sectionPosition = this.sectionAt(cache.sections, station);
-    const surfaces = interpolateSurfaces(
-      sectionPosition.before,
-      sectionPosition.after,
-      sectionPosition.fraction
-    );
+    const sectionPosition = cache.sections.length
+      ? this.sectionAt(cache.sections, station)
+      : null;
+    const surfaces = sectionPosition
+      ? interpolateSurfaces(
+        sectionPosition.before,
+        sectionPosition.after,
+        sectionPosition.fraction
+      )
+      : [];
     let sampledNaturalTerrain = null;
     const hasDrawableNaturalGround = surfaces.some(surface =>
       isNaturalGround(surface) &&
@@ -322,7 +322,9 @@ export class RouteSectionView {
       surface.points?.some(point => Number.isFinite(point.offset) && Number.isFinite(point.elevation))
     );
     if (!drawableSurfaces.length) {
-      this.showEmpty('No hay geometría transversal disponible para esta progresiva.');
+      this.showEmpty(cache.sections.length
+        ? 'No hay geometría transversal disponible para esta progresiva.'
+        : 'Carga una superficie para generar secciones a lo largo de este alineamiento.');
       return;
     }
     this.currentAlignment = alignment;
