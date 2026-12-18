@@ -16,8 +16,8 @@
     </script>
     <link rel="stylesheet" href="css/tailwind.css?v=20261211-15" />
 
-    <link rel="stylesheet" href="css/style.css?v=20261216-7" />
-    <link rel="stylesheet" href="css/style.css?v=20261216-7" />
+    <link rel="stylesheet" href="css/style.css?v=20261217-12" />
+    <link rel="stylesheet" href="css/style.css?v=20261217-12" />
 </head>
 
 <body class="m-0 overflow-hidden bg-black font-sans">
@@ -161,6 +161,35 @@
             </section>
             <section id="ribbonCreate" class="ribbon-page flex h-full w-max min-w-full items-stretch" role="tabpanel"
                 aria-labelledby="ribbonTabCreate" hidden>
+                <div class="toolbar-group" role="group" aria-label="Diseño en planta">
+                    <div class="toolbar-group-buttons">
+                        <button id="ribbonEditSurveyPoints" class="ribbon-command" type="button"
+                            title="Editar coordenadas y descripciones de puntos topográficos">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-point"></use></svg>Editar puntos
+                        </button>
+                        <button id="ribbonDrawPlanAlignment" class="ribbon-command" type="button"
+                            title="Dibujar un nuevo alineamiento en vista Top">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-route"></use></svg>Dibujar eje
+                        </button>
+                        <button id="ribbonConnectPlanPoints" class="ribbon-command" type="button"
+                            title="Crear un alineamiento conectando puntos topográficos en orden">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-route"></use></svg>Unir puntos
+                        </button>
+                        <button id="ribbonEditPlanAlignment" class="ribbon-command" type="button"
+                            title="Editar los vértices del alineamiento creado en Top">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-route"></use></svg>Editar eje
+                        </button>
+                        <button id="ribbonOpenPlanProfile" class="ribbon-command" type="button"
+                            title="Abrir el perfil longitudinal del alineamiento activo">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-chart-line"></use></svg>Perfil
+                        </button>
+                        <button id="ribbonOpenPlanSection" class="ribbon-command" type="button"
+                            title="Ver la sección transversal en la progresiva actual">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-ruler-measure"></use></svg>Sección
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">DISEÑO EN PLANTA</span>
+                </div>
                 <div class="toolbar-group" role="group" aria-label="Vegetación y tráfico">
                     <div class="toolbar-group-buttons">
                         <button id="ribbonOpenVegetation" class="ribbon-command" type="button"
@@ -926,6 +955,47 @@
             <b id="hudZ">--</b>
         </div>
     </div>
+    <aside id="topPlanAlignmentPanel" class="top-plan-alignment-panel"
+        aria-label="Crear o editar alineamiento en planta" hidden>
+        <div class="top-plan-alignment-heading">
+            <strong id="topPlanAlignmentTitle">Crear alineamiento</strong>
+            <button id="topPlanAlignmentCancel" type="button" aria-label="Cancelar creación de alineamiento"
+                title="Cancelar">×</button>
+        </div>
+        <p id="topPlanAlignmentInstructions"></p>
+        <div class="top-plan-alignment-fields">
+            <label for="topPlanAlignmentName">Nombre
+                <input id="topPlanAlignmentName" type="text" maxlength="80" value="Alineamiento 1" />
+            </label>
+            <label for="topPlanAlignmentStationStart">Progresiva inicial (m)
+                <input id="topPlanAlignmentStationStart" type="number" step="0.01" value="0" />
+            </label>
+            <label for="topPlanAlignmentRadius" title="Con un PI seleccionado modifica solo su radio; sin selección ajusta todas las curvas.">
+                Radio PI/curvas (m)
+                <input id="topPlanAlignmentRadius" type="number" min="0" step="0.1" value="0" />
+            </label>
+            <label id="topPlanSelectedVertexXField" for="topPlanSelectedVertexX" hidden>
+                PI · Coordenada X
+                <input id="topPlanSelectedVertexX" type="number" step="0.01" />
+            </label>
+            <label id="topPlanSelectedVertexYField" for="topPlanSelectedVertexY" hidden>
+                PI · Coordenada Y
+                <input id="topPlanSelectedVertexY" type="number" step="0.01" />
+            </label>
+            <button id="topPlanApplyVertexCoordinates" type="button" hidden>
+                Aplicar posición PI
+            </button>
+        </div>
+        <div class="top-plan-alignment-progress">
+            <span id="topPlanAlignmentPointCount" aria-live="polite">0 puntos</span>
+            <span>Enter termina · Esc cancela</span>
+        </div>
+        <div class="top-plan-alignment-actions">
+            <button id="topPlanAlignmentUndo" type="button" disabled>Deshacer punto</button>
+            <button id="topPlanAlignmentAddVertex" type="button" hidden>Agregar vértice</button>
+            <button id="topPlanAlignmentFinish" type="button" disabled>Crear alineamiento</button>
+        </div>
+    </aside>
     <aside id="routeStationOverlay" class="route-station-overlay"
         aria-label="Sección transversal de la progresiva actual" hidden>
         <div class="route-station-overlay-heading">
@@ -941,6 +1011,8 @@
                 <output id="routeCrossSectionVerticalExaggerationValue"
                     for="routeCrossSectionVerticalExaggeration">1×</output>
             </label>
+            <button id="routeStationOverlayClose" class="route-station-overlay-close" type="button"
+                aria-label="Cerrar sección transversal" title="Cerrar">×</button>
         </div>
         <div id="routeCrossSectionStatus" class="route-cross-section-status" role="status" hidden></div>
         <div id="routeCrossSectionTableTitle" class="route-cross-section-table-title" hidden>
@@ -1024,6 +1096,48 @@
                 </div>
             </section>
             <div class="longitudinal-profile-toolbar" role="toolbar" aria-label="Opciones de visualización del perfil">
+                <div class="longitudinal-profile-create-controls" role="group" aria-label="Crear y editar perfil vertical">
+                    <label for="longitudinalProfileName">Nombre
+                        <input id="longitudinalProfileName" type="text" value="Rasante"
+                            maxlength="80" aria-label="Nombre del perfil vertical" />
+                    </label>
+                    <button id="createLongitudinalProfile" type="button"
+                        title="Crear el perfil vertical desde las cotas del terreno o desde cero">
+                        Crear perfil vertical
+                    </button>
+                    <button id="addLongitudinalProfilePvi" type="button"
+                        aria-pressed="false" title="Agregar PVI haciendo clic en el gráfico">
+                        ＋ PVI
+                    </button>
+                    <button id="removeLongitudinalProfilePvi" type="button"
+                        aria-pressed="false" title="Eliminar PVI haciendo clic sobre él">
+                        × PVI
+                    </button>
+                    <label for="longitudinalProfileCurveType">Curva
+                        <select id="longitudinalProfileCurveType"
+                            aria-label="Tipo de curva vertical">
+                            <option value="automatic">Automática</option>
+                            <option value="convex">Convexa</option>
+                            <option value="concave">Cóncava</option>
+                        </select>
+                    </label>
+                    <label for="longitudinalProfileCurveLength">Longitud (m)
+                        <input id="longitudinalProfileCurveLength" type="number"
+                            min="0.01" step="0.01" value="50" />
+                    </label>
+                    <button id="addLongitudinalProfileCurve" type="button"
+                        aria-pressed="false" title="Agregar curva al PVI seleccionado">
+                        Curva vertical
+                    </button>
+                    <button id="removeLongitudinalProfileCurve" type="button"
+                        aria-pressed="false" title="Eliminar curva del PVI seleccionado">
+                        × Curva
+                    </button>
+                    <button id="createProfileCorridor" type="button"
+                        title="Crear el corredor con el alineamiento horizontal y el perfil vertical activos">
+                        Crear corredor
+                    </button>
+                </div>
                 <div class="longitudinal-profile-display-options" role="group" aria-label="Elementos visibles">
                     <label><input id="longitudinalShowGround" type="checkbox" checked />
                         Terreno natural</label>
@@ -1094,6 +1208,29 @@
                     aria-label="Progresiva actual" hidden></div>
                 <div id="longitudinalProfileCurrentTooltip" class="longitudinal-profile-current-tooltip" role="status"
                     aria-live="off" hidden></div>
+            </section>
+            <section class="longitudinal-profile-pvi-editor" aria-labelledby="longitudinalProfilePviHeading">
+                <div class="longitudinal-profile-bands-heading">
+                    <div>
+                        <h3 id="longitudinalProfilePviHeading">Edición de PVI y curvas verticales</h3>
+                        <p>Edita progresiva, cota, tipo y longitud. Selecciona una fila para resaltarla en el gráfico.</p>
+                    </div>
+                </div>
+                <div class="longitudinal-profile-pvi-table-wrap">
+                    <table class="longitudinal-profile-pvi-table">
+                        <thead>
+                            <tr>
+                                <th scope="col">PVI</th>
+                                <th scope="col">Progresiva (m)</th>
+                                <th scope="col">Cota (m)</th>
+                                <th scope="col">Curva</th>
+                                <th scope="col">Longitud (m)</th>
+                                <th scope="col">Acción</th>
+                            </tr>
+                        </thead>
+                        <tbody id="longitudinalProfilePviBody"></tbody>
+                    </table>
+                </div>
             </section>
             <section class="longitudinal-profile-bands" aria-labelledby="longitudinalProfileBandsHeading">
                 <div class="longitudinal-profile-bands-heading">
@@ -1315,6 +1452,8 @@
         <p>Selecciona el elemento exacto que quieres editar.</p>
         <div id="selectionCandidateList"></div>
     </div>
+    <div id="selectionContextMenu" class="toolspace-context-menu" role="menu"
+        aria-label="Opciones del objeto seleccionado" hidden></div>
 
     <!-- Panel de control -->
     <div id="panel" hidden>
@@ -1419,7 +1558,8 @@
                     </select>
                 </label>
                 <div class="transform-row">
-                    <label id="vehicleStationRow">Progresiva inicial (m)
+                    <label id="vehicleStationRow">
+                        <span id="vehicleStationLabel">Progresiva inicial (m)</span>
                         <input id="vehicleStation" type="number" step="0.01" value="0" />
                     </label>
                     <label>Cantidad
@@ -1431,7 +1571,7 @@
                 </label>
                 <div id="vehiclePlacementOffsetList" class="vehicle-offset-list"></div>
                 <small class="vehicle-offset-hint">
-                    Positivo sube la altura; lateral positivo desplaza a la derecha según el sentido de marcha.
+                    La posición lateral se asigna al carril según el sentido; un desplazamiento positivo mueve el vehículo hacia su derecha.
                 </small>
                 <label>Velocidad del grupo:
                     <select id="vehicleSpeedMode">
@@ -1443,6 +1583,18 @@
                     <input id="vehicleSpeed" type="number" min="1" max="180" step="1" value="30" />
                 </label>
                 <small id="vehicleSpeedHint" class="vehicle-speed-note"></small>
+                <label>Modelo de movimiento:
+                    <select id="trafficDrivingMode">
+                        <option value="kinematic">Actual (ruta directa)</option>
+                        <option value="assisted">Conducción gradual (prueba)</option>
+                    </select>
+                </label>
+                <small class="vehicle-speed-note">
+                    Todos los modos aceleran y frenan progresivamente, mantienen distancia y reducen velocidad ante tráfico opuesto. La conducción gradual además anticipa el frenado antes de las curvas.
+                </small>
+                <small class="vehicle-speed-note">
+                    Los vehículos siguen su carril; no retroceden, se apartan ni adelantan. Si el espacio no es seguro, reducen la velocidad para evitar atravesarse.
+                </small>
                 <button id="btnAddTraffic" type="button">Agregar vehículos</button>
                 <div id="trafficConfigList">
                     Carga un alineamiento para configurar el tráfico.
@@ -1899,12 +2051,17 @@
             <hr />
             <h3 id="selectionHeading">Objeto seleccionado</h3>
             <div id="selectionHint">
-                Pasa el cursor para previsualizar. Haz clic para seleccionar; si hay
-                elementos superpuestos, elige uno de la lista. Al seleccionar un
-                objeto se muestra su paleta de propiedades correspondiente. Presiona
-                Suprimir para eliminarlo. Mayús+clic recorre todos los impactos.
+                Pasa el cursor para previsualizar. Al seleccionar un elemento aparecen
+                sus acciones y propiedades; clic derecho abre el menú contextual.
+                Si hay elementos superpuestos, elige uno de la lista.
+                Presiona Suprimir para eliminarlo. Mayús+clic recorre todos los impactos.
             </div>
             <div id="selectionInfo">Ninguno.</div>
+            <div id="selectedObjectActions" class="selected-object-actions" hidden></div>
+            <div id="selectedObjectComponents" hidden>
+                <strong>Componentes del objeto</strong>
+                <div id="selectedObjectComponentRows" class="selected-element-property-rows"></div>
+            </div>
             <div id="selectedVehicleProperties" hidden>
                 <hr />
                 <strong>Propiedades del vehículo</strong>
@@ -1918,8 +2075,19 @@
                     <span>Progresiva actual</span><span id="selectedVehicleStation"></span>
                 </div>
                 <div class="vehicle-property-row">
-                    <span>Velocidad</span><span id="selectedVehicleSpeed"></span>
+                    <span>Velocidad actual</span><span id="selectedVehicleSpeed"></span>
                 </div>
+                <label class="selected-vehicle-speed-editor" for="selectedVehicleSpeedLimit">
+                    Límite de velocidad (km/h)
+                    <input id="selectedVehicleSpeedLimit" type="number" min="1" max="180"
+                        step="0.1" value="30" />
+                </label>
+                <small class="selected-vehicle-speed-hint">
+                    La velocidad real puede ser menor en curvas por el límite de seguridad.
+                </small>
+                <button id="btnApplySelectedVehicleSpeed" type="button">
+                    Aplicar velocidad a este vehículo
+                </button>
                 <div class="vehicle-property-row">
                     <span>Desplazamiento lateral</span><span id="selectedVehicleLane"></span>
                 </div>
@@ -2135,6 +2303,13 @@
                 <button id="btnApplySelectedObjectProperties" type="button">
                     Guardar propiedades
                 </button>
+                <strong>Orden de dibujo</strong>
+                <div class="selected-object-draw-order">
+                    <button id="btnBringToFront" type="button">Traer al frente</button>
+                    <button id="btnBringForward" type="button">Traer adelante</button>
+                    <button id="btnSendBackward" type="button">Enviar atrás</button>
+                    <button id="btnSendToBack" type="button">Enviar al fondo</button>
+                </div>
             </div>
             <label>Transformación:
                 <select id="transformMode">
@@ -2198,7 +2373,7 @@
 	</div>
 <div id="toastRegion" aria-live="polite" aria-atomic="false"></div>
 
-<script type="module" src="js/main.js?v=20261216-56"></script>
+<script type="module" src="js/main.js?v=20261217-60"></script>
 
 </body>
 

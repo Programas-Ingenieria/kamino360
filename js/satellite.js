@@ -79,6 +79,14 @@ function sourceToLonLat(x, y, coordinateSystem) {
   return utmToLonLat(easting, northing, coordinateSystem.zone, coordinateSystem.hemisphere);
 }
 
+function sceneToLonLat(localEasting, localSouthing, origin, coordinateSystem) {
+  const easting = localEasting + origin.x;
+  const northing = origin.y - localSouthing;
+  return coordinateSystem.xIsNorthing
+    ? sourceToLonLat(northing, easting, coordinateSystem)
+    : sourceToLonLat(easting, northing, coordinateSystem);
+}
+
 function toWorldPixel(longitude, latitude, zoom) {
   const boundedLatitude = THREE.MathUtils.clamp(
     latitude,
@@ -115,11 +123,7 @@ function getTerrainPixelBounds(mesh, coordinateSystem, zoom, useMainBox) {
     const localZ = bounds.min.z + (bounds.max.z - bounds.min.z) * row / samplesPerSide;
     for (let column = 0; column <= samplesPerSide; column++) {
       const localX = bounds.min.x + (bounds.max.x - bounds.min.x) * column / samplesPerSide;
-      const projected = sourceToLonLat(
-        localX + origin.x,
-        localZ + origin.y,
-        coordinateSystem
-      );
+      const projected = sceneToLonLat(localX, localZ, origin, coordinateSystem);
       const pixel = toWorldPixel(projected.longitude, projected.latitude, zoom);
       minX = Math.min(minX, pixel.x);
       minY = Math.min(minY, pixel.y);
@@ -202,9 +206,10 @@ export async function createWorldImagery(mesh, coordinateSystem, requestedZoom, 
   const pixelOriginX = tilePlan.minTileX * TILE_SIZE;
   const pixelOriginY = tilePlan.minTileY * TILE_SIZE;
   for (let index = 0; index < positions.count; index++) {
-    const projected = sourceToLonLat(
-      positions.getX(index) + origin.x,
-      positions.getZ(index) + origin.y,
+    const projected = sceneToLonLat(
+      positions.getX(index),
+      positions.getZ(index),
+      origin,
       coordinateSystem
     );
     const pixel = toWorldPixel(projected.longitude, projected.latitude, tilePlan.zoom);

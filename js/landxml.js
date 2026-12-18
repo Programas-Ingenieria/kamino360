@@ -105,7 +105,21 @@ export function surfaceModelOrigin(surface) {
   origin.x /= points.length;
   origin.y /= points.length;
   origin.elevation /= points.length;
+  origin.xIsNorthing = Math.abs(origin.x) > 1000000 &&
+    Math.abs(origin.y) < 1000000;
   return origin;
+}
+
+export function horizontalToScene(point, origin) {
+  const swapAxes = Boolean(origin?.xIsNorthing);
+  const easting = swapAxes ? point.y : point.x;
+  const northing = swapAxes ? point.x : point.y;
+  const originEasting = swapAxes ? origin.y : origin.x;
+  const originNorthing = swapAxes ? origin.x : origin.y;
+  return {
+    x: easting - originEasting,
+    z: originNorthing - northing
+  };
 }
 
 export function surfaceToMesh(surface, vertExag = 1, modelOrigin = null, options = {}) {
@@ -182,8 +196,9 @@ export function surfaceToMesh(surface, vertExag = 1, modelOrigin = null, options
   renderPoints.forEach(p => { cx += p.x; cy += p.y; cz += p.z; });
   if (renderPoints.length > 0) { cx /= renderPoints.length; cy /= renderPoints.length; cz /= renderPoints.length; }
   if (modelOrigin) {
-    cx = modelOrigin.x;
-    cy = modelOrigin.y;
+    const swapAxes = Boolean(modelOrigin.xIsNorthing);
+    cx = swapAxes ? modelOrigin.y : modelOrigin.x;
+    cy = swapAxes ? modelOrigin.x : modelOrigin.y;
     cz = modelOrigin.elevation;
   }
   let minElevation = Infinity;
@@ -212,9 +227,12 @@ export function surfaceToMesh(surface, vertExag = 1, modelOrigin = null, options
   const mid = new THREE.Color(0x91a85d);
   const high = new THREE.Color(0xc7bea1);
   renderPoints.forEach((p, i) => {
-    pos[i*3] = p.x - cx;
+    const swapAxes = Boolean(modelOrigin?.xIsNorthing);
+    const easting = swapAxes ? p.y : p.x;
+    const northing = swapAxes ? p.x : p.y;
+    pos[i*3] = easting - cx;
     pos[i*3+1] = (p.z - cz) * vertExag;
-    pos[i*3+2] = p.y - cy;
+    pos[i*3+2] = cy - northing;
     const t = THREE.MathUtils.clamp((p.z - minElevation) / elevationRange, 0, 1);
     const color = t < 0.65
       ? low.clone().lerp(mid, t / 0.65)
@@ -223,8 +241,8 @@ export function surfaceToMesh(surface, vertExag = 1, modelOrigin = null, options
     colors[i*3+1] = color.g;
     colors[i*3+2] = color.b;
     if (uvs) {
-      uvs[i*2] = (p.x - cx) / 12;
-      uvs[i*2+1] = (p.y - cy) / 12;
+      uvs[i*2] = pos[i*3] / 12;
+      uvs[i*2+1] = pos[i*3+2] / 12;
     }
   });
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -273,14 +291,22 @@ export function surfaceToMesh(surface, vertExag = 1, modelOrigin = null, options
 export function alignmentToPoints(alignment, vertExag = 1, modelOrigin = alignmentModelOrigin(alignment)) {
   const pts = alignment.points;
   const origin = modelOrigin;
+  const swapAxes = Boolean(origin?.xIsNorthing);
+  const originEasting = swapAxes ? origin.y : origin.x;
+  const originNorthing = swapAxes ? origin.x : origin.y;
+  const scenePoint = (p, elevation) => {
+    const point = new THREE.Vector3(
+      (swapAxes ? p.y : p.x) - originEasting,
+      (elevation - origin.elevation) * vertExag,
+      originNorthing - (swapAxes ? p.x : p.y)
+    );
+    point.station = p.station;
+    return point;
+  };
   if (alignment.externalProfile?.points?.length) {
     return pts.map(p => {
       const station = Number.isFinite(p.station) ? p.station : alignment.stationStart;
-      const point = new THREE.Vector3(
-        p.x - origin.x,
-        (profileElevationAt(alignment, station) - origin.elevation) * vertExag,
-        p.y - origin.y
-      );
+      const point = scenePoint(p, profileElevationAt(alignment, station));
       point.station = station;
       return point;
     });
@@ -317,11 +343,7 @@ export function alignmentToPoints(alignment, vertExag = 1, modelOrigin = alignme
     };
     return pts.map(p => {
       const station = Number.isFinite(p.station) ? p.station : alignment.stationStart;
-      const point = new THREE.Vector3(
-        p.x - origin.x,
-        (elevationAt(station) - origin.elevation) * vertExag,
-        p.y - origin.y
-      );
+      const point = scenePoint(p, elevationAt(station));
       point.station = station;
       return point;
     });
@@ -330,24 +352,14 @@ export function alignmentToPoints(alignment, vertExag = 1, modelOrigin = alignme
   if (designProfile(alignment)?.points?.length) {
     return pts.map(p => {
       const station = Number.isFinite(p.station) ? p.station : alignment.stationStart;
-      const point = new THREE.Vector3(
-        p.x - origin.x,
-        (profileElevationAt(alignment, station) - origin.elevation) * vertExag,
-        p.y - origin.y
-      );
+      const point = scenePoint(p, profileElevationAt(alignment, station));
       point.station = station;
       return point;
     });
   }
 
   return pts.map(p => {
-    const point = new THREE.Vector3(
-      p.x - origin.x,
-      (p.z - origin.elevation) * vertExag,
-      p.y - origin.y
-    );
-    point.station = p.station;
-    return point;
+    return scenePoint(p, p.z);
   });
 }
 
@@ -378,6 +390,8 @@ export function alignmentModelOrigin(alignment) {
   }, { x: 0, y: 0, elevation: 0 });
   origin.x /= count;
   origin.y /= count;
+  origin.xIsNorthing = Math.abs(origin.x) > 1000000 &&
+    Math.abs(origin.y) < 1000000;
 
   const natural = [];
   (alignment.crossSections || []).forEach(section => {
@@ -2153,12 +2167,8 @@ function sampleProfileEnvelope(groups, offset) {
   };
 }
 
-function alignmentOffsetVector(tangent, origin) {
-  const xIsNorthing = typeof origin?.xIsNorthing === 'boolean'
-    ? origin.xIsNorthing
-    : Math.abs(origin?.x || 0) > 1000000 && Math.abs(origin?.y || 0) < 1000000;
-  const handedness = xIsNorthing ? -1 : 1;
-  return new THREE.Vector2(tangent.y * handedness, -tangent.x * handedness);
+function alignmentOffsetVector(tangent) {
+  return new THREE.Vector2(-tangent.y, tangent.x);
 }
 
 function pathSegmentIndexAtStation(path, station) {
@@ -2178,12 +2188,22 @@ function alignmentFrameAt(path, station, origin) {
   const b = path[index + 1];
   const span = b.station - a.station;
   const t = span > 0 ? THREE.MathUtils.clamp((station - a.station) / span, 0, 1) : 0;
-  const position = new THREE.Vector2(
+  const rawPosition = new THREE.Vector2(
     THREE.MathUtils.lerp(a.x, b.x, t),
     THREE.MathUtils.lerp(a.y, b.y, t)
   );
-  const tangent = new THREE.Vector2(b.x - a.x, b.y - a.y).normalize();
-  return { position, right: alignmentOffsetVector(tangent, origin) };
+  const scenePosition = horizontalToScene(
+    { x: rawPosition.x, y: rawPosition.y },
+    origin
+  );
+  const sceneA = horizontalToScene(a, origin);
+  const sceneB = horizontalToScene(b, origin);
+  const position = new THREE.Vector2(scenePosition.x, scenePosition.z);
+  const tangent = new THREE.Vector2(
+    sceneB.x - sceneA.x,
+    sceneB.z - sceneA.z
+  ).normalize();
+  return { position, right: alignmentOffsetVector(tangent) };
 }
 
 function componentMaterial(style, asphaltMap, surfaceMap, hasWallTexture) {
@@ -2462,9 +2482,9 @@ function loftClosedComponentRun(alignment, sections, style, trackLabel, vertExag
     const { position, right } = frames[row];
     const baseElev = profileElevations[row];
     return profiles[row].map(point => new THREE.Vector3(
-      position.x + right.x * point.offset - origin.x,
+      position.x + right.x * point.offset,
       (point.elevation + baseElev - origin.elevation) * vertExag,
-      position.y + right.y * point.offset - origin.y
+      position.y + right.y * point.offset
     ));
   });
 
@@ -2624,9 +2644,9 @@ function loftWaterRun(alignment, sections, style, trackLabel, vertExag, origin) 
       : Math.max(0.08, width * 0.35);
 
     const toWorld = (offset, elev) => new THREE.Vector3(
-      frame.position.x + frame.right.x * offset - origin.x,
+      frame.position.x + frame.right.x * offset,
       (elev + baseElev - origin.elevation) * vertExag,
-      frame.position.y + frame.right.y * offset - origin.y
+      frame.position.y + frame.right.y * offset
     );
 
     const colOffsets = Array.from({ length: COLS }, (_, c) => {
@@ -2836,9 +2856,9 @@ function loftComponentRun(alignment, sections, style, trackLabel, vertExag, orig
     const { position, right } = frames[rowIdx];
     const baseElev = profileElevations[rowIdx];
     return new THREE.Vector3(
-      position.x + right.x * offset - origin.x,
+      position.x + right.x * offset,
       (elev + baseElev - origin.elevation) * vertExag,
-      position.y + right.y * offset - origin.y
+      position.y + right.y * offset
     );
   };
 
@@ -3155,8 +3175,8 @@ export function roadFootprintIndex(alignment, origin, cellSize = 4, padding = 0)
       frameCache.set(station, frame);
     }
     return {
-      x: frame.position.x + frame.right.x * offset - origin.x,
-      z: frame.position.y + frame.right.y * offset - origin.y
+      x: frame.position.x + frame.right.x * offset,
+      z: frame.position.y + frame.right.y * offset
     };
   };
 
@@ -3630,9 +3650,9 @@ function shoulderEdgeLineSegments(alignment, stationGroups, style, trackLabel, v
     const { position, right } = alignmentFrameAt(path, station, origin);
     const baseElev = pt.relative ? profileElevationAt(alignment, station) : 0;
     return new THREE.Vector3(
-      position.x + right.x * pt.offset - origin.x,
+      position.x + right.x * pt.offset,
       (pt.elevation + baseElev - origin.elevation) * vertExag + 0.01 * vertExag,
-      position.y + right.y * pt.offset - origin.y
+      position.y + right.y * pt.offset
     );
   };
 
@@ -3834,8 +3854,8 @@ function terrainTieInComponents(alignment, sections, terrainMesh, vertExag, orig
     const terrainAt = distance => {
       const offset = edge.offset + direction * distance;
       const height = sampleTerrain(
-        frame.position.x + frame.right.x * offset - origin.x,
-        frame.position.y + frame.right.y * offset - origin.y
+        frame.position.x + frame.right.x * offset,
+        frame.position.y + frame.right.y * offset
       );
       return height === null
         ? null
@@ -4081,8 +4101,8 @@ function codedSlopeKind(surface, station, alignment, sampleTerrain, vertExag, or
   if (sampleTerrain && Number.isFinite(station)) {
     const { position, right } = alignmentFrameAt(alignment.points || [], station, origin);
     const terrainHeight = sampleTerrain(
-      position.x + right.x * hinge.offset - origin.x,
-      position.y + right.y * hinge.offset - origin.y
+      position.x + right.x * hinge.offset,
+      position.y + right.y * hinge.offset
     );
     if (terrainHeight !== null) {
       const baseElevation = surface.relative ? profileElevationAt(alignment, station) : 0;
@@ -4109,9 +4129,9 @@ function codedLinkLineMesh(alignment, stationGroups, style, vertExag, origin, de
     const { position, right } = alignmentFrameAt(path, station, origin);
     const baseElevation = surface.relative ? profileElevationAt(alignment, station) : 0;
     return new THREE.Vector3(
-      position.x + right.x * point.offset - origin.x,
+      position.x + right.x * point.offset,
       (point.elevation + baseElevation - origin.elevation) * vertExag + 0.025 * vertExag,
-      position.y + right.y * point.offset - origin.y
+      position.y + right.y * point.offset
     );
   };
   const addSegment = (stationA, pointA, surfaceA, stationB, pointB, surfaceB) => {
@@ -4254,9 +4274,9 @@ function codedCorridorComponents(
       const { position, right } = alignmentFrameAt(path, location.station, origin);
       const baseElevation = location.relative ? profileElevationAt(alignment, location.station) : 0;
       positions.push(
-        position.x + right.x * location.point.offset - origin.x,
+        position.x + right.x * location.point.offset,
         (location.point.elevation + baseElevation - origin.elevation) * vertExag + 0.05 * vertExag,
-        position.y + right.y * location.point.offset - origin.y
+        position.y + right.y * location.point.offset
       );
     });
     if (!positions.length) return;
@@ -4713,9 +4733,9 @@ export function crossSectionRoadMarkings(alignment, vertExag = 1, origin = align
     const maxOffset = Math.max(...offsets);
     const { position, right } = alignmentFrameAt(path, section.station, origin);
     const toWorld = (offset, elevation) => new THREE.Vector3(
-      position.x + right.x * offset - origin.x,
+      position.x + right.x * offset,
       (elevation - origin.elevation) * vertExag + heightAboveProfile * vertExag,
-      position.y + right.y * offset - origin.y
+      position.y + right.y * offset
     );
 
     const elevationAt = offset => {
@@ -4858,20 +4878,6 @@ export function crossSectionSurfaceToMesh(alignment, namePattern, vertExag = 1, 
 
   const path = alignment.points || [];
   if (path.length < 2) return null;
-  const pathPointAt = station => {
-    const index = pathSegmentIndexAtStation(path, station);
-    const a = path[index];
-    const b = path[index + 1];
-    const span = b.station - a.station;
-    const t = span > 0 ? THREE.MathUtils.clamp((station - a.station) / span, 0, 1) : 0;
-    const position = new THREE.Vector2(
-      THREE.MathUtils.lerp(a.x, b.x, t),
-      THREE.MathUtils.lerp(a.y, b.y, t)
-    );
-    const tangent = new THREE.Vector2(b.x - a.x, b.y - a.y).normalize();
-    return { position, tangent };
-  };
-
   const columnCount = 64;
   const positions = [];
   const indices = [];
@@ -4893,8 +4899,7 @@ export function crossSectionSurfaceToMesh(alignment, namePattern, vertExag = 1, 
       const profile = section.surface.points.slice().sort((a, b) => a.offset - b.offset);
       const minOffset = profile[0].offset;
       const maxOffset = profile[profile.length - 1].offset;
-      const { position, tangent } = pathPointAt(section.station);
-      const right = alignmentOffsetVector(tangent, origin);
+      const { position, right } = alignmentFrameAt(path, section.station, origin);
 
       for (let column = 0; column < columnCount; column++) {
         const offset = THREE.MathUtils.lerp(minOffset, maxOffset, column / (columnCount - 1));
@@ -4907,9 +4912,9 @@ export function crossSectionSurfaceToMesh(alignment, namePattern, vertExag = 1, 
         const elevation = THREE.MathUtils.lerp(p1.elevation, p2.elevation, t)
           + (section.surface.relative ? profileElevationAt(alignment, section.station) : 0);
         positions.push(
-          position.x + right.x * offset - origin.x,
+          position.x + right.x * offset,
           (elevation - origin.elevation) * vertExag,
-          position.y + right.y * offset - origin.y
+          position.y + right.y * offset
         );
         const elevationT = THREE.MathUtils.clamp((elevation - minElevation) / range, 0, 1);
         const color = elevationT < 0.6

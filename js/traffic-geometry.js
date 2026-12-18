@@ -32,9 +32,153 @@ export function speedWithDesignAndCurveLimit(
   lateralAcceleration
 ) {
   const configuredSpeed = Number.isFinite(configuredMaxSpeedMps)
-    ? Math.min(designSpeedMps, configuredMaxSpeedMps)
+    ? configuredMaxSpeedMps
     : designSpeedMps;
   return curvatureLimitedSpeed(configuredSpeed, curvature, lateralAcceleration);
+}
+
+export function approachTrafficSpeed(
+  currentSpeedMps,
+  targetSpeedMps,
+  deltaSeconds,
+  maximumAcceleration,
+  comfortableDeceleration
+) {
+  if (![currentSpeedMps, targetSpeedMps, deltaSeconds, maximumAcceleration,
+    comfortableDeceleration].every(Number.isFinite) ||
+    currentSpeedMps < 0 || targetSpeedMps < 0 || deltaSeconds < 0 ||
+    maximumAcceleration < 0 || comfortableDeceleration < 0) {
+    throw new RangeError('Los parámetros de movimiento del vehículo deben ser finitos y no negativos.');
+  }
+  const speedChange = targetSpeedMps - currentSpeedMps;
+  const maximumChange = speedChange >= 0
+    ? maximumAcceleration * deltaSeconds
+    : comfortableDeceleration * deltaSeconds;
+  return currentSpeedMps + Math.sign(speedChange) * Math.min(
+    Math.abs(speedChange),
+    maximumChange
+  );
+}
+
+export function brakingSpeedLimit(targetSpeedMps, distanceMeters, decelerationMps2) {
+  if (![targetSpeedMps, distanceMeters, decelerationMps2].every(Number.isFinite) ||
+    targetSpeedMps < 0 || distanceMeters < 0 || decelerationMps2 < 0) {
+    throw new RangeError('La distancia y los parámetros de frenado deben ser finitos y no negativos.');
+  }
+  return Math.sqrt(targetSpeedMps ** 2 + 2 * decelerationMps2 * distanceMeters);
+}
+
+export function followingSpeedLimit(
+  currentSpeedMps,
+  leadingSpeedMps,
+  gapMeters,
+  minimumGapMeters,
+  timeHeadwaySeconds,
+  comfortableDeceleration
+) {
+  if (![currentSpeedMps, leadingSpeedMps, gapMeters, minimumGapMeters,
+    timeHeadwaySeconds, comfortableDeceleration].every(Number.isFinite) ||
+    currentSpeedMps < 0 || leadingSpeedMps < 0 || gapMeters < 0 ||
+    minimumGapMeters < 0 || timeHeadwaySeconds <= 0 ||
+    comfortableDeceleration <= 0) {
+    throw new RangeError('Los parámetros de seguimiento entre vehículos deben ser finitos y válidos.');
+  }
+  const closingSpeed = Math.max(0, currentSpeedMps - leadingSpeedMps);
+  const desiredGap = minimumGapMeters + currentSpeedMps * timeHeadwaySeconds +
+    currentSpeedMps * closingSpeed /
+    (2 * Math.sqrt(1.5 * comfortableDeceleration));
+  return Math.max(
+    0,
+    leadingSpeedMps + (gapMeters - desiredGap) / timeHeadwaySeconds
+  );
+}
+
+export function followingTravelDistanceLimit(
+  distanceAheadMeters,
+  vehicleLengthMeters,
+  leadingVehicleLengthMeters,
+  leadingSpeedMps,
+  deltaSeconds,
+  minimumGapMeters = 2
+) {
+  if (![distanceAheadMeters, vehicleLengthMeters, leadingVehicleLengthMeters,
+    leadingSpeedMps, deltaSeconds, minimumGapMeters].every(Number.isFinite) ||
+    distanceAheadMeters < 0 || vehicleLengthMeters < 0 ||
+    leadingVehicleLengthMeters < 0 || leadingSpeedMps < 0 ||
+    deltaSeconds < 0 || minimumGapMeters < 0) {
+    throw new RangeError('Los parámetros para limitar la distancia de seguimiento deben ser finitos y no negativos.');
+  }
+  const requiredCenterDistance =
+    (vehicleLengthMeters + leadingVehicleLengthMeters) / 2 + minimumGapMeters;
+  return Math.max(
+    0,
+    distanceAheadMeters + leadingSpeedMps * deltaSeconds - requiredCenterDistance
+  );
+}
+
+export function opposingTrafficSpeedLimit(
+  currentSpeedMps,
+  opposingSpeedMps,
+  availableGapMeters,
+  ownDecelerationMps2,
+  opposingDecelerationMps2,
+  safetyBufferMeters = 2
+) {
+  if (![currentSpeedMps, opposingSpeedMps, availableGapMeters,
+    ownDecelerationMps2, opposingDecelerationMps2, safetyBufferMeters]
+    .every(Number.isFinite) ||
+    currentSpeedMps < 0 || opposingSpeedMps < 0 || availableGapMeters < 0 ||
+    ownDecelerationMps2 <= 0 || opposingDecelerationMps2 <= 0 ||
+    safetyBufferMeters < 0) {
+    throw new RangeError('Los parámetros de frenado ante tráfico opuesto deben ser finitos y válidos.');
+  }
+  const safeDistance = Math.max(0, availableGapMeters - safetyBufferMeters);
+  const opposingStoppingDistance =
+    opposingSpeedMps ** 2 / (2 * opposingDecelerationMps2);
+  const ownStoppingDistance = Math.max(0, safeDistance - opposingStoppingDistance);
+  return Math.sqrt(2 * ownDecelerationMps2 * ownStoppingDistance);
+}
+
+export function hasSafeLateralSeparation(
+  lateralSeparation,
+  firstVehicleWidth,
+  secondVehicleWidth,
+  safetyMargin = 0.25
+) {
+  if (![lateralSeparation, firstVehicleWidth, secondVehicleWidth, safetyMargin]
+    .every(Number.isFinite) ||
+    lateralSeparation < 0 || firstVehicleWidth < 0 ||
+    secondVehicleWidth < 0 || safetyMargin < 0) {
+    throw new RangeError('Los parámetros de separación lateral deben ser finitos y no negativos.');
+  }
+  return lateralSeparation >=
+    (firstVehicleWidth + secondVehicleWidth) / 2 + safetyMargin;
+}
+
+export function trafficLaneOffsetBounds(
+  pavementMin,
+  pavementMax,
+  pavementCenter,
+  direction,
+  normalSign,
+  vehicleHalfWidth
+) {
+  if (![pavementMin, pavementMax, pavementCenter, direction, normalSign,
+    vehicleHalfWidth].every(Number.isFinite) ||
+    pavementMax < pavementMin || direction === 0 || normalSign === 0 ||
+    vehicleHalfWidth < 0) {
+    throw new RangeError('Los límites del carril deben ser finitos y válidos.');
+  }
+  const first = (pavementMin + vehicleHalfWidth - pavementCenter) *
+    normalSign / direction;
+  const second = (pavementMax - vehicleHalfWidth - pavementCenter) *
+    normalSign / direction;
+  return { min: Math.min(first, second), max: Math.max(first, second) };
+}
+
+export function isTrafficPavementSurfaceName(name) {
+  return typeof name === 'string' &&
+    /asphalt|asfalto|pavimento|concreto.?pavimento/i.test(name);
 }
 
 export function getTrafficCameraAdjustment(settings, vehicleLength) {
