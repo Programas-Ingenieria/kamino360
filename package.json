@@ -1,7 +1,10 @@
+{
+  "type": "module",
   "scripts": {
     "build": "npm run build:css",
     "test": "node --test",
     "check": "node --check js/main.js && node --test",
     "build:css": "tailwindcss -i ./css/tailwind.input.css -o ./css/tailwind.css --minify",
     "watch:css": "tailwindcss -i ./css/tailwind.input.css -o ./css/tailwind.css --watch"
-  },
+  }
+}

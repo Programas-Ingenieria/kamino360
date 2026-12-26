@@ -13,6 +13,8 @@ import {
 } from 'three';
 import {
   applyWheelRoll,
+  hasWheelAncestorMatching,
+  isVehicleTireMesh,
   splitVehicleWheelMeshes,
   splitVehicleWheelMeshesBySpatialCenters
 } from '../js/vehicle-wheels.js';
@@ -23,6 +25,47 @@ function triangleMesh(name, vertices) {
   geometry.setIndex([0, 1, 2]);
   return new Mesh(geometry, new MeshBasicMaterial());
 }
+
+test('matches steerable wheel groups through nested tire meshes', () => {
+  const model = new Group();
+  const rearWheel = new Group();
+  rearWheel.name = 'wheel_BL001';
+  const frontWheel = new Group();
+  frontWheel.name = 'wheel_FL001';
+  const tire = triangleMesh('wheel_FL_tires001', [
+    0, 1, 0,
+    0, 0, 1,
+    0, -1, 0
+  ]);
+  model.add(rearWheel, frontWheel);
+  frontWheel.add(tire);
+
+  const frontMatcher = /^wheel_F[LR][.]?001$/i;
+  assert.equal(hasWheelAncestorMatching(tire, frontMatcher), true);
+  assert.equal(hasWheelAncestorMatching(rearWheel, frontMatcher), false);
+  assert.equal(hasWheelAncestorMatching(
+    rearWheel,
+    /^wheel_(?:BL|BR|FL|FR)[.]?001$/i
+  ), true);
+  assert.equal(/^wheel_(?:BL|BR|FL|FR)[.]?001$/i.test('wheel_FR.001'), true);
+});
+
+test('excludes a spare tire by its ancestor name but keeps road tires', () => {
+  const spareMount = new Group();
+  spareMount.name = 'wheel_spare_tire';
+  const spareTire = new Mesh(new BufferGeometry(), new MeshBasicMaterial());
+  spareTire.material.name = 'Rubber_Tire_R0.7.000';
+  spareMount.add(spareTire);
+
+  const rearWheel = new Group();
+  rearWheel.name = 'Tire_Empty_Rear_Left';
+  const roadTire = new Mesh(new BufferGeometry(), new MeshBasicMaterial());
+  roadTire.name = 'Tire_Rear_Left';
+  rearWheel.add(roadTire);
+
+  assert.equal(isVehicleTireMesh(spareTire), false);
+  assert.equal(isVehicleTireMesh(roadTire), true);
+});
 
 test('spatial wheel pivots keep lug meshes on the configured axle as they roll', () => {
   const model = new Group();

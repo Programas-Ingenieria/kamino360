@@ -9,27 +9,41 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import {
   parseLandXML, surfaceToMesh, alignmentToPoints, profileToPoints,
   alignmentModelOrigin, crossSectionSurfaceToMesh, crossSectionComponentMeshes, crossSectionRoadMarkings,
+  roadMarkingPointCodes,
   surfaceModelOrigin, horizontalToScene, profileElevationAt, roadSurfaceElevationAt, roadFootprintIndex, trimSurfaceMeshToRoad, corridorComponentStyles,
   corridorSlopeStyleKey,
   corridorMaterialPresets, applyCorridorMaterialPreset, resetCorridorComponentMaterial,
   resampleCrossSectionsAtInterval
-} from './landxml.js?v=20261217-2';
+} from './landxml.js?v=20261225-point-code-normative-style-1';
 import {
-  addMarkingRibbons, buildManualRoadMarkingShapes, DEFAULT_EDGE_INSET, MARKING_COLORS,
+  addMarkingRibbons, averageRoadMarkingPaths, buildManualRoadMarkingShapes,
+  DEFAULT_EDGE_INSET, MARKING_COLORS,
+  manualRoadStudStations, manualRoadStudMaxCountAtStation,
   markingRibbonMaterial, roadMarkingFrameAtStation,
+  roadMarkingFramesAtStations, roadMarkingPathFromSamples,
   MANUAL_ROAD_MARKING_TYPES, manualRoadMarkingFootprint,
   pedestrianCrossingDepthForStripeCount, resolveRoadMarkingSpec,
   SPEED_LIMIT_RING_SEGMENTS
-} from './markings.js?v=20261216-33';
+} from './markings.js?v=20261225-road-studs-delete-1';
 import { parseDXF, dxfToSurfaces, dxfToAlignments } from './dxf.js';
 import { loadAlignmentCSV, loadGLTFFile, loadGLTFUrl } from './loaders.js?v=20261217-2';
+import { parseLandXMLBuffer } from './landxml-parser.js?v=20261221-14';
+import {
+  KILOMETER_MARKER_COLORS,
+  formatKilometerMarker,
+  normalizeKilometerMarkerNumber,
+  normalizeKilometerMarkerRouteCode,
+  parseKilometerMarkerRouteCode
+} from './kilometer-marker.mjs?v=20261220-1';
 import {
   attachMeshComponentsToWheelPivots,
   applyWheelRoll,
+  hasWheelAncestorMatching,
+  isVehicleTireMesh,
   splitIrizarWheelMeshes,
   splitVehicleWheelMeshes,
   splitVehicleWheelMeshesBySpatialCenters
-} from './vehicle-wheels.js?v=20261214-26';
+} from './vehicle-wheels.js?v=20261221-28';
 import {
   advanceTrackBeltAnimation,
   getTrackSupportContacts,
@@ -39,25 +53,87 @@ import {
   getTrafficCameraAdjustment,
   getFollowedVehicleState,
   inferWheelAxleDirection,
+  createSteeredVehicleState,
+  shiftSteeredVehicleStateLaterally,
+  createVehicleDynamicsState,
+  stepRigidVehicleTrajectory,
+  counterSteeringSign,
+  automaticManeuverReverseSteeringSign,
+  automaticManeuverNextReverseSteeringSign,
+  automaticManeuverReverseTransition,
+  automaticManeuverReverseClearanceBlocked,
+  automaticManeuverAttemptHasAdvantage,
+  automaticManeuverStallTransition,
+  automaticManeuverReverseSpeedLimit,
+  automaticManeuverAdvanceSpeedLimit,
+  trafficTravelSignAfterDirectionChange,
+  trafficSpeedTargetForDirectionChange,
+  automaticManeuverAllowsClearanceRecovery,
+  automaticManeuverIsAtCurve,
+  automaticManeuverReverseDistanceToClearCriticalPointMeters,
+  automaticManeuverReverseDistanceForLateralOpeningMeters,
+  automaticManeuverClearDistanceMeters,
+  chooseReverseSteeringSign,
+  planGeneralTrafficManeuver,
+  stepManualManeuverSteeredState,
+  stepVehicleBicycleDynamics,
+  ackermannWheelSteeringAngle,
+  curveOutsideOffsetMeters,
+  curveOpeningOffsetMeters,
+  sweptVehicleFootprintSamples,
+  detectTrafficPassingBaySegments,
+  evaluateNormativeRadiusCompliance,
+  evaluateVehicleTurnFeasibility,
+  planAutomaticVehicleManeuver,
+  assessTrafficVehicleGeometry,
+  inferLaneCountFromIntervals,
+  inferWheelbaseMetersFromAxles,
+  hasCurvePassingPriority,
+  effectiveTrafficLaneOffsetMeters,
   signedCurvatureFromPoints,
   speedWithDesignAndCurveLimit,
+  trafficCurvatureProbeDistanceMeters,
+  curveEntryBrakingSpeedLimit,
   approachTrafficSpeed,
   brakingSpeedLimit,
   followingSpeedLimit,
   followingTravelDistanceLimit,
   opposingTrafficSpeedLimit,
+  opposingTrafficWithinLookahead,
   hasSafeLateralSeparation,
+  trafficLaneOffsetFromAxisMeters,
+  trafficManeuverLaneOffsetMeters,
   trafficLaneOffsetBounds,
-  isTrafficPavementSurfaceName
-} from './traffic-geometry.js?v=20261217-18';
+  analyzeTrafficRoadSections,
+  sweptVehicleLaneOffsetBounds,
+  wheelTrackDistanceFactor,
+  smoothTrafficAttitude,
+  isTrafficPavementSurfaceName,
+  vehicleCenterFromRearAxle,
+  rearAxleProgressOnPath,
+  distanceToRouteProgressMeters,
+  isProgressProjectionWithinDistance,
+  advanceTrafficProgress,
+  trafficShouldRestartAtRouteEnd,
+  trafficCurvePhaseLaneOffsetMeters,
+  projectPointToPathDistance,
+  vehiclePavementClearanceMeters,
+  wheelContactPavementClearanceMeters,
+  vehicleSweptHalfEnvelopeMeters
+} from './traffic-geometry.js?v=20261225-traffic-reverse-4';
+import {
+  ROAD_DESIGN_STANDARDS
+} from './traffic-standards.js?v=20261218-3';
 import {
   closestTopPlanSegment,
   createTopPlanAlignmentPath
 } from './top-plan-alignment.mjs?v=20261217-1';
 import {
   guardrailLateralOffset,
-  roadSideSign
-} from './roadside-placement.js?v=20261214-2';
+  roadSideSign,
+  roadsideLightModelYaw,
+  roadsideLateralOffset
+} from './roadside-placement.js?v=20261225-roadside-facing-1';
 import { DriveController } from './drive.js?v=20261216-2';
 import { RouteSectionView } from './route-section-view.js?v=20261217-21';
 import { createWorldImagery } from './satellite.js?v=20261217-2';
@@ -147,6 +223,7 @@ const placedSceneModels = [];
 const sceneModelTemplates = new Map();
 let nextSceneModelId = 1;
 const trafficRoadBoundsCache = new WeakMap();
+const trafficPassingBayCache = new WeakMap();
 const pathSamplingCache = new WeakMap();
 let activeSurfaceData = null;
 let activePath = [];
@@ -223,6 +300,14 @@ function clearImportedLandXMLEntities() {
           child.material?.dispose();
         }
       });
+      group.userData.cockpitDetection = {
+        seat: cockpitEyeAnchor ? 'detectado por nombre' :
+          inferredSeatCandidate ? 'detectado por geometría' : 'aproximado',
+        steeringWheel: cockpitSteeringAnchor ? 'detectado por nombre' :
+          inferredSteeringCandidate ? 'detectado por geometría' : 'aproximado',
+        front: cockpitFrontAnchor ? 'detectado por nombre' : 'aproximado',
+        cockpitSide: group.userData.cockpitSide === 'right' ? 'derecho' : 'izquierdo'
+      };
     });
     collection.length = 0;
   });
@@ -519,21 +604,32 @@ function copyElementConfigs(configs) {
   return Array.isArray(configs)
     ? configs
       .filter(config => config && typeof config === 'object' && !Array.isArray(config))
-      .map(config => ({
-        ...config,
-        colorOverrides: config.colorOverrides && typeof config.colorOverrides === 'object'
-          ? { ...config.colorOverrides }
-          : config.colorOverrides,
-        laneOffsets: config.laneOffsets && typeof config.laneOffsets === 'object'
+      .map(config => {
+        const laneOffsets = config.laneOffsets && typeof config.laneOffsets === 'object'
           ? { ...config.laneOffsets }
-          : config.laneOffsets,
-        heightOffsets: config.heightOffsets && typeof config.heightOffsets === 'object'
-          ? { ...config.heightOffsets }
-          : config.heightOffsets,
-        speedOverrides: config.speedOverrides && typeof config.speedOverrides === 'object'
-          ? { ...config.speedOverrides }
-          : config.speedOverrides
-      }))
+          : config.laneOffsets;
+        if (laneOffsets && config.laneOffsetMode !== 'absolute-from-axis') {
+          Object.keys(laneOffsets).forEach(index => {
+            if (laneOffsets[index] === 0) delete laneOffsets[index];
+          });
+        }
+        return {
+          ...config,
+          colorOverrides: config.colorOverrides && typeof config.colorOverrides === 'object'
+            ? { ...config.colorOverrides }
+            : config.colorOverrides,
+          laneOffsets,
+          laneOffsetMode: laneOffsets
+            ? 'absolute-from-axis'
+            : config.laneOffsetMode,
+          heightOffsets: config.heightOffsets && typeof config.heightOffsets === 'object'
+            ? { ...config.heightOffsets }
+            : config.heightOffsets,
+          speedOverrides: config.speedOverrides && typeof config.speedOverrides === 'object'
+            ? { ...config.speedOverrides }
+            : config.speedOverrides
+        };
+      })
     : [];
 }
 
@@ -577,6 +673,15 @@ function selectCorridorBaseline(record, { announce = true, force = false } = {})
   const origin = modelOrigin || record.origin || alignmentModelOrigin(record.alignment);
   activeAlignment = record.alignment;
   activePath = alignmentToPoints(record.alignment, CONFIG.vertExag, origin);
+  const alignmentProfile = record.alignment.corridorReferenceProfile ||
+    record.alignment.externalProfile ||
+    selectDesignProfile(record.alignment.profiles || [], record.alignment);
+  if (alignmentProfile?.points?.length >= 2) {
+    setCurrentProfile(alignmentProfile, true);
+  } else {
+    currentProfile = null;
+    drawProfile([]);
+  }
   activeElementBaselineKey = record.key;
   loadElementConfiguration(record);
   trafficBuildDiagnostic = '';
@@ -584,7 +689,13 @@ function selectCorridorBaseline(record, { announce = true, force = false } = {})
   drive.setPoints(activePath);
   if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
   updateTrafficSpeedControls();
-  ['vehicleStation', 'roadsideAssetStation', 'guardrailStart', 'guardrailEnd'].forEach(id => {
+  [
+    'vehicleStation',
+    'roadsideAssetStation',
+    'guardrailStart',
+    'guardrailEnd',
+    'sceneModelStation'
+  ].forEach(id => {
     const input = $(id);
     if (input) delete input.dataset.userSet;
   });
@@ -651,13 +762,6 @@ function formatStation(station) {
   return `Km ${formatStationValue(station)}`;
 }
 
-function formatKilometerMarker(station) {
-  const magnitude = Math.abs(station);
-  const kilometers = Math.floor(magnitude / 1000);
-  const meters = Math.floor(magnitude - kilometers * 1000).toString().padStart(3, '0');
-  return `${station < 0 ? '-' : ''}${kilometers}+${meters}`;
-}
-
 // ---------- Escena ----------
 const scene = new THREE.Scene();
 window.scene = scene;
@@ -667,6 +771,14 @@ const defaultViewportBackground = {
   skyTop: 0x4b8ac6,
   skyBottom: 0xd5e1e6
 };
+const nightViewportBackground = {
+  clear: 0x07111f,
+  fog: 0x0b1422,
+  skyTop: 0x02060f,
+  skyBottom: 0x111d31
+};
+let daytimeViewportBackground = { ...defaultViewportBackground };
+let nightMode = false;
 scene.background = new THREE.Color(defaultViewportBackground.clear);
 scene.fog = new THREE.Fog(defaultViewportBackground.clear, 80, 400);
 
@@ -717,6 +829,12 @@ dirLight.shadow.bias = -0.0004;
 dirLight.shadow.normalBias = 0.06;
 scene.add(dirLight);
 scene.add(dirLight.target);
+const nightStreetLights = new Set();
+const nightVehicleLightGroups = new Set();
+const nightEmissiveBaselines = new WeakMap();
+const MAX_ACTIVE_NIGHT_STREETLIGHTS = 6;
+const MAX_ACTIVE_NIGHT_HEADLIGHT_VEHICLES = 4;
+let lastNightLightRefreshTime = 0;
 
 // Sky dome con gradiente
 const skyGeo = new THREE.SphereGeometry(800, 32, 32);
@@ -992,7 +1110,19 @@ function applySurfaceRenderingSettings() {
   const effectiveDetail = isDriveViewRendering ? 'fluid' : configuredDetail;
   const pixelRatioCap = effectiveDetail === 'high' ? 2
     : effectiveDetail === 'balanced' ? 1.5
-      : 1;
+      : MAX_RENDER_PIXEL_RATIO;
+  const shadowsEnabled = effectiveDetail !== 'fluid';
+  renderer.shadowMap.enabled = shadowsEnabled;
+  dirLight.castShadow = shadowsEnabled;
+  const shadowMapSize = effectiveDetail === 'high' ? 2048
+    : effectiveDetail === 'balanced' ? 1024
+      : 512;
+  dirLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
+  dirLight.shadow.map?.dispose();
+  dirLight.shadow.map = null;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = true;
+  renderer.shadowMap.needsUpdate = true;
   renderer.setPixelRatio(Math.max(
     0.75,
     Math.min(window.devicePixelRatio || 1, pixelRatioCap, MAX_RENDER_PIXEL_RATIO)
@@ -1228,6 +1358,13 @@ let getTerrainHeight = function() {
 };
 
 function parseLandXMLAsync(textOrFile) {
+  if (globalThis.location.protocol === 'file:') {
+    return (async () => {
+      if (typeof textOrFile === 'string') return parseLandXML(textOrFile);
+      return parseLandXMLBuffer(await textOrFile.arrayBuffer());
+    })();
+  }
+
   return new Promise((resolve, reject) => {
     let worker;
     try {
@@ -2519,7 +2656,7 @@ async function pasteSceneModelPayload(payload, offset = null) {
   if (!asset) throw new Error('El modelo 3D copiado ya no está disponible en la biblioteca.');
 
   const template = await getSceneModelTemplate(asset);
-  const model = template.clone(true);
+  const model = cloneVehicleTemplate(template);
   model.name = asset.label;
   model.position.set(
     payload.position.x + (offset?.x || 0),
@@ -2545,6 +2682,7 @@ async function pasteSceneModelPayload(payload, offset = null) {
     undo: () => {
       const index = placedSceneModels.indexOf(placed);
       if (index >= 0) placedSceneModels.splice(index, 1);
+      unregisterSceneModelNightLights(model);
       scene.remove(model);
       if (selectedObject === model ||
           model.getObjectById(selectedObject?.id) === selectedObject) clearSelection();
@@ -2553,6 +2691,9 @@ async function pasteSceneModelPayload(payload, offset = null) {
     redo: () => {
       if (!placedSceneModels.includes(placed)) placedSceneModels.push(placed);
       scene.add(model);
+      registerSceneModelNightLights(model);
+      applyNightLightingToObject(model);
+      if (nightMode) updateNightLightSources();
       renderToolspace();
     }
   });
@@ -3672,11 +3813,13 @@ const roadsideTreeLods = new WeakMap();
 let trafficVehicles = [];
 let trafficCameraMode = 'none';
 let trafficCameraTargetId = '';
+const trafficMeshShadowBaselines = new WeakMap();
 let trafficConfigs = [];
 let vehiclePlacementDrafts = [];
 let trafficBuildDiagnostic = '';
+let automaticManeuverReports = [];
 let trafficPaused = true;
-let trafficSimulationMode = 'kinematic';
+let trafficSimulationMode = 'steered';
 const vehicleMonitorToken = new URLSearchParams(window.location.search).get('vehicleMonitor');
 const vehicleMonitorMode = Boolean(vehicleMonitorToken && 'BroadcastChannel' in window);
 const vehicleMonitorChannel = vehicleMonitorMode
@@ -3769,7 +3912,11 @@ const trafficModelAssets = {
   gmcSierra2500: {
     file: 'vehicles/gmc-sierra-2500.glb',
     rotationY: Math.PI,
-    hiddenMaterialNames: ['Material.004']
+    hiddenMaterialNames: ['Material.004'],
+    wheelMatcher: /^wheel_(?:BL|BR|FL|FR)[.]?001$/i,
+    wheelCount: 4,
+    wheelDetectionStrict: true,
+    steerableWheelMatcher: /^wheel_F[LR][.]?001$/i
   },
   krazDumpTruck: {
     file: 'vehicles/kraz-dump-truck.glb',
@@ -4038,7 +4185,7 @@ const trafficModelAssets = {
   volvoFH12: {
     sourcePath: '../Modelo Vehiculos/volvo-fh12-_intercooler.glb',
     rotationY: Math.PI,
-    steeringLookaheadDistance: 10,
+    curvatureProbeDistance: 5,
     steeringResponse: 4,
     wheelSplit: {
       anchor: [
@@ -4114,13 +4261,26 @@ const guardrailSteelMaterial = new THREE.MeshStandardMaterial({
   side: THREE.DoubleSide
 });
 const guardrailPostGeometry = new THREE.BoxGeometry(0.12, 0.9, 0.16);
-const guardrailReflectorGeometry = new THREE.BoxGeometry(0.04, 0.13, 0.08);
-const guardrailReflectorMaterial = new THREE.MeshStandardMaterial({
-  color: 0xffc64a,
-  emissive: 0x8c4c08,
-  emissiveIntensity: 0.45,
-  roughness: 0.4
+const guardrailReflectorBackingGeometry = new THREE.BoxGeometry(0.06, 0.17, 0.11);
+const guardrailReflectorBackingMaterial = new THREE.MeshStandardMaterial({
+  color: 0x263238,
+  roughness: 0.42,
+  metalness: 0.58
 });
+const guardrailReflectorGeometry = new THREE.BoxGeometry(0.012, 0.13, 0.075);
+const guardrailReflectorMaterial = new THREE.MeshPhysicalMaterial({
+  color: 0xffc64a,
+  emissive: 0x382000,
+  emissiveIntensity: 0.08,
+  roughness: 0.14,
+  metalness: 0,
+  clearcoat: 1,
+  clearcoatRoughness: 0.05,
+  side: THREE.DoubleSide
+});
+guardrailReflectorMaterial.name = 'guardrail-retroreflective-lens';
+guardrailReflectorMaterial.userData.dayNightEmitter = true;
+guardrailReflectorMaterial.userData.nightEmissiveIntensity = 1.4;
 const MIN_ROADSIDE_SIGN_SCALE = 0.5;
 const MAX_ROADSIDE_SIGN_SCALE = 3;
 const MAX_DYNAMIC_INFORMATION_BOARD_SCALE = 1.35;
@@ -4158,14 +4318,19 @@ function createCoachVehicle(color, compact = false) {
   const ledMaterial = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     emissive: 0xddeeff,
-    emissiveIntensity: 1.4,
+    emissiveIntensity: 0.08,
     roughness: 0.18
   });
+  ledMaterial.userData.dayNightEmitter = true;
+  ledMaterial.userData.nightEmissiveIntensity = 3.2;
   const tailLightMaterial = new THREE.MeshStandardMaterial({
     color: 0xd9342b,
     emissive: 0x4c0804,
+    emissiveIntensity: 0.08,
     roughness: 0.32
   });
+  tailLightMaterial.userData.dayNightEmitter = true;
+  tailLightMaterial.userData.nightEmissiveIntensity = 1.8;
   const addBox = (w, h, d, material, x, y, z) => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
     mesh.position.set(x, y, z);
@@ -4342,6 +4507,14 @@ function createCoachVehicle(color, compact = false) {
   for (let vent = 0; vent < 6; vent++) {
     addBox(0.92, 0.035, 0.06, chrome, 0, 3.81, 0.05 + vent * 0.24);
   }
+  const cockpitEye = new THREE.Object3D();
+  cockpitEye.name = 'driver-cockpit-eye';
+  cockpitEye.position.set(-0.48, 2.42, -5.45);
+  group.add(cockpitEye);
+  const cockpitSteering = new THREE.Object3D();
+  cockpitSteering.name = 'driver-steering-wheel';
+  cockpitSteering.position.set(-0.48, 2.05, -5.92);
+  group.add(cockpitSteering);
   if (compact) group.scale.set(0.82, 0.72, 0.58);
   vehiclePaintMaterials.set(group, paint);
   return group;
@@ -4562,11 +4735,20 @@ function createPickupVehicle(color, type, wheelModel = null) {
   const headlightLens = new THREE.MeshPhysicalMaterial({
     color: 0xf4e7bd,
     emissive: 0x594a1d,
-    emissiveIntensity: 0.55,
+    emissiveIntensity: 0.08,
     roughness: 0.2,
     clearcoat: 1
   });
-  const tailLight = new THREE.MeshStandardMaterial({ color: 0xc8322c, emissive: 0x4c0804, roughness: 0.28 });
+  headlightLens.userData.dayNightEmitter = true;
+  headlightLens.userData.nightEmissiveIntensity = 3.2;
+  const tailLight = new THREE.MeshStandardMaterial({
+    color: 0xc8322c,
+    emissive: 0x4c0804,
+    emissiveIntensity: 0.08,
+    roughness: 0.28
+  });
+  tailLight.userData.dayNightEmitter = true;
+  tailLight.userData.nightEmissiveIntensity = 1.8;
   const addBox = (width, height, length, material, x, y, z) => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, height, length), material);
     mesh.position.set(x, y, z);
@@ -4870,15 +5052,19 @@ function createVehicle(color, type = 'car', wheelModels = {}) {
   const headlightMat = new THREE.MeshStandardMaterial({
     color: 0xeef7ff,
     emissive: 0xddeeff,
-    emissiveIntensity: 1.8,
+    emissiveIntensity: 0.08,
     roughness: 0.15
   });
+  headlightMat.userData.dayNightEmitter = true;
+  headlightMat.userData.nightEmissiveIntensity = 3.2;
   const tailLightMat = new THREE.MeshStandardMaterial({
     color: 0xff342e,
     emissive: 0xff0000,
-    emissiveIntensity: 1.4,
+    emissiveIntensity: 0.08,
     roughness: 0.2
   });
+  tailLightMat.userData.dayNightEmitter = true;
+  tailLightMat.userData.nightEmissiveIntensity = 1.8;
   for (const side of [-1, 1]) {
     const headlight = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.16, 0.05), headlightMat);
     headlight.position.set(side * 0.58, 0.72, -2.075);
@@ -4988,6 +5174,7 @@ function cloneVehicleTemplate(template) {
   });
   return hasSkinnedMesh ? cloneWithSkeletons(template) : template.clone(true);
 }
+
 
 function normalizeModel(
   model,
@@ -5141,6 +5328,7 @@ function sceneModelPlacement(station, offset, side) {
         ? getTerrainHeight(target.x, target.z)
         : null;
     if (Number.isFinite(groundHeight)) target.y = groundHeight;
+    target.y = getRoadSurfaceHeight(target.x, target.z, target.y);
     return { position: target, heading: 0 };
   }
   const progress = pathProgressAtStation(activePath, station);
@@ -5176,15 +5364,16 @@ function sceneModelPlacement(station, offset, side) {
   if (!position || !tangent?.lengthSq()) {
     throw new Error('No se pudo determinar la ubicación sobre el alineamiento.');
   }
-  const sideSign = side === 'right' ? -1 : side === 'left' ? 1 : 0;
-  const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
-  position.addScaledVector(normal, offset * sideSign);
+  const lateralOffset = roadsideLateralOffset(tangent.x, tangent.z, side, offset);
+  position.x += lateralOffset.x;
+  position.z += lateralOffset.z;
   const groundHeight = terrainMesh?.userData.source
     ? getTerrainHeight.sampleNullable?.(position.x, position.z)
     : terrainMesh
       ? getTerrainHeight(position.x, position.z)
       : null;
   if (Number.isFinite(groundHeight)) position.y = groundHeight;
+  position.y = getRoadSurfaceHeight(position.x, position.z, position.y);
   return {
     position,
     heading: Math.atan2(-tangent.x, -tangent.z)
@@ -5193,7 +5382,7 @@ function sceneModelPlacement(station, offset, side) {
 
 async function addSceneModel(asset) {
   if (!asset) throw new Error('Selecciona un elemento de la biblioteca.');
-  const station = Number.parseFloat($('sceneModelStation').value);
+  const station = sceneModelStationValue();
   const offset = Number.parseFloat($('sceneModelOffset').value);
   const verticalOffset = Number.parseFloat($('sceneModelVerticalOffset').value);
   if (!Number.isFinite(station) || !Number.isFinite(offset) || offset < 0 ||
@@ -5201,7 +5390,7 @@ async function addSceneModel(asset) {
     throw new Error('Revisa la progresiva, la separación lateral y la elevación.');
   }
   const template = await getSceneModelTemplate(asset);
-  const model = template.clone(true);
+  const model = cloneVehicleTemplate(template);
   const placement = sceneModelPlacement(station, offset, $('sceneModelSide').value);
   model.name = asset.label;
   model.position.copy(placement.position);
@@ -5217,7 +5406,12 @@ async function addSceneModel(asset) {
     }
   });
   scene.add(model);
-  registerPlacedSceneModel(asset, model);
+  registerPlacedSceneModel(asset, model, {
+    station: activePath.length > 1 ? station : null,
+    offset,
+    side: $('sceneModelSide').value,
+    verticalOffset
+  });
   const locationDescription = activePath.length > 1
     ? `en PK ${station.toFixed(2)} m, lado ${$('sceneModelSide').selectedOptions[0].textContent.toLowerCase()}`
     : 'en el centro de la vista';
@@ -5225,9 +5419,165 @@ async function addSceneModel(asset) {
   return model;
 }
 
-function registerPlacedSceneModel(asset, model) {
-  placedSceneModels.push({ asset, object: model, key: model.userData.toolspaceKey });
+function sceneModelStationValue() {
+  const input = $('sceneModelStation');
+  if (input.dataset.userSet !== 'true' && activePath.length > 1) {
+    const range = getPathStationRange(activePath);
+    if (Number.isFinite(range?.startStation)) {
+      input.value = range.startStation.toFixed(2);
+    }
+  }
+  return Number.parseFloat(input.value);
+}
+
+function isSceneModelStreetLight(asset) {
+  const label = [asset.id, asset.label, asset.path, asset.sourcePath]
+    .filter(Boolean)
+    .join(' ');
+  return /light.?pole|street.?light|lamp.?post|lamppost|poste[\s_-]*(?:de[\s_-]*)?luz|alumbrado/i
+    .test(label);
+}
+
+function attachSceneModelStreetLight(asset, model) {
+  if (!isSceneModelStreetLight(asset) || model.userData.nightStreetLightAdded) return;
+  model.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(model);
+  if (bounds.isEmpty()) return;
+  const center = bounds.getCenter(new THREE.Vector3());
+  const size = bounds.getSize(new THREE.Vector3());
+  const worldPosition = new THREE.Vector3(
+    center.x,
+    bounds.max.y - Math.min(size.y * 0.02, 0.25),
+    center.z
+  );
+  const localPosition = model.worldToLocal(worldPosition);
+  const worldScale = model.getWorldScale(new THREE.Vector3());
+  const bulbScale = 0.13 / Math.max(
+    Math.abs(worldScale.x),
+    Math.abs(worldScale.y),
+    Math.abs(worldScale.z),
+    1e-6
+  );
+  const bulbMaterial = new THREE.MeshStandardMaterial({
+    color: 0x51452d,
+    emissive: 0xffd78a,
+    emissiveIntensity: 0,
+    roughness: 0.28
+  });
+  bulbMaterial.userData.dayNightEmitter = true;
+  bulbMaterial.userData.nightEmissiveIntensity = 4;
+  const bulb = new THREE.Mesh(
+    new THREE.SphereGeometry(bulbScale, 10, 8),
+    bulbMaterial
+  );
+  bulb.name = 'street-light-bulb';
+  bulb.position.copy(localPosition);
+  model.add(bulb);
+
+  const light = new THREE.PointLight(0xffd69a, 230, 32, 2);
+  light.name = 'night-street-light-source';
+  light.position.copy(localPosition);
+  light.visible = false;
+  light.castShadow = false;
+  light.userData.nightStreetLight = true;
+  model.add(light);
+  model.userData.nightStreetLightAdded = true;
+}
+
+function registerSceneModelNightLights(root) {
+  root.traverse(object => {
+    if (object.userData.nightStreetLight) nightStreetLights.add(object);
+  });
+}
+
+function unregisterSceneModelNightLights(root) {
+  root.traverse(object => {
+    if (object.userData.nightStreetLight) nightStreetLights.delete(object);
+  });
+}
+
+function registerPlacedSceneModel(asset, model, placement = null) {
+  attachSceneModelStreetLight(asset, model);
+  registerSceneModelNightLights(model);
+  applyNightLightingToObject(model);
+  if (nightMode) updateNightLightSources();
+  placedSceneModels.push({
+    asset,
+    object: model,
+    key: model.userData.toolspaceKey,
+    placement
+  });
   renderToolspace();
+}
+
+function renderSceneModelList() {
+  const list = $('sceneModelPlacedList');
+  if (!list) return;
+  list.replaceChildren();
+  if (!placedSceneModels.length) {
+    const empty = document.createElement('div');
+    empty.className = 'scene-model-empty';
+    empty.textContent = 'Todavía no se han agregado elementos.';
+    list.append(empty);
+    return;
+  }
+
+  placedSceneModels.forEach(placed => {
+    const row = document.createElement('div');
+    row.className = 'scene-model-placed-item';
+    const description = document.createElement('div');
+    description.className = 'scene-model-placed-description';
+    const name = document.createElement('strong');
+    name.textContent = placed.asset.label;
+    const details = document.createElement('span');
+    details.className = 'scene-model-placed-details';
+    const placement = placed.placement;
+    if (Number.isFinite(placement?.station)) {
+      const sideLabels = { left: 'Izquierdo', right: 'Derecho', center: 'Centro' };
+      details.textContent =
+        `PK ${placement.station.toFixed(2)} m · ` +
+        `${sideLabels[placement.side] || 'Centro'} · ` +
+        `${placement.offset.toFixed(2)} m lateral · ` +
+        `elev. ${placement.verticalOffset >= 0 ? '+' : ''}` +
+        `${placement.verticalOffset.toFixed(2)} m`;
+    } else {
+      const { x, y, z } = placed.object.position;
+      details.textContent = `Posición X ${x.toFixed(2)} · Y ${y.toFixed(2)} · Z ${z.toFixed(2)} m`;
+    }
+    description.append(name, details);
+    const actions = document.createElement('div');
+    actions.className = 'scene-model-actions';
+    const focusButton = document.createElement('button');
+    focusButton.type = 'button';
+    focusButton.className = 'scene-model-focus';
+    focusButton.textContent = 'Enfocar';
+    focusButton.setAttribute('aria-label', `Enfocar ${placed.asset.label} en la vista`);
+    focusButton.addEventListener('click', () => {
+      if (trafficCameraMode !== 'none') setTrafficCameraMode('none', false);
+      if (drive.follow) {
+        drive.pause();
+        drive.follow = false;
+        $('chkFollow').checked = false;
+      }
+      enableOrbitMode(true);
+      selectObject(placed.object);
+      fitCameraToObject(placed.object);
+      setStatus(`"${placed.asset.label}" enfocado en la vista.`);
+    });
+    const removeButton = document.createElement('button');
+    removeButton.type = 'button';
+    removeButton.className = 'scene-model-remove';
+    removeButton.textContent = 'Quitar';
+    removeButton.disabled = isToolspaceEntryLocked({ key: placed.key });
+    removeButton.setAttribute('aria-label', `Quitar ${placed.asset.label} de la escena`);
+    removeButton.addEventListener('click', () => removeToolspaceSceneModel({
+      key: placed.key,
+      label: placed.asset.label
+    }));
+    actions.append(focusButton, removeButton);
+    row.append(description, actions);
+    list.append(row);
+  });
 }
 
 function fitVehicleToDimensions(group, dimensions) {
@@ -5445,19 +5795,6 @@ function markVehicleWheelContacts(model, matcher) {
       object.userData.trafficWheelContact = true;
     }
   });
-}
-
-function isVehicleTireMesh(object) {
-  if (!object.isMesh || /(?:spare|extra)/i.test(object.name)) return false;
-  const hasWheelName = /(?:wheel|tyre|tire|llanta|rueda)/i.test(object.name);
-  if (/^(?:body|chassis|carbody)$/i.test(object.name) ||
-    (/(?:brake|caliper|rotor)/i.test(object.name) && !hasWheelName)) {
-    return false;
-  }
-  if (hasWheelName) return true;
-  const materials = Array.isArray(object.material) ? object.material : [object.material];
-  const searchableNames = [object.name, ...materials.map(material => material?.name || '')].join(' ');
-  return /(?:tire|tyre|tread|neumatic|pneu)/i.test(searchableNames);
 }
 
 function collectTrafficWheelObjects(group, type) {
@@ -5884,7 +6221,13 @@ function collectTrafficWheelObjects(group, type) {
       }
     });
   }
+  const steerableWheelMatcher = trafficModelAssets[type]?.steerableWheelMatcher;
   for (const wheel of groupedWheelObjects) {
+    const isSteerable = steerableWheelMatcher
+      ? wheel.objects.some(object =>
+        hasWheelAncestorMatching(object, steerableWheelMatcher)
+      )
+      : null;
     const wheelAnchor = wheel.objects.find(isVehicleTireMesh) ||
       wheel.objects.map(object => {
         const size = getObjectBounds(object).getSize(new THREE.Vector3());
@@ -5912,9 +6255,11 @@ function collectTrafficWheelObjects(group, type) {
           sum.add(getObjectBounds(object).getCenter(new THREE.Vector3())),
         new THREE.Vector3()).multiplyScalar(1 / wheel.objects.length);
     const localCenter = group.worldToLocal(center.clone());
-    wheels.push(createWheelState(wheel.objects, localCenter));
+    const wheelState = createWheelState(wheel.objects, localCenter);
+    if (steerableWheelMatcher) wheelState.steerable = isSteerable;
+    wheels.push(wheelState);
   }
-  if (wheels.length) {
+  if (wheels.length && !steerableWheelMatcher) {
     const frontZ = wheels.map(wheel => wheel.contact.z)
       .reduce((minimum, z) => Math.min(minimum, z), Infinity);
     const steeringTolerance = type === 'naftalTruck' ? 0.55 : 0.35;
@@ -6263,7 +6608,8 @@ function getTrafficVehicleModel(type) {
         if (Number.isInteger(asset.wheelCount)) {
           const matchedWheelNodes = [];
           model.traverse(object => {
-            if (!asset.wheelMatcher.test(object.name)) return;
+            asset.wheelMatcher.lastIndex = 0;
+            if (!asset.wheelMatcher.test(object.name || '')) return;
             let containsMesh = false;
             object.traverse(child => {
               if (child.isMesh) containsMesh = true;
@@ -6272,7 +6618,7 @@ function getTrafficVehicleModel(type) {
           });
           if (matchedWheelNodes.length !== asset.wheelCount) {
             throw new Error(
-              `Se esperaban ${asset.wheelCount} nodos de rueda y se detectaron ${matchedWheelNodes.length}: ${matchedWheelNodes.join(', ')}.`
+              `Se esperaban ${asset.wheelCount} nodos de rueda y se detectaron ${matchedWheelNodes.length}: ${matchedWheelNodes.join(', ') || 'ninguno'}.`
             );
           }
         }
@@ -6791,7 +7137,8 @@ function restoreRoadsideTreeState(trees) {
 }
 
 function updateRoadsideTreeVisibility() {
-  const shouldCullDistantTrees = drive.follow && !orbitControls.enabled;
+  const shouldCullDistantTrees =
+    (drive.follow || trafficCameraMode !== 'none') && !orbitControls.enabled;
   if (shouldCullDistantTrees) camera.updateMatrixWorld(true);
   if (isDriveViewRendering !== shouldCullDistantTrees) {
     isDriveViewRendering = shouldCullDistantTrees;
@@ -6951,17 +7298,293 @@ function configuredTrafficSpeedKmh(config, vehicleIndex, designSpeedKmh) {
 
 function trafficSpeedAtProgress(group, path, progress) {
   const designSpeed = group.userData.designSpeedMps;
-  const sample = getPathSample(path, progress, group.userData.curvatureProbeDistance);
-  return speedWithDesignAndCurveLimit(
-    designSpeed,
-    group.userData.speedLimitMps,
-    sample?.curvature || 0,
-    group.userData.maximumLateralAcceleration || 2
+  const configuredSpeed = Number.isFinite(group.userData.speedLimitMps)
+    ? group.userData.speedLimitMps
+    : designSpeed;
+  const baseProbe = Number.isFinite(group.userData.curvatureProbeDistance)
+    ? THREE.MathUtils.clamp(group.userData.curvatureProbeDistance, 2, 5)
+    : 3;
+  let curvature = 0;
+  [baseProbe * 0.5, baseProbe, baseProbe * 2, baseProbe * 4].forEach(probe => {
+    const sample = getPathSample(path, progress, probe);
+    curvature = Math.max(curvature, Math.abs(sample?.curvature || 0));
+  });
+  if (curvature <= 0.00005) return configuredSpeed;
+  const radiusMeters = 1 / curvature;
+  const lateralAcceleration = 1.2;
+  const curveSafeSpeed = Math.sqrt(lateralAcceleration * radiusMeters);
+  return Math.min(configuredSpeed, curveSafeSpeed);
+}
+
+function measuredTrafficVehicleWheelbase(group) {
+  if (!group.userData.measuredWheelContacts) return null;
+  const frontAxlePositions = (group.userData.trafficWheels || [])
+    .filter(wheel => wheel.steerable &&
+      Number.isFinite(wheel.contact?.z))
+    .map(wheel => wheel.contact.z);
+  const wheelAxlePositions = (group.userData.wheelContacts || [])
+    .map(contact => contact.z)
+    .filter(Number.isFinite);
+  return inferWheelbaseMetersFromAxles(
+    frontAxlePositions,
+    wheelAxlePositions
+  );
+}
+
+function getVehicleRearAxleOffset(wheelContacts) {
+  const contacts = wheelContacts.filter(contact =>
+    Number.isFinite(contact.x) && Number.isFinite(contact.z)
+  );
+  if (!contacts.length) return { x: 0, z: 0 };
+  const rearZ = Math.max(...contacts.map(contact => contact.z));
+  const rearContacts = contacts.filter(contact => rearZ - contact.z <= 0.35);
+  return {
+    x: rearContacts.reduce((sum, contact) => sum + contact.x, 0) /
+      rearContacts.length,
+    z: rearContacts.reduce((sum, contact) => sum + contact.z, 0) /
+      rearContacts.length
+  };
+}
+
+function trafficRigidBodyWheels(group) {
+  const contacts = (group.userData.wheelContacts || [])
+    .filter(contact => Number.isFinite(contact.x) &&
+      Number.isFinite(contact.z));
+  const rearAxleOffset = group.userData.rearAxleOffset || { x: 0, z: 0 };
+  const steeringContacts = (group.userData.trafficWheels || [])
+    .filter(wheel => wheel.steerable && wheel.contact)
+    .map(wheel => wheel.contact);
+  const frontContactZ = contacts.reduce(
+    (frontZ, contact) => Math.min(frontZ, contact.z),
+    Infinity
+  );
+  const hasMatchedSteeringContacts = contacts.some(contact =>
+    steeringContacts.some(steeringContact =>
+      Math.hypot(
+        steeringContact.x - contact.x,
+        steeringContact.z - contact.z
+      ) <= 0.25));
+  const wheels = contacts.map(contact => ({
+      lateralMeters: rearAxleOffset.x - contact.x,
+      longitudinalMeters: rearAxleOffset.z - contact.z,
+      localOffsetXMeters: contact.x,
+      steerable: hasMatchedSteeringContacts
+        ? steeringContacts.some(steeringContact =>
+          Math.hypot(
+            steeringContact.x - contact.x,
+            steeringContact.z - contact.z
+          ) <= 0.25)
+        : contact.z <= frontContactZ + 0.35
+  }));
+  if (wheels.length) return wheels;
+
+  const dimensions = group.userData.dimensions || {};
+  const wheelbaseMeters =
+    group.userData.dynamicsParameters?.wheelbaseMeters || 1.2;
+  const halfTrack = Math.max(0.6, (dimensions.width || 2) * 0.36);
+  return [-1, 1].flatMap(sideSign => [
+    {
+      lateralMeters: sideSign * halfTrack,
+      longitudinalMeters: wheelbaseMeters,
+      localOffsetXMeters: -sideSign * halfTrack,
+      steerable: true
+    },
+    {
+      lateralMeters: sideSign * halfTrack,
+      longitudinalMeters: 0,
+      localOffsetXMeters: -sideSign * halfTrack,
+      steerable: false
+    }
+  ]);
+}
+
+function steeredWheelPavementAssessment(group, state, centerProgress) {
+  const pathData = pathSamplingCache.get(activePath);
+  if (!pathData || pathData.total <= 0) return null;
+  const wheels = trafficRigidBodyWheels(group);
+  if (!wheels.length) return null;
+
+  const rearProgress = trafficRearAxleProgress(group, centerProgress);
+  const rearDistance = rearProgress * pathData.total;
+  const movementDirection = trafficMovementDirection(group);
+  const heading = state.headingRadians;
+  const searchRadius = Math.max(
+    2,
+    Math.min(
+      8,
+      (group.userData.dynamicsParameters?.wheelbaseMeters || 4) * 0.5
+    )
+  );
+  const wheelContactHalfWidthMeters = 0.15;
+  const samples = [];
+
+  wheels.forEach(wheel => {
+    const wheelX = state.x +
+      wheel.lateralMeters * Math.cos(heading) +
+      wheel.longitudinalMeters * Math.sin(heading);
+    const wheelZ = state.z -
+      wheel.lateralMeters * Math.sin(heading) +
+      wheel.longitudinalMeters * Math.cos(heading);
+    const approximateDistance = rearDistance +
+      movementDirection * wheel.longitudinalMeters;
+    const wheelPathDistance = projectPointToPathDistance(
+      activePath,
+      pathData.cumulative,
+      wheelX,
+      wheelZ,
+      approximateDistance,
+      searchRadius,
+      false
+    );
+    if (!Number.isFinite(wheelPathDistance)) return;
+    const wheelProgress = wheelPathDistance / pathData.total;
+    const wheelRouteSample = getPathSample(
+      activePath,
+      wheelProgress,
+      group.userData.curvatureProbeDistance
+    );
+    const wheelRoadBounds = Number.isFinite(wheelRouteSample?.station)
+      ? getTrafficRoadBoundsAtStation(wheelRouteSample.station)
+      : null;
+    if (!wheelRouteSample || !wheelRoadBounds) return;
+    const referenceStation = getPathSample(
+      activePath,
+      centerProgress,
+      group.userData.curvatureProbeDistance
+    )?.station;
+    const stationToleranceMeters = Math.max(
+      searchRadius,
+      Math.abs(wheel.longitudinalMeters)
+    ) + 1;
+    if (Number.isFinite(referenceStation) &&
+      Number.isFinite(wheelRouteSample.station) &&
+      Math.abs(wheelRouteSample.station - referenceStation) >
+        stationToleranceMeters) {
+      return;
+    }
+
+    const routeNormal = new THREE.Vector3(
+      -wheelRouteSample.tangent.z,
+      0,
+      wheelRouteSample.tangent.x
+    ).normalize();
+    const lateralOffsetMeters = (
+      (wheelX - wheelRouteSample.position.x) * routeNormal.x +
+      (wheelZ - wheelRouteSample.position.z) * routeNormal.z
+    ) * trafficRoadOffsetToNormalSign();
+    samples.push({
+      lateralOffsetMeters,
+      pavementMinMeters: wheelRoadBounds.min,
+      pavementMaxMeters: wheelRoadBounds.max,
+      stationMeters: wheelRouteSample.station,
+      clearanceMeters: Math.min(
+        lateralOffsetMeters - wheelContactHalfWidthMeters -
+          wheelRoadBounds.min,
+        wheelRoadBounds.max - lateralOffsetMeters -
+          wheelContactHalfWidthMeters
+      )
+    });
+  });
+
+  if (samples.length !== wheels.length) return null;
+  const criticalWheel = samples.reduce((critical, sample) =>
+    !critical || sample.clearanceMeters < critical.clearanceMeters
+      ? sample
+      : critical, null);
+  return {
+    clearanceMeters: wheelContactPavementClearanceMeters(
+      samples,
+      wheelContactHalfWidthMeters
+    ),
+    criticalStationMeters: criticalWheel?.stationMeters ?? null
+  };
+}
+
+function trafficVehicleDynamicsParameters(
+  dimensions,
+  steeringConfig,
+  measuredWheelbaseMeters
+) {
+  const massKg = Math.max(900, dimensions.length * dimensions.width * 180);
+  const configuredWheelbaseMeters = steeringConfig?.wheelbaseMeters;
+  if (configuredWheelbaseMeters !== undefined &&
+    (!Number.isFinite(configuredWheelbaseMeters) ||
+      configuredWheelbaseMeters < 1.2 ||
+      configuredWheelbaseMeters > 15)) {
+    throw new RangeError(`La batalla configurada para "${steeringConfig.label || 'vehículo'}" debe estar entre 1.2 y 15 m.`);
+  }
+  const fallbackWheelbaseMeters = Math.max(1.2, dimensions.length * 0.55);
+  const wheelbaseMeters = configuredWheelbaseMeters ??
+    (Number.isFinite(measuredWheelbaseMeters)
+      ? measuredWheelbaseMeters
+      : fallbackWheelbaseMeters);
+  const wheelbaseSource = configuredWheelbaseMeters !== undefined
+    ? 'configured'
+    : Number.isFinite(measuredWheelbaseMeters)
+      ? 'measured-wheel-contacts'
+      : 'estimated-from-length';
+  return {
+    massKg,
+    wheelbaseMeters,
+    wheelbaseSource,
+    yawInertiaKgM2: massKg *
+      (dimensions.length ** 2 + dimensions.width ** 2) / 12,
+    frictionCoefficient: 0.8,
+    steeringResponse: Number.isFinite(steeringConfig?.steeringResponse) &&
+      steeringConfig.steeringResponse > 0
+      ? steeringConfig.steeringResponse
+      : 8,
+    maximumSteeringAngleRadians: THREE.MathUtils.degToRad(
+      Number.isFinite(steeringConfig?.maximumSteeringAngleDegrees) &&
+        steeringConfig.maximumSteeringAngleDegrees > 0
+        ? steeringConfig.maximumSteeringAngleDegrees
+        : dimensions.length >= 8 ? 26 : 35
+    )
+  };
+}
+
+function advanceTrafficVehicleDynamics(group, curvature, speedMps, deltaSeconds) {
+  group.userData.vehicleDynamics = stepVehicleBicycleDynamics(
+    group.userData.vehicleDynamics || createVehicleDynamicsState(),
+    speedMps,
+    curvature * trafficMovementDirection(group),
+    deltaSeconds,
+    group.userData.dynamicsParameters
   );
 }
 
 function trafficMovementDirection(group) {
   return group.userData.direction || 1;
+}
+
+function trafficSteeringLimitDistanceMeters(group, progress) {
+  const feasibility = group.userData.turnFeasibility;
+  const intervals = feasibility?.reasons?.includes('steering-limit')
+    ? feasibility.steeringLimitProgressIntervals
+    : null;
+  if (!Array.isArray(intervals) || !intervals.length) return null;
+  const direction = trafficMovementDirection(group);
+  let nearestDistance = Infinity;
+  intervals.forEach(interval => {
+    if (progress >= interval.startProgress &&
+      progress <= interval.endProgress) {
+      nearestDistance = 0;
+      return;
+    }
+    const turnLimitProgress = direction > 0
+      ? interval.startProgress
+      : interval.endProgress;
+    if (!Number.isFinite(turnLimitProgress)) return;
+    const distance = distanceToRouteProgressMeters(
+      progress,
+      turnLimitProgress,
+      group.userData.pathLength,
+      direction,
+      group.userData.loop ? group.userData.configuredProgress : null
+    );
+    if (Number.isFinite(distance)) nearestDistance = Math.min(nearestDistance, distance);
+  });
+  return Number.isFinite(nearestDistance) ? nearestDistance : null;
 }
 
 function trafficSpeedWithCurveBraking(group, path, progress, currentSpeedMps) {
@@ -6970,9 +7593,16 @@ function trafficSpeedWithCurveBraking(group, path, progress, currentSpeedMps) {
   const deceleration = group.userData.comfortableDecelerationMps2 || 2.5;
   let targetSpeed = trafficSpeedAtProgress(group, path, progress);
   const direction = trafficMovementDirection(group);
-  const lookAheadDistance = THREE.MathUtils.clamp(currentSpeedMps * 4 + 20, 40, 160);
+  const lookAheadDistance = THREE.MathUtils.clamp(currentSpeedMps * 6 + 40, 80, 300);
+  const vehicleLengthMeters = group.userData.dimensions?.length || 4;
+  const sampleIntervalMeters = Math.min(
+    3,
+    Math.max(1.5, (group.userData.curvatureProbeDistance || 2) * 0.75)
+  );
 
-  for (let distance = 5; distance <= lookAheadDistance; distance += 5) {
+  for (let distance = sampleIntervalMeters;
+    distance <= lookAheadDistance;
+    distance += sampleIntervalMeters) {
     let futureProgress = progress + direction * distance / pathLength;
     if (group.userData.loop && direction > 0 && futureProgress > 1) {
       const loopLength = 1 - group.userData.configuredProgress;
@@ -6985,7 +7615,12 @@ function trafficSpeedWithCurveBraking(group, path, progress, currentSpeedMps) {
     const futureSpeed = trafficSpeedAtProgress(group, path, futureProgress);
     targetSpeed = Math.min(
       targetSpeed,
-      brakingSpeedLimit(futureSpeed, distance, deceleration)
+      curveEntryBrakingSpeedLimit(
+        futureSpeed,
+        distance,
+        vehicleLengthMeters,
+        deceleration
+      )
     );
   }
 
@@ -7013,22 +7648,22 @@ function trafficLeaderFor(group, snapshots) {
       Number.isFinite(snapshot.station)) {
       const meetingStation = (ownSnapshot.station + snapshot.station) / 2;
       const roadBounds = getTrafficRoadBoundsAtStation(meetingStation);
-      const ownLaneOffset = trafficLaneOffsetFor(
-        group,
-        roadBounds
-      );
-      const otherLaneOffset = trafficLaneOffsetFor(
-        other,
-        roadBounds
-      );
+      const ownLaneOffset = trafficSimulationMode === 'steered'
+        ? trafficOccupiedLaneOffset(group, roadBounds)
+        : trafficLaneOffsetFor(group, roadBounds);
+      const otherLaneOffset = trafficSimulationMode === 'steered'
+        ? trafficOccupiedLaneOffset(other, roadBounds)
+        : trafficLaneOffsetFor(other, roadBounds);
       const lateralSeparation = Math.abs(
         (group.userData.direction || 1) * ownLaneOffset -
           (other.userData.direction || 1) * otherLaneOffset
       );
       if (hasSafeLateralSeparation(
         lateralSeparation,
-        group.userData.dimensions?.width || 2,
-        other.userData.dimensions?.width || 2
+        ownSnapshot?.lateralEnvelopeWidth ||
+          group.userData.dimensions?.width || 2,
+        snapshot.lateralEnvelopeWidth ||
+          other.userData.dimensions?.width || 2
       )) return;
     }
 
@@ -7078,21 +7713,21 @@ function trafficOncomingConflictFor(group, snapshots) {
     const roadBounds = Number.isFinite(meetingStation)
       ? getTrafficRoadBoundsAtStation(meetingStation)
       : null;
-    const ownLaneOffset = trafficLaneOffsetFor(
-      group,
-      roadBounds
-    );
-    const otherLaneOffset = trafficLaneOffsetFor(
-      other,
-      roadBounds
-    );
+    const ownLaneOffset = trafficSimulationMode === 'steered'
+      ? trafficOccupiedLaneOffset(group, roadBounds)
+      : trafficEffectiveLaneOffset(group, roadBounds);
+    const otherLaneOffset = trafficSimulationMode === 'steered'
+      ? trafficOccupiedLaneOffset(other, roadBounds)
+      : trafficEffectiveLaneOffset(other, roadBounds);
     const lateralSeparation = Math.abs(
       (group.userData.direction || 1) * ownLaneOffset -
         (other.userData.direction || 1) * otherLaneOffset
     );
     const requiredSeparation =
-      ((group.userData.dimensions?.width || 2) +
-        (other.userData.dimensions?.width || 2)) / 2 + 0.25;
+      ((ownSnapshot.lateralEnvelopeWidth ||
+        group.userData.dimensions?.width || 2) +
+        (snapshot.lateralEnvelopeWidth ||
+          other.userData.dimensions?.width || 2)) / 2 + 0.25;
     if (lateralSeparation >= requiredSeparation) return;
 
     const halfVehicleLengths =
@@ -7103,7 +7738,13 @@ function trafficOncomingConflictFor(group, snapshots) {
       distanceAhead,
       gap: Math.max(0, distanceAhead - halfVehicleLengths),
       speedMps: snapshot.speedMps,
-      decelerationMps2: other.userData.comfortableDecelerationMps2 || 2.5
+      decelerationMps2: other.userData.comfortableDecelerationMps2 || 2.5,
+      shouldYield: !trafficHasCurvePriority(
+        group,
+        ownSnapshot,
+        other,
+        snapshot
+      )
     };
   });
   return nearest;
@@ -7113,21 +7754,9 @@ function getTrafficRoadBoundsAtStation(station) {
   if (!activeAlignment || !Number.isFinite(station)) return null;
   let roadSections = trafficRoadBoundsCache.get(activeAlignment);
   if (!roadSections) {
-    roadSections = (activeAlignment.crossSections || [])
-      .map(section => {
-        const asphaltSurfaces = (section.surfaces || []).filter(surface =>
-          isTrafficPavementSurfaceName(surface.name) && surface.points?.length >= 2
-        );
-        if (!asphaltSurfaces.length || !Number.isFinite(section.station)) return null;
-        const offsets = asphaltSurfaces.flatMap(surface => surface.points.map(point => point.offset));
-        const min = Math.min(...offsets);
-        const max = Math.max(...offsets);
-        return Number.isFinite(min) && Number.isFinite(max) && max > min
-          ? { station: section.station, min, max }
-          : null;
-      })
-      .filter(Boolean)
-      .sort((a, b) => a.station - b.station);
+    roadSections = analyzeTrafficRoadSections(
+      activeAlignment.crossSections || []
+    ).sections;
     trafficRoadBoundsCache.set(activeAlignment, roadSections);
   }
   if (!roadSections.length) {
@@ -7136,8 +7765,15 @@ function getTrafficRoadBoundsAtStation(station) {
       ? { station, min: -generatedRoadWidth / 2, max: generatedRoadWidth / 2 }
       : null;
   }
-  const nextIndex = roadSections.findIndex(section => section.station >= station);
-  if (nextIndex < 0) return roadSections[roadSections.length - 1];
+  let low = 0;
+  let high = roadSections.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (roadSections[middle].station < station) low = middle + 1;
+    else high = middle;
+  }
+  const nextIndex = low;
+  if (nextIndex >= roadSections.length) return roadSections[roadSections.length - 1];
   if (nextIndex === 0) return roadSections[0];
   const before = roadSections[nextIndex - 1];
   const after = roadSections[nextIndex];
@@ -7149,6 +7785,194 @@ function getTrafficRoadBoundsAtStation(station) {
   };
 }
 
+function updateTrafficPassingBayHint() {
+  const hint = $('trafficPassingBayHint');
+  trafficVehicles.forEach(({ group }) => {
+    delete group.userData.noPassingBayReportedPair;
+  });
+  let detectionStatus = 'Carga un alineamiento y agrega vehículos para analizar las zonas de cruce.';
+  if (activePath.length >= 2 && trafficVehicles.length) {
+    const roadSections = activeAlignment
+      ? trafficRoadBoundsCache.get(activeAlignment) || []
+      : [];
+    if (roadSections.length < 3) {
+      detectionStatus = 'No hay secciones transversales suficientes para verificar zonas de cruce.';
+    } else {
+      const groups = trafficVehicles.map(({ group }) => group);
+      const largestWidth = Math.max(...groups.map(group =>
+        group.userData.dimensions?.width || 2
+      ));
+      const largestLength = Math.max(...groups.map(group =>
+        group.userData.dimensions?.length || 4
+      ));
+      const referenceGroup = {
+        userData: {
+          ...groups[0].userData,
+          dimensions: { width: largestWidth, length: largestLength }
+        }
+      };
+      const candidates = trafficPassingBaySegmentsFor(
+        referenceGroup,
+        referenceGroup
+      );
+      const uniqueCenters = [];
+      candidates.forEach(candidate => {
+        if (!uniqueCenters.some(station =>
+          Math.abs(station - candidate.centerStation) < 1
+        )) {
+          uniqueCenters.push(candidate.centerStation);
+        }
+      });
+      detectionStatus = uniqueCenters.length
+        ? `Zonas candidatas verificadas: ${uniqueCenters.length} (según el vehículo más grande).`
+        : 'No se detectaron zonas aptas; revisa que las secciones transversales cubran el tramo.';
+    }
+  }
+  hint.textContent = detectionStatus;
+  hint.dataset.status = 'unverified';
+}
+
+function trafficPassingBaySegmentsFor(group, other) {
+  const roadSections = trafficRoadBoundsCache.get(activeAlignment) || [];
+  if (roadSections.length < 3) return [];
+
+  const ownDimensions = group.userData.dimensions || {};
+  const otherDimensions = other.userData.dimensions || {};
+  const ownWidth = ownDimensions.width || 2;
+  const otherWidth = otherDimensions.width || 2;
+  const minimumLength = Math.max(
+    ownDimensions.length || 4,
+    otherDimensions.length || 4
+  ) + 2;
+  const minimumPassingWidth = ownWidth + otherWidth + 0.5;
+  const widths = roadSections
+    .map(section => section.max - section.min)
+    .sort((first, second) => first - second);
+  const typicalWidth = widths[Math.floor(widths.length / 2)];
+  const automaticMinimumWidth = Math.max(
+    minimumPassingWidth,
+    typicalWidth + 0.5
+  );
+  const sectionStations = roadSections
+    .map(section => section.station)
+    .sort((first, second) => first - second);
+  const sectionGaps = sectionStations.slice(1)
+    .map((station, index) => station - sectionStations[index])
+    .filter(gap => gap > 0)
+    .sort((first, second) => first - second);
+  const typicalSectionGap = sectionGaps.length
+    ? sectionGaps[Math.floor(sectionGaps.length / 2)]
+    : 5;
+  const maximumSectionGap = Math.min(20, Math.max(5, typicalSectionGap * 1.1));
+  let alignmentCache = trafficPassingBayCache.get(activeAlignment);
+  if (!alignmentCache) {
+    alignmentCache = new Map();
+    trafficPassingBayCache.set(activeAlignment, alignmentCache);
+  }
+  const cacheKey =
+    `${automaticMinimumWidth.toFixed(2)}:${minimumLength.toFixed(2)}:${maximumSectionGap.toFixed(2)}`;
+  let automaticSegments = alignmentCache.get(cacheKey);
+  if (!automaticSegments) {
+    automaticSegments = detectTrafficPassingBaySegments(
+      roadSections,
+      automaticMinimumWidth,
+      minimumLength,
+      maximumSectionGap
+    );
+    alignmentCache.set(cacheKey, automaticSegments);
+  }
+  return automaticSegments;
+}
+
+function retreatPathHasClearance(group, other, candidate, snapshots) {
+  const currentSample = getPathSample(
+    activePath,
+    group.userData.progress,
+    group.userData.curvatureProbeDistance
+  );
+  if (!currentSample) return false;
+  const minimumStation = Math.min(
+    currentSample.station,
+    candidate.targetStation
+  ) - (group.userData.dimensions?.length || 4) / 2;
+  const maximumStation = Math.max(
+    currentSample.station,
+    candidate.targetStation
+  ) + (group.userData.dimensions?.length || 4) / 2;
+  return snapshots.every(snapshot =>
+    snapshot.group === group ||
+    snapshot.group === other ||
+    !Number.isFinite(snapshot.station) ||
+    snapshot.station < minimumStation ||
+    snapshot.station > maximumStation
+  );
+}
+
+function nearestTrafficPassingBayBehind(
+  group,
+  other,
+  snapshots
+) {
+  if (group.userData.loop && trafficMovementDirection(group) < 0) return null;
+  const ownSnapshot = snapshots.find(snapshot => snapshot.group === group);
+  const otherSnapshot = snapshots.find(snapshot => snapshot.group === other);
+  if (!ownSnapshot || !otherSnapshot) return null;
+  const direction = trafficMovementDirection(group);
+  const minimumReverseDistance = (group.userData.dimensions?.length || 4) / 2 + 1;
+  const candidates = trafficPassingBaySegmentsFor(group, other)
+    .map(segment => {
+      const reverseDistance = (ownSnapshot.station - segment.centerStation) *
+        direction;
+      if (reverseDistance < minimumReverseDistance ||
+        reverseDistance > 100) return null;
+      const target = pathProgressAtStation(activePath, segment.centerStation);
+      if (group.userData.loop &&
+        target?.progress < group.userData.configuredProgress - 1e-6) {
+        return null;
+      }
+      const roadBounds = getTrafficRoadBoundsAtStation(segment.centerStation);
+      if (!target || !roadBounds) return null;
+      const halfWidth = (group.userData.dimensions?.width || 2) / 2 + 0.25;
+      const offsetBounds = trafficLaneOffsetBounds(
+        roadBounds.min,
+        roadBounds.max,
+        (roadBounds.min + roadBounds.max) / 2,
+        direction,
+        trafficRoadOffsetToNormalSign(),
+        halfWidth
+      );
+      const otherOffset = trafficLaneOffsetFor(other, roadBounds);
+      const otherWorldOffset = trafficMovementDirection(other) * otherOffset;
+      const candidateOffsets = [offsetBounds.min, offsetBounds.max]
+        .sort((first, second) =>
+          Math.abs(direction * second - otherWorldOffset) -
+          Math.abs(direction * first - otherWorldOffset)
+        );
+      const safeOffset = candidateOffsets.find(offset =>
+        hasSafeLateralSeparation(
+          Math.abs(direction * offset - otherWorldOffset),
+          group.userData.dimensions?.width || 2,
+          other.userData.dimensions?.width || 2
+        )
+      );
+      if (!Number.isFinite(safeOffset)) return null;
+      const candidate = {
+        targetStation: segment.centerStation,
+        targetProgress: target.progress,
+        retreatDistanceMeters: reverseDistance,
+        laneOffsetMeters: safeOffset
+      };
+      return retreatPathHasClearance(group, other, candidate, snapshots)
+        ? candidate
+        : null;
+    })
+    .filter(Boolean)
+    .sort((first, second) =>
+      first.retreatDistanceMeters - second.retreatDistanceMeters
+    );
+  return candidates[0] || null;
+}
+
 function trafficRoadOffsetToNormalSign() {
   const origin = modelOrigin;
   const xIsNorthing = typeof origin?.xIsNorthing === 'boolean'
@@ -7157,10 +7981,63 @@ function trafficRoadOffsetToNormalSign() {
   return xIsNorthing ? 1 : -1;
 }
 
+function trafficHasNearbyOpposingVehicle(group) {
+  const pathLength = group.userData.pathLength;
+  const ownProgress = group.userData.progress;
+  if (!Number.isFinite(pathLength) || pathLength <= 0 ||
+    !Number.isFinite(ownProgress)) return false;
+  const direction = trafficMovementDirection(group) *
+    (group.userData.trafficTravelSign || 1);
+  const ownSample = getPathSample(
+    activePath,
+    ownProgress,
+    group.userData.curvatureProbeDistance
+  );
+  const ownStation = Number.isFinite(ownSample?.station)
+    ? ownSample.station
+    : ownProgress * pathLength;
+  const ownSpeedMps = Number.isFinite(group.userData.simulationSpeedMps)
+    ? Math.max(0, group.userData.simulationSpeedMps)
+    : Math.max(0, group.userData.realSpeedKmh || 0) / 3.6;
+
+  return trafficVehicles.some(({ group: other }) => {
+    if (other === group ||
+      !Number.isFinite(other.userData.pathLength) ||
+      trafficMovementDirection(other) *
+        (other.userData.trafficTravelSign || 1) !== -direction ||
+      Math.abs(other.userData.pathLength - pathLength) > 0.01) return false;
+    const otherProgress = other.userData.progress;
+    if (!Number.isFinite(otherProgress)) return false;
+    const otherSample = getPathSample(
+      activePath,
+      otherProgress,
+      other.userData.curvatureProbeDistance
+    );
+    const otherStation = Number.isFinite(otherSample?.station)
+      ? otherSample.station
+      : otherProgress * pathLength;
+    let distanceAheadMeters = (otherStation - ownStation) * direction;
+    if (group.userData.loop && other.userData.loop) {
+      distanceAheadMeters =
+        ((distanceAheadMeters % pathLength) + pathLength) % pathLength;
+    }
+    const opposingSpeedMps = Number.isFinite(other.userData.simulationSpeedMps)
+      ? Math.max(0, other.userData.simulationSpeedMps)
+      : Math.max(0, other.userData.realSpeedKmh || 0) / 3.6;
+    return opposingTrafficWithinLookahead(
+      distanceAheadMeters,
+      ownSpeedMps,
+      opposingSpeedMps,
+      group.userData.dimensions?.length || 4,
+      other.userData.dimensions?.length || 4
+    );
+  });
+}
+
 function trafficLaneOffsetFor(group, roadBounds) {
   const manualOffset = Number.isFinite(group.userData.lane)
     ? group.userData.lane
-    : 0;
+    : null;
   const bounds = roadBounds
     ? trafficLaneOffsetBounds(
       roadBounds.min,
@@ -7173,16 +8050,1459 @@ function trafficLaneOffsetFor(group, roadBounds) {
         : (group.userData.dimensions?.width || 2) / 2) + 0.12
     )
     : null;
-  if (!roadBounds) return manualOffset;
+  if (!roadBounds) return manualOffset ?? 0;
   const roadWidth = roadBounds.max - roadBounds.min;
-  if (!Number.isFinite(roadWidth) || roadWidth <= 0) return manualOffset;
-  const maximumOffset = Math.max(Math.abs(bounds.min), Math.abs(bounds.max));
-  const laneCenterOffset = Math.min(roadWidth / 4, maximumOffset);
+  if (!Number.isFinite(roadWidth) || roadWidth <= 0) return manualOffset ?? 0;
+  const direction = group.userData.direction || 1;
+  const normalSign = trafficRoadOffsetToNormalSign();
+  const requestedOffset = manualOffset === null
+    ? 0
+    : trafficLaneOffsetFromAxisMeters(
+      manualOffset,
+      (roadBounds.min + roadBounds.max) / 2,
+      direction,
+      normalSign
+    );
   return THREE.MathUtils.clamp(
-    laneCenterOffset + manualOffset,
+    requestedOffset,
     bounds.min,
     bounds.max
   );
+}
+
+function analyzeTrafficVehicleTurnFeasibility(path, group) {
+  const { length, width } = group.userData.dimensions || {};
+  const dynamicsParameters = group.userData.dynamicsParameters || {};
+  const pathLength = group.userData.pathLength;
+  if (!Number.isFinite(pathLength) || pathLength <= 0 ||
+    !Number.isFinite(length) || length <= 0 ||
+    !Number.isFinite(width) || width <= 0) {
+    throw new RangeError('No se puede analizar el giro sin una trayectoria y dimensiones válidas.');
+  }
+
+  const preferredInterval = Math.max(0.5, Math.min(1.5, length / 8));
+  const sampleCount = Math.max(
+    1,
+    Math.min(10000, Math.ceil(pathLength / preferredInterval))
+  );
+  const direction = group.userData.direction || 1;
+  const samples = [];
+  for (let index = 0; index <= sampleCount; index++) {
+    const progress = index / sampleCount;
+    const routeDistance = progress * pathLength;
+    const pathSample = getPathSample(
+      path,
+      progress,
+      group.userData.curvatureProbeDistance
+    );
+    if (!pathSample) continue;
+
+    const stationMeters = Number.isFinite(pathSample.station)
+      ? pathSample.station
+      : routeDistance;
+    const hasAlignmentStation = Number.isFinite(pathSample.station);
+    const centerBounds = hasAlignmentStation
+      ? getTrafficRoadBoundsAtStation(pathSample.station)
+      : null;
+    const laneOffsetInTravelFrame = centerBounds
+      ? trafficLaneOffsetFor(group, centerBounds)
+      : (group.userData.lane || 0);
+    const normalSign = trafficRoadOffsetToNormalSign();
+    const laneOffsetMeters =
+      laneOffsetInTravelFrame * direction * normalSign;
+    const footprintSections = sweptVehicleFootprintSamples(
+      length,
+      width,
+      pathSample.curvature * normalSign,
+      direction,
+      laneOffsetMeters
+    ).map(point => {
+      let sectionProgress = progress + point.stationOffsetMeters / pathLength;
+      if (group.userData.loop) {
+        sectionProgress = ((sectionProgress % 1) + 1) % 1;
+      }
+      const sectionPathSample = sectionProgress >= 0 && sectionProgress <= 1
+        ? getPathSample(
+          path,
+          sectionProgress,
+          group.userData.curvatureProbeDistance
+        )
+        : null;
+      const sectionBounds = Number.isFinite(sectionPathSample?.station)
+        ? getTrafficRoadBoundsAtStation(sectionPathSample.station)
+        : null;
+      return {
+        lateralOffsetMeters: point.lateralOffsetMeters,
+        stationMeters: sectionPathSample?.station ?? null,
+        roadMin: sectionBounds?.min ?? null,
+        roadMax: sectionBounds?.max ?? null
+      };
+    });
+
+    samples.push({
+      progress,
+      stationMeters,
+      curvature: pathSample.curvature,
+      direction,
+      laneOffsetMeters,
+      speedMps: trafficSpeedAtProgress(group, path, progress),
+      roadMin: centerBounds?.min ?? null,
+      roadMax: centerBounds?.max ?? null,
+      footprintSections
+    });
+  }
+
+  if (!samples.length) {
+    throw new Error('No se encontraron muestras válidas para analizar la trayectoria del vehículo.');
+  }
+  const parameters = {
+    wheelbaseMeters: dynamicsParameters.wheelbaseMeters,
+    lengthMeters: length,
+    widthMeters: width,
+    maximumLateralAccelerationMps2:
+      group.userData.maximumLateralAcceleration,
+    maximumSteeringAngleRadians:
+      dynamicsParameters.maximumSteeringAngleRadians
+  };
+  const feasibility = evaluateVehicleTurnFeasibility(samples, parameters);
+  const automaticManeuver = planAutomaticVehicleManeuver(samples, parameters);
+  return {
+    ...feasibility,
+    automaticManeuver,
+    maximumSteeringAngleRadians:
+      dynamicsParameters.maximumSteeringAngleRadians,
+    maximumLateralAccelerationMps2:
+      group.userData.maximumLateralAcceleration,
+    wheelbaseSource: dynamicsParameters.wheelbaseSource
+  };
+}
+
+function trafficEffectiveLaneOffset(group, roadBounds) {
+  if (Number.isFinite(group.userData.retreatBayOffsetMeters)) {
+    return group.userData.retreatBayOffsetMeters;
+  }
+  const dynamicsLateralOffset = trafficSimulationMode === 'dynamic'
+    ? group.userData.vehicleDynamics?.lateralOffsetMeters || 0
+    : 0;
+  return effectiveTrafficLaneOffsetMeters(
+    trafficLaneOffsetFor(group, roadBounds),
+    group.userData.curveLaneOffsetMeters || 0,
+    dynamicsLateralOffset
+  );
+}
+
+function updateTrafficVehicleLaneOffset(
+  group,
+  laneOffsetMeters,
+  previousEffectiveOffsetOverride = null
+) {
+  if (laneOffsetMeters !== null && !Number.isFinite(laneOffsetMeters)) return false;
+  const previousLaneOffset = Number.isFinite(group.userData.lane)
+    ? group.userData.lane
+    : null;
+  if (laneOffsetMeters === previousLaneOffset &&
+    !Number.isFinite(previousEffectiveOffsetOverride)) {
+    return true;
+  }
+  if (!['steered', 'manual-maneuver'].includes(trafficSimulationMode)) {
+    group.userData.lane = laneOffsetMeters;
+    return true;
+  }
+
+  const sample = getPathSample(
+    activePath,
+    group.userData.progress,
+    group.userData.curvatureProbeDistance
+  );
+  if (!sample) return false;
+  const roadBounds = getTrafficRoadBoundsAtStation(sample.station);
+  const previousEffectiveOffset = Number.isFinite(previousEffectiveOffsetOverride)
+    ? previousEffectiveOffsetOverride
+    : trafficEffectiveLaneOffset(group, roadBounds);
+  group.userData.lane = laneOffsetMeters;
+  const nextEffectiveOffset = trafficEffectiveLaneOffset(group, roadBounds);
+  const lateralOffsetDelta = nextEffectiveOffset - previousEffectiveOffset;
+  if (Math.abs(lateralOffsetDelta) <= 1e-6) return true;
+
+  if (group.userData.steeredVehicleState) {
+    group.userData.steeredVehicleState =
+      shiftSteeredVehicleStateLaterally(
+        group.userData.steeredVehicleState,
+        lateralOffsetDelta,
+        sample.tangent.x,
+        sample.tangent.z,
+        trafficMovementDirection(group)
+      );
+  }
+  delete group.userData.trajectorySafetyStop;
+  delete group.userData.trajectorySafetyStopNotified;
+  delete group.userData.trajectoryBodyEnvelopeDiagnostic;
+  delete group.userData.automaticCurveManeuver;
+  group.userData.trajectoryStatus = 'pending';
+  return true;
+}
+
+function trafficOccupiedLaneOffset(group, roadBounds) {
+  const measuredOffset = group.userData.steeredVehicleState?.lateralOffsetMeters;
+  return ['steered', 'manual-maneuver'].includes(trafficSimulationMode) &&
+    Number.isFinite(measuredOffset)
+    ? measuredOffset
+    : trafficEffectiveLaneOffset(group, roadBounds);
+}
+
+function trafficRouteTargetAtProgress(group, progress) {
+  const sample = getPathSample(
+    activePath,
+    progress,
+    group.userData.curvatureProbeDistance
+  );
+  if (!sample) return null;
+  const roadBounds = getTrafficRoadBoundsAtStation(sample.station);
+  let roadOffset = 0;
+  if (roadBounds) {
+    const vehicleHalfWidth = group.userData.roadHalfWidth + 0.12;
+    const minimumCenter = roadBounds.min + vehicleHalfWidth;
+    const maximumCenter = roadBounds.max - vehicleHalfWidth;
+    const asphaltCenter = (roadBounds.min + roadBounds.max) / 2;
+    roadOffset = minimumCenter <= maximumCenter
+      ? THREE.MathUtils.clamp(asphaltCenter, minimumCenter, maximumCenter)
+      : asphaltCenter;
+  }
+  const routeNormal = new THREE.Vector3(
+    -sample.tangent.z,
+    0,
+    sample.tangent.x
+  ).normalize();
+  const normalOffset = roadOffset * trafficRoadOffsetToNormalSign() +
+    trafficMovementDirection(group) * trafficEffectiveLaneOffset(group, roadBounds);
+  return {
+    sample,
+    roadBounds,
+    x: sample.position.x + routeNormal.x * normalOffset,
+    z: sample.position.z + routeNormal.z * normalOffset
+  };
+}
+
+function trafficProgressAhead(group, progress, distanceMeters) {
+  const pathLength = group.userData.pathLength;
+  const direction = trafficMovementDirection(group);
+  if (!Number.isFinite(pathLength) || pathLength <= 0) return progress;
+  return advanceTrafficProgress(
+    progress,
+    distanceMeters,
+    pathLength,
+    direction,
+    group.userData.loop ? group.userData.configuredProgress : null
+  );
+}
+
+function trafficRearAxleProgress(group, vehicleProgress) {
+  const rearAxleOffsetZ = group.userData.rearAxleOffset?.z || 0;
+  return rearAxleProgressOnPath(
+    vehicleProgress,
+    group.userData.pathLength,
+    rearAxleOffsetZ,
+    trafficMovementDirection(group)
+  );
+}
+
+function trafficRetreatDistanceMeters(group, retreatPlan) {
+  return distanceToRouteProgressMeters(
+    group.userData.progress,
+    retreatPlan.targetProgress,
+    group.userData.pathLength,
+    -retreatPlan.direction
+  );
+}
+
+function trafficProgressAtSteeredPosition(group, state, referenceProgress) {
+  const pathData = pathSamplingCache.get(activePath);
+  const pathLength = group.userData.pathLength;
+  if (!pathData || !Number.isFinite(pathLength) || pathLength <= 0) {
+    throw new RangeError('No se pudo proyectar el vehículo sobre el alineamiento activo.');
+  }
+
+  const approximateRearProgress = trafficRearAxleProgress(
+    group,
+    referenceProgress
+  );
+  const searchRadius = Math.max(
+    4,
+    (group.userData.dimensions?.length || 4) * 1.5
+  );
+  const projectionDistance = projectPointToPathDistance(
+    activePath,
+    pathData.cumulative,
+    state.x,
+    state.z,
+    approximateRearProgress * pathData.total,
+    searchRadius,
+    false
+  );
+  if (!Number.isFinite(projectionDistance)) return null;
+  const projectedPosition = getPathPositionAtDistance(
+    activePath,
+    pathData,
+    projectionDistance
+  );
+  const maxLateralDistance = Math.max(
+    3,
+    (group.userData.dimensions?.width || 2) * 1.5
+  );
+  if (Math.hypot(
+    state.x - projectedPosition.position.x,
+    state.z - projectedPosition.position.z
+  ) > maxLateralDistance) {
+    return null;
+  }
+
+  const centerProgress = projectionDistance / pathData.total +
+    trafficMovementDirection(group) *
+      (group.userData.rearAxleOffset?.z || 0) / pathLength;
+  const projectedCenterProgress = THREE.MathUtils.clamp(centerProgress, 0, 1);
+  const travelSign = group.userData.trafficTravelSign || 1;
+  const progressDirection = trafficMovementDirection(group) * travelSign;
+  const loopStart = group.userData.loop && travelSign > 0
+    ? group.userData.configuredProgress
+    : null;
+  const maximumProjectionDistance = searchRadius +
+    Math.abs(group.userData.rearAxleOffset?.z || 0) + 1;
+  if (!isProgressProjectionWithinDistance(
+    referenceProgress,
+    projectedCenterProgress,
+    pathLength,
+    progressDirection,
+    maximumProjectionDistance,
+    loopStart
+  )) {
+    return null;
+  }
+  return projectedCenterProgress;
+}
+
+function initializeSteeredVehicleWheelAngle(group, state) {
+  const wheelbaseMeters = group.userData.dynamicsParameters.wheelbaseMeters;
+  const lookAheadDistance = THREE.MathUtils.clamp(
+    Math.max(wheelbaseMeters * 1.35, 3),
+    3,
+    18
+  );
+  const rearAxleProgress = trafficRearAxleProgress(
+    group,
+    group.userData.progress
+  );
+  const targetProgress = trafficProgressAhead(
+    group,
+    rearAxleProgress,
+    lookAheadDistance
+  );
+  const target = trafficRouteTargetAtProgress(group, targetProgress);
+  return target
+    ? stepRigidVehicleTrajectory(
+      state,
+      target.x,
+      target.z,
+      0,
+      1,
+      {
+        wheelbaseMeters,
+        maximumSteeringAngleRadians:
+          group.userData.dynamicsParameters.maximumSteeringAngleRadians,
+        steeringResponse:
+          group.userData.dynamicsParameters.steeringResponse,
+        massKg: group.userData.dynamicsParameters.massKg,
+        yawInertiaKgM2: group.userData.dynamicsParameters.yawInertiaKgM2,
+        rearAxleToCenterMeters: Math.abs(
+          group.userData.rearAxleOffset?.z ||
+          group.userData.dynamicsParameters.wheelbaseMeters * 0.45
+        ),
+        frictionCoefficient:
+          group.userData.dynamicsParameters.frictionCoefficient,
+        wheels: trafficRigidBodyWheels(group)
+      }
+    )
+    : state;
+}
+
+function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
+  const currentState = group.userData.steeredVehicleState;
+  if (!currentState) return { clearance: null };
+  let retreatPlan = group.userData.retreatPlan;
+  const retreating = retreatPlan?.stage === 'backing';
+  const waitingInBay = retreatPlan?.stage === 'waiting';
+  const wheelbaseMeters = group.userData.dynamicsParameters.wheelbaseMeters;
+  const currentProgress = trafficProgressAtSteeredPosition(
+    group,
+    currentState,
+    group.userData.progress
+  ) ?? group.userData.progress;
+  const lookAheadDistance = retreating
+    ? THREE.MathUtils.clamp(
+      Math.max(wheelbaseMeters * 1.35, speedMps * 0.65),
+      3,
+      18
+    )
+    : THREE.MathUtils.clamp(
+      Math.max(wheelbaseMeters * 1.5, speedMps * 1.8),
+      12,
+      32
+    );
+  const rearAxleProgress = trafficRearAxleProgress(
+    group,
+    currentProgress
+  );
+  const targetProgress = waitingInBay
+    ? rearAxleProgress
+    : trafficProgressAhead(
+      group,
+      rearAxleProgress,
+      retreating ? -lookAheadDistance : lookAheadDistance
+    );
+  const target = trafficRouteTargetAtProgress(group, targetProgress);
+  let trajectoryTarget = target;
+  let retreatSteeringSign = null;
+  if (retreating && trajectoryTarget?.roadBounds) {
+    const maneuver = group.userData.automaticCurveManeuver;
+    const attemptNumber = maneuver?.attempts || 1;
+    const routeSample = trajectoryTarget.sample;
+    const routeNormal = new THREE.Vector3(
+      -routeSample.tangent.z,
+      0,
+      routeSample.tangent.x
+    ).normalize();
+    const normalSign = trafficRoadOffsetToNormalSign();
+    const movementDirection = trafficMovementDirection(group);
+    const steeringReferenceSample = getPathSample(
+      activePath,
+      currentProgress,
+      group.userData.curvatureProbeDistance
+    );
+    const curveSteeringSign = automaticManeuverReverseSteeringSign(
+      steeringReferenceSample?.curvature ?? routeSample.curvature ?? 0,
+      movementDirection
+    );
+    const preferredSteeringSign = maneuver?.reverseSteeringSign ||
+      curveSteeringSign ||
+      counterSteeringSign(currentState.steeringAngleRadians, attemptNumber);
+    const currentTargetOffset = (
+      (trajectoryTarget.x - routeSample.position.x) * routeNormal.x +
+      (trajectoryTarget.z - routeSample.position.z) * routeNormal.z
+    ) * normalSign;
+    const bounds = trajectoryTarget.roadBounds;
+    const wheelTrackHalfWidth = trafficRigidBodyWheels(group).reduce(
+      (width, wheel) => Math.max(width, Math.abs(wheel.lateralMeters)),
+      0
+    );
+    const safeHalfWidth = wheelTrackHalfWidth + 0.27;
+    const minimumTargetOffset = bounds.min + safeHalfWidth;
+    const maximumTargetOffset = bounds.max - safeHalfWidth;
+    const steeringSign = chooseReverseSteeringSign(
+      preferredSteeringSign,
+      movementDirection,
+      normalSign,
+      currentTargetOffset,
+      bounds.min,
+      bounds.max,
+      safeHalfWidth,
+      attemptNumber > 1
+    );
+    retreatSteeringSign = steeringSign;
+    if (maneuver) maneuver.reverseSteeringSign = steeringSign;
+    const safeCurrentOffset = minimumTargetOffset <= maximumTargetOffset
+      ? THREE.MathUtils.clamp(
+        currentTargetOffset,
+        minimumTargetOffset,
+        maximumTargetOffset
+      )
+      : (bounds.min + bounds.max) / 2;
+    const offsetDirection = -movementDirection * normalSign * steeringSign;
+    const availableSpace = offsetDirection > 0
+      ? Math.max(0, maximumTargetOffset - safeCurrentOffset)
+      : Math.max(0, safeCurrentOffset - minimumTargetOffset);
+    const requiredOpening = 1.5 * Math.abs(curveOpeningOffsetMeters(
+      wheelbaseMeters,
+      steeringReferenceSample?.curvature ?? routeSample.curvature ?? 0,
+      movementDirection,
+      group.userData.dynamicsParameters.maximumSteeringAngleRadians,
+      true
+    ));
+    const targetOffset = minimumTargetOffset <= maximumTargetOffset
+      ? safeCurrentOffset +
+        offsetDirection * Math.min(requiredOpening, availableSpace)
+      : safeCurrentOffset;
+    const offsetDelta = (targetOffset - currentTargetOffset) * normalSign;
+    trajectoryTarget = {
+      ...trajectoryTarget,
+      x: trajectoryTarget.x + routeNormal.x * offsetDelta,
+      z: trajectoryTarget.z + routeNormal.z * offsetDelta
+    };
+  }
+  if (retreating) {
+    const retreatReference = getPathSample(
+      activePath,
+      currentProgress,
+      group.userData.curvatureProbeDistance
+    );
+    if (retreatReference && Number.isFinite(retreatSteeringSign)) {
+      const movementDirection = trafficMovementDirection(group);
+      const forwardTangent = retreatReference.tangent
+        .clone()
+        .multiplyScalar(movementDirection)
+        .normalize();
+      const routeNormal = new THREE.Vector3(
+        -forwardTangent.z,
+        0,
+        forwardTangent.x
+      ).normalize();
+      const requiredOpening = Math.abs(curveOpeningOffsetMeters(
+        wheelbaseMeters,
+        retreatReference.curvature || 0,
+        movementDirection,
+        group.userData.dynamicsParameters.maximumSteeringAngleRadians,
+        true
+      ));
+      const retreatOpening = Math.max(
+        1,
+        Math.min(
+          6,
+          requiredOpening > 0 ? requiredOpening * 1.5 : wheelbaseMeters * 0.35
+        )
+      );
+      const sideSign = -movementDirection * retreatSteeringSign;
+      trajectoryTarget = {
+        sample: retreatReference,
+        roadBounds: trajectoryTarget?.roadBounds || null,
+        x: currentState.x -
+          forwardTangent.x * lookAheadDistance +
+          routeNormal.x * sideSign * retreatOpening,
+        z: currentState.z -
+          forwardTangent.z * lookAheadDistance +
+          routeNormal.z * sideSign * retreatOpening
+      };
+    }
+  }
+  const nextState = trajectoryTarget
+    ? stepRigidVehicleTrajectory(
+      currentState,
+      trajectoryTarget.x,
+      trajectoryTarget.z,
+      retreating ? -speedMps : speedMps,
+      deltaSeconds,
+      {
+        wheelbaseMeters,
+        maximumSteeringAngleRadians:
+          group.userData.dynamicsParameters.maximumSteeringAngleRadians,
+        steeringResponse: retreating
+          ? group.userData.dynamicsParameters.steeringResponse
+          : Math.min(4.5, group.userData.dynamicsParameters.steeringResponse),
+        massKg: group.userData.dynamicsParameters.massKg,
+        yawInertiaKgM2: group.userData.dynamicsParameters.yawInertiaKgM2,
+        rearAxleToCenterMeters: Math.abs(
+          group.userData.rearAxleOffset?.z ||
+          group.userData.dynamicsParameters.wheelbaseMeters * 0.45
+        ),
+        frictionCoefficient:
+          group.userData.dynamicsParameters.frictionCoefficient,
+        wheels: trafficRigidBodyWheels(group),
+        ...(retreating && group.userData.automaticCurveManeuver
+          ? {
+            steeringSign: retreatSteeringSign,
+            minimumSteeringAngleRadians: Math.min(
+              group.userData.dynamicsParameters.maximumSteeringAngleRadians * 0.55,
+              0.18
+            )
+          }
+          : {})
+      }
+    )
+    : { ...currentState };
+  const nextProgress = trafficProgressAtSteeredPosition(
+    group,
+    nextState,
+    currentProgress
+  ) ?? currentProgress;
+  const routeSample = getPathSample(
+    activePath,
+    nextProgress,
+    group.userData.curvatureProbeDistance
+  );
+  if (!routeSample) {
+    delete group.userData.trajectoryBodyEnvelopeDiagnostic;
+    return { clearance: null };
+  }
+
+  const direction = trafficMovementDirection(group);
+  const desiredHeading = Math.atan2(
+    routeSample.tangent.x * direction,
+    routeSample.tangent.z * direction
+  );
+  nextState.headingErrorRadians = Math.atan2(
+    Math.sin(nextState.headingRadians - desiredHeading),
+    Math.cos(nextState.headingRadians - desiredHeading)
+  );
+  const roadBounds = getTrafficRoadBoundsAtStation(routeSample.station);
+  if (!roadBounds) {
+    nextState.lateralOffsetMeters = null;
+    nextState.pavementClearanceMeters = null;
+    group.userData.progress = nextProgress;
+    group.userData.steeredVehicleState = nextState;
+    delete group.userData.trajectoryBodyEnvelopeDiagnostic;
+    delete group.userData.trajectorySafetyDiagnostic;
+    delete group.userData.trajectorySafetyStop;
+    delete group.userData.trajectorySafetyStopNotified;
+    group.userData.trajectoryStatus = 'unverified';
+    return { clearance: null };
+  }
+
+  const routeNormal = new THREE.Vector3(
+    -routeSample.tangent.z,
+    0,
+    routeSample.tangent.x
+  ).normalize();
+  const bodyCenter = vehicleCenterFromRearAxle(
+    nextState.x,
+    nextState.z,
+    nextState.headingRadians,
+    group.userData.rearAxleOffset?.x || 0,
+    group.userData.rearAxleOffset?.z || 0
+  );
+  const pavementOffset = (
+    (bodyCenter.x - routeSample.position.x) * routeNormal.x +
+    (bodyCenter.z - routeSample.position.z) * routeNormal.z
+  ) * trafficRoadOffsetToNormalSign();
+  const dimensions = group.userData.dimensions;
+  const bodyClearance = vehiclePavementClearanceMeters(
+    pavementOffset,
+    nextState.headingErrorRadians,
+    dimensions.length,
+    dimensions.width,
+    roadBounds.min,
+    roadBounds.max
+  );
+  const wheelAssessment = steeredWheelPavementAssessment(
+    group,
+    nextState,
+    nextProgress
+  );
+  const wheelClearance = wheelAssessment?.clearanceMeters;
+  const clearance = Number.isFinite(wheelClearance)
+    ? wheelClearance
+    : bodyClearance;
+  const normalSign = trafficRoadOffsetToNormalSign();
+  const roadCenter = (roadBounds.min + roadBounds.max) / 2;
+  const directionSign = trafficMovementDirection(group) * normalSign;
+  nextState.lateralOffsetMeters = (pavementOffset - roadCenter) / directionSign;
+  nextState.pavementClearanceMeters = clearance;
+  nextState.bodyPavementClearanceMeters = bodyClearance;
+  group.userData.trajectoryBodyEnvelopeDiagnostic = {
+    stationMeters: routeSample.station,
+    bodyClearanceMeters: bodyClearance
+  };
+  const halfEnvelope = vehicleSweptHalfEnvelopeMeters(
+    dimensions.length,
+    dimensions.width,
+    nextState.headingErrorRadians
+  );
+  const laneSide = Math.sign(
+    directionSign * trafficLaneOffsetFor(group, roadBounds)
+  );
+  const crossesRoadCenter = laneSide > 0
+    ? pavementOffset - halfEnvelope < roadCenter
+    : laneSide < 0
+      ? pavementOffset + halfEnvelope > roadCenter
+      : false;
+  const pavementWidthMeters = roadBounds.max - roadBounds.min;
+  const centerOffsetMeters = pavementOffset - roadCenter;
+  const headingErrorDegrees = Math.abs(nextState.headingErrorRadians) * 180 / Math.PI;
+  const recoveringAutomaticReverse = retreating &&
+    group.userData.automaticCurveManeuver &&
+    clearance < -0.02 &&
+    Number.isFinite(currentState.pavementClearanceMeters) &&
+    automaticManeuverAllowsClearanceRecovery(
+      currentState.pavementClearanceMeters,
+      clearance
+    );
+  if (clearance < -0.02 && !recoveringAutomaticReverse) {
+    group.userData.trajectorySafetyStop = true;
+    group.userData.trajectorySafetyDiagnostic = {
+      stationMeters: wheelAssessment?.criticalStationMeters ??
+        routeSample.station,
+      pavementMinMeters: roadBounds.min,
+      pavementMaxMeters: roadBounds.max,
+      pavementWidthMeters,
+      centerOffsetMeters,
+      lateralFootprintMeters: halfEnvelope * 2,
+      headingErrorDegrees,
+      clearanceMeters: clearance,
+      wheelClearanceMeters: wheelClearance,
+      bodyClearanceMeters: bodyClearance
+    };
+    if (!group.userData.trajectorySafetyStopNotified) {
+      group.userData.trajectorySafetyStopNotified = true;
+      const clearanceBasis = Number.isFinite(wheelClearance)
+        ? 'de ruedas'
+        : 'de carrocería (sin datos de ruedas)';
+      setStatus(
+        `${group.userData.trafficModelLabel || 'Vehículo'} se detuvo para no salir del pavimento en ${formatStation(wheelAssessment?.criticalStationMeters ?? routeSample.station)}. ` +
+        `holgura ${clearanceBasis} ${clearance.toFixed(2)} m; holgura de carrocería ${bodyClearance.toFixed(2)} m; ` +
+        `límites detectados ${roadBounds.min.toFixed(2)} a ${roadBounds.max.toFixed(2)} m ` +
+        `(ancho ${pavementWidthMeters.toFixed(2)} m); huella lateral ${ (halfEnvelope * 2).toFixed(2)} m; ` +
+        `centro del vehículo ${centerOffsetMeters.toFixed(2)} m respecto del centro detectado; ` +
+        `desvío de rumbo ${headingErrorDegrees.toFixed(1)}°.`
+      );
+    }
+    group.userData.steeredVehicleState = {
+      ...currentState,
+      steeringAngleRadians: nextState.steeringAngleRadians
+    };
+    return { clearance, crossesRoadCenter, blocked: true };
+  }
+  delete group.userData.trajectorySafetyDiagnostic;
+  delete group.userData.trajectorySafetyStop;
+  delete group.userData.trajectorySafetyStopNotified;
+  group.userData.progress = nextProgress;
+  group.userData.steeredVehicleState = nextState;
+  group.userData.trajectoryStatus = crossesRoadCenter
+    ? 'centerline-crossing'
+    : 'on-road';
+  return { clearance, crossesRoadCenter };
+}
+
+function trafficHasCurvePriority(group, ownSnapshot, other, otherSnapshot) {
+  const priorityState = (vehicle, snapshot) => ({
+    direction: snapshot?.movementDirection || trafficMovementDirection(vehicle),
+    priorityOrder: Number.isFinite(snapshot?.priorityOrder)
+      ? snapshot.priorityOrder
+      : (vehicle.userData.trafficConfigIndex || 0) * 1000000 +
+        (vehicle.userData.trafficVehicleIndex || 0),
+    inCurve: typeof snapshot?.inCurve === 'boolean'
+      ? snapshot.inCurve
+      : false
+  });
+  return hasCurvePassingPriority(
+    priorityState(group, ownSnapshot),
+    priorityState(other, otherSnapshot)
+  );
+}
+
+function prepareTrafficRetreatPlans(snapshots) {
+  if (!['kinematic', 'assisted', 'steered'].includes(trafficSimulationMode)) return;
+  const processedPairs = new Set();
+  snapshots.forEach(ownSnapshot => {
+    const group = ownSnapshot.group;
+    if (group.userData.retreatPlan) return;
+    const conflict = trafficOncomingConflictFor(group, snapshots);
+    if (!conflict) return;
+    const other = conflict.other;
+    if (other.userData.retreatPlan) return;
+    const pairId = [
+      group.userData.trafficCameraId || `${group.userData.trafficConfigIndex}:${group.userData.trafficVehicleIndex}`,
+      other.userData.trafficCameraId || `${other.userData.trafficConfigIndex}:${other.userData.trafficVehicleIndex}`
+    ].sort().join('|');
+    if (processedPairs.has(pairId)) return;
+    processedPairs.add(pairId);
+    if (group.userData.noPassingBayReportedPair === pairId) return;
+
+    const otherSnapshot = snapshots.find(snapshot => snapshot.group === other);
+    if (!otherSnapshot) return;
+    const triggerDistance =
+      (group.userData.dimensions?.length || 4) +
+      (other.userData.dimensions?.length || 4) + 10;
+    if (conflict.gap > Math.max(25, triggerDistance)) return;
+
+    const otherConflict = trafficOncomingConflictFor(other, snapshots);
+    const otherIsSameConflict = otherConflict?.other === group;
+    const ownBay = nearestTrafficPassingBayBehind(
+      group,
+      other,
+      snapshots
+    );
+    const otherBay = otherIsSameConflict
+      ? nearestTrafficPassingBayBehind(other, group, snapshots)
+      : null;
+    const candidates = [];
+    if (ownBay) {
+      candidates.push({
+        group,
+        other,
+        bay: ownBay,
+        preferred: conflict.shouldYield
+      });
+    }
+    if (otherBay) {
+      candidates.push({
+        group: other,
+        other: group,
+        bay: otherBay,
+        preferred: Boolean(otherIsSameConflict && otherConflict.shouldYield)
+      });
+    }
+    candidates.sort((first, second) =>
+      first.bay.retreatDistanceMeters - second.bay.retreatDistanceMeters ||
+      Number(second.preferred) - Number(first.preferred)
+    );
+    const selected = candidates[0];
+    if (!selected) {
+      const lastReportedPair = group.userData.noPassingBayReportedPair;
+      if (lastReportedPair !== pairId) {
+        setStatus('No se verificó una plazoleta segura cerca del encuentro; los vehículos permanecerán detenidos.');
+        group.userData.noPassingBayReportedPair = pairId;
+      }
+      return;
+    }
+
+    selected.group.userData.retreatPlan = {
+      stage: 'backing',
+      targetStation: selected.bay.targetStation,
+      targetProgress: selected.bay.targetProgress,
+      otherGroup: selected.other,
+      direction: trafficMovementDirection(selected.group),
+      clearanceMeters:
+        ((selected.group.userData.dimensions?.length || 4) +
+          (selected.other.userData.dimensions?.length || 4)) / 2 + 1
+    };
+    selected.group.userData.retreatBayOffsetMeters =
+      selected.bay.laneOffsetMeters;
+    delete group.userData.noPassingBayReportedPair;
+    delete other.userData.noPassingBayReportedPair;
+    setStatus(`${selected.group.userData.trafficModelLabel || 'Vehículo'} retrocede hacia una plazoleta para ceder el paso.`);
+  });
+}
+
+function updateTrafficRetreatPlanState(group, snapshots) {
+  const plan = group.userData.retreatPlan;
+  if (!plan) return;
+  if (plan.automaticCurveManeuver && plan.stage === 'waiting') {
+    const maneuver = group.userData.automaticCurveManeuver || {};
+    const executedReverseDistanceMeters =
+      Number.isFinite(plan.executedReverseDistanceMeters)
+        ? plan.executedReverseDistanceMeters
+        : 0;
+    if (!plan.reverseBlocked && executedReverseDistanceMeters < 0.25) {
+      plan.reverseBlocked = true;
+      plan.reverseNotObserved = true;
+      setStatus(
+        `${group.userData.trafficModelLabel || 'Vehículo'} no observó retroceso útil; ` +
+        'reintenta antes de volver a avanzar.'
+      );
+    }
+    const transition = automaticManeuverReverseTransition(
+      plan.reverseBlocked === true,
+      maneuver.attempts || 0,
+      maneuver.maximumAttempts || 20
+    );
+    if (transition === 'retry') {
+      delete group.userData.retreatPlan;
+      delete group.userData.retreatBayOffsetMeters;
+      delete group.userData.trajectorySafetyStop;
+      delete group.userData.trajectorySafetyStopNotified;
+      delete group.userData.trajectorySafetyDiagnostic;
+      group.userData.trajectoryStatus = 'pending';
+      group.userData.trafficTravelSign = 1;
+      group.userData.automaticCurveManeuver = {
+        ...maneuver,
+        stage: 'backing'
+      };
+      if (startAutomaticCurveBack(group)) return;
+      group.userData.trajectoryStatus = 'outside-pavement';
+      setStatus(
+        `${group.userData.trafficModelLabel || 'Vehículo'} no pudo iniciar el siguiente intento de reversa.`
+      );
+      return;
+    }
+    if (transition === 'limit') {
+      delete group.userData.retreatPlan;
+      delete group.userData.retreatBayOffsetMeters;
+      delete group.userData.trajectorySafetyStop;
+      delete group.userData.trajectorySafetyStopNotified;
+      delete group.userData.trajectorySafetyDiagnostic;
+      delete group.userData.curveLaneOffsetMeters;
+      group.userData.trajectoryStatus = 'outside-pavement';
+      group.userData.automaticCurveManeuver = {
+        ...maneuver,
+        stage: 'limit'
+      };
+      setStatus(
+        `${group.userData.trafficModelLabel || 'Vehículo'} agotó ${maneuver.maximumAttempts || 20} intentos de maniobra y permanece detenido.`
+      );
+      return;
+    }
+    delete group.userData.retreatPlan;
+    delete group.userData.retreatBayOffsetMeters;
+    delete group.userData.trajectorySafetyStop;
+    delete group.userData.trajectorySafetyStopNotified;
+    delete group.userData.trajectorySafetyDiagnostic;
+    group.userData.trajectoryStatus = 'pending';
+    group.userData.trafficTravelSign = 1;
+    const nextManeuver = {
+      ...(group.userData.automaticCurveManeuver || {}),
+      stage: 'advance',
+      advanceStartProgress: group.userData.progress
+    };
+    const advanceSample = getPathSample(
+      activePath,
+      nextManeuver.advanceStartProgress,
+      group.userData.curvatureProbeDistance
+    );
+    const criticalStation = Number.isFinite(maneuver.blockedStationMeters)
+      ? maneuver.blockedStationMeters
+      : advanceSample?.station;
+    const criticalProgress = Number.isFinite(criticalStation)
+      ? pathProgressAtStation(activePath, criticalStation)?.progress
+      : null;
+    const criticalIsAhead = Number.isFinite(criticalProgress) &&
+      Number.isFinite(advanceSample?.station) &&
+      (criticalStation - advanceSample.station) *
+        trafficMovementDirection(group) >= 0;
+    const distanceToCritical = criticalIsAhead
+      ? distanceToRouteProgressMeters(
+        nextManeuver.advanceStartProgress,
+        criticalProgress,
+        group.userData.pathLength,
+        trafficMovementDirection(group),
+        group.userData.loop ? group.userData.configuredProgress : null
+      )
+      : null;
+    nextManeuver.clearAfterDistanceMeters =
+      automaticManeuverClearDistanceMeters(
+        distanceToCritical,
+        group.userData.dimensions?.length || 4
+    );
+    const attemptNumber = nextManeuver.attempts || 1;
+    let returnSide = attemptNumber % 2 === 1 ? -1 : 1;
+    const currentState = group.userData.steeredVehicleState;
+    const currentRouteSample = getPathSample(
+      activePath,
+      group.userData.progress,
+      group.userData.curvatureProbeDistance
+    );
+    const currentBounds = currentRouteSample
+      ? getTrafficRoadBoundsAtStation(currentRouteSample.station)
+      : null;
+    if (currentState && currentRouteSample && currentBounds) {
+      const routeNormal = new THREE.Vector3(
+        -currentRouteSample.tangent.z,
+        0,
+        currentRouteSample.tangent.x
+      ).normalize();
+      const normalSign = trafficRoadOffsetToNormalSign();
+      const bodyCenter = vehicleCenterFromRearAxle(
+        currentState.x,
+        currentState.z,
+        currentState.headingRadians,
+        group.userData.rearAxleOffset?.x || 0,
+        group.userData.rearAxleOffset?.z || 0
+      );
+      const currentOffset = (
+        (bodyCenter.x - currentRouteSample.position.x) * routeNormal.x +
+        (bodyCenter.z - currentRouteSample.position.z) * routeNormal.z
+      ) * normalSign;
+      const wheelTrackHalfWidth = trafficRigidBodyWheels(group).reduce(
+        (width, wheel) => Math.max(width, Math.abs(wheel.lateralMeters)),
+        0
+      );
+      const safeHalfWidth = wheelTrackHalfWidth + 0.27;
+      returnSide = chooseReverseSteeringSign(
+        returnSide,
+        trafficMovementDirection(group),
+        normalSign,
+        currentOffset,
+        currentBounds.min,
+        currentBounds.max,
+        safeHalfWidth,
+        false
+      );
+    }
+    const requiredOpening = curveOpeningOffsetMeters(
+      group.userData.dynamicsParameters?.wheelbaseMeters ||
+        (group.userData.dimensions?.length || 4) * 0.55,
+      currentRouteSample?.curvature || 0,
+      trafficMovementDirection(group),
+      group.userData.dynamicsParameters?.maximumSteeringAngleRadians || 0.5,
+      true
+    );
+    nextManeuver.maneuverLaneOffsetMeters = requiredOpening;
+    group.userData.automaticCurveManeuver = nextManeuver;
+    setStatus(
+      `${group.userData.trafficModelLabel || 'Vehículo'} terminó el retroceso automático y vuelve a avanzar.`
+    );
+    return;
+  }
+  if (plan.stage !== 'waiting') return;
+  const otherSnapshot = snapshots.find(snapshot =>
+    snapshot.group === plan.otherGroup
+  );
+  if (!otherSnapshot || !Number.isFinite(otherSnapshot.station)) return;
+  const hasPassedBay = plan.direction > 0
+    ? otherSnapshot.station < plan.targetStation - plan.clearanceMeters
+    : otherSnapshot.station > plan.targetStation + plan.clearanceMeters;
+  if (!hasPassedBay) return;
+  delete group.userData.retreatPlan;
+  delete group.userData.retreatBayOffsetMeters;
+  group.userData.trafficTravelSign = 1;
+  group.userData.simulationSpeedMps = 0;
+  setStatus(`${group.userData.trafficModelLabel || 'Vehículo'} terminó de ceder el paso.`);
+}
+
+function trafficRetreatObstacleAhead(group, snapshots) {
+  const ownSnapshot = snapshots.find(snapshot => snapshot.group === group);
+  if (!ownSnapshot) return false;
+  const reverseDirection = -trafficMovementDirection(group);
+  const stoppingDistance = Math.max(
+    8,
+    (group.userData.simulationSpeedMps || 0) * 3 +
+      (group.userData.dimensions?.length || 4)
+  );
+  return snapshots.some(snapshot => {
+    if (snapshot.group === group || !Number.isFinite(snapshot.station)) return false;
+    let distanceAhead = (snapshot.station - ownSnapshot.station) *
+      reverseDirection;
+    if (group.userData.loop && snapshot.group.userData.loop &&
+      Number.isFinite(group.userData.pathLength) &&
+      Math.abs(
+        snapshot.group.userData.pathLength - group.userData.pathLength
+      ) <= 0.01) {
+      distanceAhead =
+        ((distanceAhead % group.userData.pathLength) +
+          group.userData.pathLength) %
+        group.userData.pathLength;
+    }
+    return distanceAhead > 0 && distanceAhead < stoppingDistance;
+  });
+}
+
+function trafficLateralEnvelopeWidth(group) {
+  const width = group.userData.dimensions?.width || 2;
+  const length = group.userData.dimensions?.length || 4;
+  const headingError = trafficSimulationMode === 'dynamic'
+    ? group.userData.vehicleDynamics?.headingErrorRadians || 0
+    : trafficSimulationMode === 'steered'
+      ? group.userData.steeredVehicleState?.headingErrorRadians || 0
+      : 0;
+  return 2 * vehicleSweptHalfEnvelopeMeters(
+    length,
+    width,
+    headingError
+  );
+}
+
+function trafficCanPassCurveOpponent(
+  group,
+  sample,
+  roadBounds,
+  targetLaneOffset,
+  otherSnapshot,
+  ownSnapshot,
+  entersOpposingLane
+) {
+  const other = otherSnapshot.group;
+  const direction = trafficMovementDirection(group);
+  const otherDirection = otherSnapshot.movementDirection;
+  const ownWorldOffset = direction * targetLaneOffset;
+  const otherWorldOffset = otherDirection *
+    trafficEffectiveLaneOffset(other, roadBounds);
+  const lateralSeparation = Math.abs(ownWorldOffset - otherWorldOffset);
+  const ownWidth = trafficLateralEnvelopeWidth(group);
+  const otherWidth = Number.isFinite(otherSnapshot.lateralEnvelopeWidth)
+    ? otherSnapshot.lateralEnvelopeWidth
+    : trafficLateralEnvelopeWidth(other);
+  const safeAtTarget = hasSafeLateralSeparation(
+    lateralSeparation,
+    ownWidth,
+    otherWidth
+  );
+  if (!entersOpposingLane && safeAtTarget) return true;
+
+  const ownPriority = trafficHasCurvePriority(
+    group,
+    ownSnapshot,
+    other,
+    otherSnapshot
+  );
+  if (!ownPriority) return false;
+  const distanceAhead = (otherSnapshot.station - sample.station) * direction;
+  const relativeClearanceDistance =
+    (Math.max(0, ownSnapshot?.speedMps || 0) +
+      Math.max(0, otherSnapshot.speedMps || 0)) * 10 +
+    ((group.userData.dimensions?.length || 4) +
+      (other.userData.dimensions?.length || 4)) / 2 +
+    30;
+  if (distanceAhead <= 0 || distanceAhead > relativeClearanceDistance) {
+    return true;
+  }
+  return otherSnapshot.speedMps <= 0.1 && safeAtTarget;
+}
+
+function trafficCurvePhaseAtProgress(group, progress, maximumDistanceMeters = 50) {
+  const direction = trafficMovementDirection(group);
+  const pathLength = group.userData.pathLength;
+  const loopStart = group.userData.loop
+    ? group.userData.configuredProgress
+    : null;
+  const probeStep = Math.max(
+    2,
+    group.userData.curvatureProbeDistance || 2
+  );
+  let entryProgress = null;
+  let exitProgress = null;
+  let previousCurvedProgress = progress;
+
+  for (let distance = probeStep;
+    distance <= maximumDistanceMeters;
+    distance += probeStep) {
+    const probeProgress = trafficProgressAhead(
+      group,
+      progress,
+      -distance
+    );
+    const probeSample = getPathSample(
+      activePath,
+      probeProgress,
+      group.userData.curvatureProbeDistance
+    );
+    if (Math.abs(probeSample?.curvature || 0) <= 0.001) {
+      entryProgress = trafficProgressAhead(
+        group,
+        progress,
+        -(distance - probeStep)
+      );
+      break;
+    }
+    previousCurvedProgress = probeProgress;
+  }
+
+  previousCurvedProgress = progress;
+  for (let distance = probeStep;
+    distance <= maximumDistanceMeters;
+    distance += probeStep) {
+    const probeProgress = trafficProgressAhead(
+      group,
+      progress,
+      distance
+    );
+    const probeSample = getPathSample(
+      activePath,
+      probeProgress,
+      group.userData.curvatureProbeDistance
+    );
+    if (Math.abs(probeSample?.curvature || 0) <= 0.001) {
+      exitProgress = trafficProgressAhead(
+        group,
+        progress,
+        distance - probeStep
+      );
+      break;
+    }
+    previousCurvedProgress = probeProgress;
+  }
+
+  if (Number.isFinite(entryProgress) && Number.isFinite(exitProgress)) {
+    const distanceEntryToCurrent = distanceToRouteProgressMeters(
+      entryProgress,
+      progress,
+      pathLength,
+      direction,
+      loopStart
+    );
+    const distanceEntryToExit = distanceToRouteProgressMeters(
+      entryProgress,
+      exitProgress,
+      pathLength,
+      direction,
+      loopStart
+    );
+    if (Number.isFinite(distanceEntryToCurrent) &&
+      Number.isFinite(distanceEntryToExit) &&
+      distanceEntryToExit > 1e-6) {
+      return THREE.MathUtils.clamp(
+        distanceEntryToCurrent / distanceEntryToExit,
+        0,
+        1
+      );
+    }
+  }
+
+  const currentSample = getPathSample(
+    activePath,
+    progress,
+    group.userData.curvatureProbeDistance
+  );
+  if (Math.abs(currentSample?.curvature || 0) <= 0.001 &&
+    Number.isFinite(entryProgress)) {
+    const distancePastEntry = distanceToRouteProgressMeters(
+      entryProgress,
+      progress,
+      pathLength,
+      direction,
+      loopStart
+    );
+    return Number.isFinite(distancePastEntry)
+      ? -THREE.MathUtils.clamp(distancePastEntry / maximumDistanceMeters, 0, 1)
+      : -1;
+  }
+  return 0.5;
+}
+
+function trafficCurveLaneCorrection(group, sample, roadBounds, deltaSeconds, snapshots) {
+  const baseLaneOffset = trafficLaneOffsetFor(group, roadBounds);
+  let targetCorrection = 0;
+  if (['dynamic', 'steered'].includes(trafficSimulationMode) && roadBounds &&
+    Number.isFinite(sample.curvature)) {
+    const wheelbase = Number.isFinite(
+      group.userData.dynamicsParameters?.wheelbaseMeters
+    )
+      ? group.userData.dynamicsParameters.wheelbaseMeters
+      : Math.max(1.2, (group.userData.dimensions?.length || 4) * 0.55);
+    const direction = trafficMovementDirection(group);
+    const anticipationDistance = THREE.MathUtils.clamp(
+      (group.userData.dimensions?.length || 4) * 2,
+      8,
+      32
+    );
+    const feasibility = group.userData.turnFeasibility;
+    const progress = group.userData.progress;
+    const pathLength = group.userData.pathLength;
+    const loopStart = group.userData.loop
+      ? group.userData.configuredProgress
+      : null;
+    const steeringLimitAhead =
+      trafficSimulationMode === 'steered' &&
+      feasibility?.steeringLimitProgressIntervals?.some(interval => {
+        const insideInterval = progress >= interval.startProgress &&
+          progress <= interval.endProgress;
+        const intervalStart = direction > 0
+          ? interval.startProgress
+          : interval.endProgress;
+        const distanceToLimit = distanceToRouteProgressMeters(
+          progress,
+          intervalStart,
+          pathLength,
+          direction,
+          loopStart
+        );
+        return insideInterval ||
+          (Number.isFinite(distanceToLimit) &&
+            distanceToLimit <= anticipationDistance);
+      });
+    const envelopeDistance = Number.isFinite(
+      feasibility?.envelopeLimitStationMeters
+    )
+      ? (feasibility.envelopeLimitStationMeters - sample.station) * direction
+      : null;
+    const envelopeLimitAhead = trafficSimulationMode === 'steered' &&
+      Number.isFinite(feasibility?.minimumClearanceMeters) &&
+      feasibility.minimumClearanceMeters < -0.02 &&
+      Number.isFinite(envelopeDistance) &&
+      envelopeDistance >= -(group.userData.dimensions?.length || 4) &&
+      envelopeDistance <= anticipationDistance;
+    const bodyEnvelopeDiagnostic =
+      group.userData.trajectoryBodyEnvelopeDiagnostic;
+    const runtimeEnvelopeDistance = Number.isFinite(
+      bodyEnvelopeDiagnostic?.stationMeters
+    )
+      ? (bodyEnvelopeDiagnostic.stationMeters - sample.station) * direction
+      : null;
+    const runtimeEnvelopeNeedsOpening = trafficSimulationMode === 'steered' &&
+      Number.isFinite(bodyEnvelopeDiagnostic?.bodyClearanceMeters) &&
+      bodyEnvelopeDiagnostic.bodyClearanceMeters < 0.25 &&
+      Number.isFinite(runtimeEnvelopeDistance) &&
+      runtimeEnvelopeDistance >= -(group.userData.dimensions?.length || 4) &&
+      runtimeEnvelopeDistance <= anticipationDistance;
+    const openingRequired = Boolean(
+      trafficSimulationMode === 'steered' &&
+      (steeringLimitAhead || envelopeLimitAhead ||
+        runtimeEnvelopeNeedsOpening)
+    );
+    const tangentSection = trafficMovementDirection(group) > 0 &&
+      !openingRequired &&
+      Math.abs(sample.curvature || 0) < 0.0005;
+    let curveOffsetCurvature = sample.curvature;
+    if (openingRequired) {
+      const probeStep = Math.max(
+        2,
+        group.userData.curvatureProbeDistance || 2
+      );
+      for (let distance = probeStep;
+        distance <= anticipationDistance;
+        distance += probeStep) {
+        const futureProgress = trafficProgressAhead(
+          group,
+          group.userData.progress,
+          distance
+        );
+        const futureSample = getPathSample(
+          activePath,
+          futureProgress,
+          group.userData.curvatureProbeDistance
+        );
+        if (Math.abs(futureSample?.curvature || 0) > 0.001) {
+          if (Math.abs(curveOffsetCurvature) <= 0.001 ||
+            (Math.sign(futureSample.curvature) ===
+              Math.sign(curveOffsetCurvature) &&
+              Math.abs(futureSample.curvature) >
+                Math.abs(curveOffsetCurvature))) {
+            curveOffsetCurvature = futureSample.curvature;
+          }
+          break;
+        }
+        if (!group.userData.loop &&
+          distance >= (direction > 0
+            ? 1 - group.userData.progress
+            : group.userData.progress) * pathLength) {
+          break;
+        }
+      }
+    }
+    let requestedOffset = trafficSimulationMode === 'steered'
+      ? curveOpeningOffsetMeters(
+        wheelbase,
+        curveOffsetCurvature,
+        direction,
+        group.userData.dynamicsParameters.maximumSteeringAngleRadians,
+        openingRequired
+      )
+      : curveOutsideOffsetMeters(wheelbase, sample.curvature, direction);
+    if (trafficSimulationMode === 'steered' && openingRequired) {
+      const curvePhase = trafficCurvePhaseAtProgress(
+        group,
+        group.userData.progress
+      );
+      requestedOffset = trafficCurvePhaseLaneOffsetMeters(
+        curvePhase,
+        requestedOffset
+      );
+    }
+    const halfWidth = (group.userData.dimensions?.width || 2) / 2 + 0.12;
+    const center = (roadBounds.min + roadBounds.max) / 2;
+    const offsetBounds = trafficLaneOffsetBounds(
+      roadBounds.min,
+      roadBounds.max,
+      center,
+      direction,
+      trafficRoadOffsetToNormalSign(),
+      halfWidth
+    );
+    const dynamicLateralOffset = group.userData.vehicleDynamics?.lateralOffsetMeters || 0;
+    const steeredOffsetBounds = trafficSimulationMode === 'steered'
+      ? sweptVehicleLaneOffsetBounds(
+        roadBounds.min,
+        roadBounds.max,
+        halfWidth,
+        curveOutsideOffsetMeters(
+          (group.userData.dimensions?.length || 4) / 2,
+          curveOffsetCurvature,
+          direction
+        )
+      )
+      : null;
+    let targetLaneOffset;
+    if (trafficSimulationMode === 'steered') {
+      const safeBounds = steeredOffsetBounds || offsetBounds;
+      const maneuverLaneOffset =
+        group.userData.automaticCurveManeuver?.stage === 'advance' &&
+        Number.isFinite(
+          group.userData.automaticCurveManeuver.maneuverLaneOffsetMeters
+        )
+          ? group.userData.automaticCurveManeuver.maneuverLaneOffsetMeters
+          : 0;
+      targetLaneOffset = trafficManeuverLaneOffsetMeters(
+        baseLaneOffset + requestedOffset,
+        maneuverLaneOffset,
+        safeBounds.min,
+        safeBounds.max
+      );
+    } else {
+      targetLaneOffset = THREE.MathUtils.clamp(
+        baseLaneOffset + requestedOffset + dynamicLateralOffset,
+        offsetBounds.min,
+        offsetBounds.max
+      );
+    }
+    const entersOpposingLane =
+      Math.sign(targetLaneOffset) !== Math.sign(baseLaneOffset) ||
+      Math.abs(targetLaneOffset) < halfWidth;
+    const source = Array.isArray(snapshots)
+      ? snapshots
+      : trafficVehicles.map(({ group: other }) => {
+        const otherSample = getPathSample(
+          activePath,
+          other.userData.progress,
+          other.userData.curvatureProbeDistance
+        );
+        const curvature = otherSample?.curvature || 0;
+        return {
+          group: other,
+          station: Number.isFinite(otherSample?.station)
+            ? otherSample.station
+            : other.userData.progress * other.userData.pathLength,
+          curvature,
+          inCurve: Math.abs(curvature) > 0.001,
+          priorityOrder: (other.userData.trafficConfigIndex || 0) * 1000000 +
+            (other.userData.trafficVehicleIndex || 0),
+          lateralEnvelopeWidth: trafficLateralEnvelopeWidth(other),
+          movementDirection: trafficMovementDirection(other),
+          speedMps: Math.max(0, other.userData.realSpeedKmh || 0) / 3.6
+        };
+      });
+    const ownSnapshot = source.find(snapshot => snapshot.group === group) || {
+      group,
+      station: sample.station,
+      movementDirection: direction,
+      speedMps: Math.max(0, group.userData.realSpeedKmh || 0) / 3.6
+    };
+    const opposingVehicles = source.filter(snapshot =>
+      snapshot.group !== group &&
+      snapshot.movementDirection !== direction
+    );
+    const hasClearance = opposingVehicles.every(opponent =>
+      trafficCanPassCurveOpponent(
+        group,
+        sample,
+        roadBounds,
+        targetLaneOffset,
+        opponent,
+        ownSnapshot,
+        entersOpposingLane
+      )
+    );
+    group.userData.curvePassingAvailable = hasClearance;
+    if (entersOpposingLane && !hasClearance) {
+      targetLaneOffset = trafficSimulationMode === 'steered'
+        ? baseLaneOffset
+        : Math.sign(baseLaneOffset) * halfWidth;
+    }
+    const effectiveOffsetBounds = trafficSimulationMode === 'steered' &&
+      steeredOffsetBounds
+      ? steeredOffsetBounds
+      : offsetBounds;
+    targetLaneOffset = THREE.MathUtils.clamp(
+      targetLaneOffset,
+      effectiveOffsetBounds.min,
+      effectiveOffsetBounds.max
+    );
+    targetCorrection = tangentSection
+      ? 0
+      : targetLaneOffset - baseLaneOffset - dynamicLateralOffset;
+  } else {
+    group.userData.curvePassingAvailable = trafficSimulationMode !== 'dynamic';
+  }
+
+  const previousCorrection = Number.isFinite(group.userData.curveLaneOffsetMeters)
+    ? group.userData.curveLaneOffsetMeters
+    : targetCorrection;
+  if (trafficMovementDirection(group) > 0 &&
+    Math.abs(targetCorrection) < 0.08 &&
+    Math.abs(previousCorrection) < 0.08) {
+    group.userData.curveLaneOffsetMeters = 0;
+    return 0;
+  }
+  const blend = 1 - Math.exp(
+    -(trafficMovementDirection(group) > 0 ? 3 : 6) * Math.max(deltaSeconds, 0)
+  );
+  const correction = previousCorrection +
+    (targetCorrection - previousCorrection) * blend;
+  group.userData.curveLaneOffsetMeters = correction;
+  return correction;
 }
 
 function pathProgressAtStation(path, requestedStation) {
@@ -7217,12 +9537,335 @@ function pathProgressAtStation(path, requestedStation) {
   return null;
 }
 
+function alignmentDesignSpeedAtStation(stationMeters, availableDesignSpeeds = null) {
+  const designSpeeds = availableDesignSpeeds || (activeAlignment?.designSpeeds || [])
+    .filter(entry => Number.isFinite(entry.station) &&
+      Number.isFinite(entry.speed) &&
+      entry.speed > 0)
+    .sort((first, second) => first.station - second.station);
+  if (designSpeeds.length) {
+    if (!Number.isFinite(stationMeters)) return designSpeeds[0].speed;
+    let selected = designSpeeds[0];
+    for (const entry of designSpeeds) {
+      if (entry.station > stationMeters) break;
+      selected = entry;
+    }
+    return selected.speed;
+  }
+  return Number.isFinite(activeAlignment?.designSpeed) &&
+    activeAlignment.designSpeed > 0
+    ? activeAlignment.designSpeed
+    : null;
+}
+
+function getAlignmentNormativeSamples(path) {
+  let pathLength = 0;
+  for (let index = 1; index < path.length; index++) {
+    pathLength += path[index].distanceTo(path[index - 1]);
+  }
+  if (pathLength <= 0) {
+    return [];
+  }
+
+  const sampleCount = Math.max(1, Math.min(10000, Math.ceil(pathLength)));
+  const samples = [];
+  const designSpeeds = (activeAlignment?.designSpeeds || [])
+    .filter(entry => Number.isFinite(entry.station) &&
+      Number.isFinite(entry.speed) &&
+      entry.speed > 0)
+    .sort((first, second) => first.station - second.station);
+  for (let index = 0; index <= sampleCount; index++) {
+    const progress = index / sampleCount;
+    const pathSample = getPathSample(path, progress, 2);
+    if (!pathSample) continue;
+    const stationMeters = Number.isFinite(pathSample.station)
+      ? pathSample.station
+      : progress * pathLength;
+    samples.push({
+      stationMeters,
+      curvature: pathSample.curvature,
+      designSpeedKmh: alignmentDesignSpeedAtStation(
+        Number.isFinite(pathSample.station)
+          ? pathSample.station
+          : null,
+        designSpeeds
+      )
+    });
+  }
+  return samples;
+}
+
+function trafficSectionEvidence() {
+  const sections = (activeAlignment?.crossSections || [])
+    .map(section => {
+      if (!section || !Number.isFinite(section.station)) return null;
+      const surfaces = (section.surfaces || []).map(surface => {
+        const label = [
+          surface.name,
+          surface.description,
+          surface.type,
+          surface.layer
+        ].filter(Boolean).join(' ');
+        const offsets = (surface.points || [])
+          .map(point => point.offset)
+          .filter(Number.isFinite);
+        if (offsets.length < 2) return null;
+        const start = Math.min(...offsets);
+        const end = Math.max(...offsets);
+        return end - start > 0.05
+          ? { label, start, end, width: end - start }
+          : null;
+      }).filter(Boolean);
+      const pavementSurfaces = surfaces.filter(surface =>
+        isTrafficPavementSurfaceName(surface.label)
+      );
+      const laneSurfaces = surfaces.filter(surface =>
+        /(?:asfalto.*carril|carril.*asfalto|asphalt.*lane|lane.*asphalt)/i
+          .test(surface.label)
+      );
+      const laneCount = inferLaneCountFromIntervals(
+        laneSurfaces.map(surface => [surface.start, surface.end])
+      );
+      const pavementOffsets = pavementSurfaces.flatMap(surface => [
+        surface.start,
+        surface.end
+      ]);
+      return {
+        station: section.station,
+        pavementWidth: pavementOffsets.length >= 2
+          ? Math.max(...pavementOffsets) - Math.min(...pavementOffsets)
+          : null,
+        laneCount,
+        laneWidths: laneSurfaces.map(surface => surface.width),
+        materialLabels: surfaces.map(surface => surface.label)
+      };
+    })
+    .filter(Boolean);
+  const median = values => {
+    const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+    if (!sorted.length) return null;
+    const middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2
+      ? sorted[middle]
+      : (sorted[middle - 1] + sorted[middle]) / 2;
+  };
+  const laneCounts = sections
+    .map(section => section.laneCount)
+    .filter(Number.isInteger);
+  const laneCountFrequencies = new Map();
+  laneCounts.forEach(count => {
+    laneCountFrequencies.set(count, (laneCountFrequencies.get(count) || 0) + 1);
+  });
+  const rankedLaneCounts = Array.from(laneCountFrequencies.entries())
+    .sort((first, second) => second[1] - first[1]);
+  return {
+    sections,
+    pavementWidthMeters: median(sections.map(section => section.pavementWidth)),
+    laneWidthMeters: median(sections.flatMap(section => section.laneWidths)),
+    explicitLaneCount: rankedLaneCounts.length &&
+      (rankedLaneCounts.length === 1 ||
+        rankedLaneCounts[0][1] > rankedLaneCounts[1][1])
+      ? rankedLaneCounts[0][0]
+      : null,
+    laneCountChanges: rankedLaneCounts.length > 1
+  };
+}
+
+function updateTrafficNormativeSummary(path = activePath) {
+  const summary = $('trafficNormativeSummary');
+  if (!summary) return;
+  summary.dataset.status = 'unverified';
+  if (!activeAlignment) {
+    summary.textContent = 'Carga un alineamiento LandXML para analizar superficies, velocidades y secciones.';
+    return;
+  }
+
+  const evidence = trafficSectionEvidence();
+  const materialLabels = evidence.sections
+    .flatMap(section => section.materialLabels)
+    .join(' ');
+  const fileLabel = `${activeAlignment.name || ''} ${materialLabels}`;
+  const mentionsDg2018 = /DG[\s_-]?2018/i.test(fileLabel);
+  const mentionsUnpavedRoad = /no\s*paviment|afirmad|grava|ripio|trocha|unpaved|gravel/i
+    .test(materialLabels);
+  const hasPavedSurface = evidence.sections.some(section =>
+    section.materialLabels.some(isTrafficPavementSurfaceName)
+  );
+  const conflictingEvidence = mentionsDg2018 && mentionsUnpavedRoad;
+  const standard = conflictingEvidence
+    ? null
+    : ROAD_DESIGN_STANDARDS.find(candidate =>
+      mentionsUnpavedRoad
+        ? candidate.id === 'low-volume-unpaved'
+        : hasPavedSurface && candidate.id === 'dg-2018-paved'
+    );
+  const standardDescription = conflictingEvidence
+    ? 'El nombre menciona DG-2018, pero las superficies se describen como no pavimentadas; evidencia contradictoria, norma no determinable.'
+    : mentionsDg2018
+      ? `El nombre menciona DG-2018${standard ? ` y las superficies son compatibles con ${standard.label}` : ''}; esto no confirma la norma aplicada.`
+      : standard
+        ? `Referencia probable: ${standard.label}, inferida por los nombres de superficies; el archivo no identifica explícitamente la norma.`
+        : 'Normativa no determinable: el archivo no aporta una referencia explícita ni superficies clasificables.';
+
+  const speeds = Array.from(new Set(
+    (activeAlignment.designSpeeds || [])
+      .map(entry => entry.speed)
+      .filter(speed => Number.isFinite(speed) && speed > 0)
+  )).sort((first, second) => first - second);
+  if (!speeds.length && Number.isFinite(activeAlignment.designSpeed) &&
+    activeAlignment.designSpeed > 0) {
+    speeds.push(activeAlignment.designSpeed);
+  }
+  const speedDescription = speeds.length
+    ? `Velocidad(es) de diseño leída(s) del alineamiento: ${speeds.map(speed => `${speed} km/h`).join(', ')}.`
+    : 'Velocidad de diseño: no identificada en el alineamiento.';
+  const laneCountDescription = evidence.explicitLaneCount
+    ? `Carriles identificados por superficies: ${evidence.explicitLaneCount}${evidence.laneCountChanges ? ' (varían entre secciones)' : ''}.`
+    : 'Número de carriles: no identificable con certeza; las superficies no separan carriles por nombre.';
+  let laneWidthDescription = 'Ancho observado: no medible en secciones con superficies de pavimento identificables.';
+  if (evidence.laneWidthMeters) {
+    laneWidthDescription = `Ancho medio de superficie nombrada como carril: ${evidence.laneWidthMeters.toFixed(2)} m.`;
+  } else if (evidence.pavementWidthMeters) {
+    laneWidthDescription = `Ancho pavimentado medio: ${evidence.pavementWidthMeters.toFixed(2)} m.`;
+  }
+  if (evidence.pavementWidthMeters && evidence.explicitLaneCount) {
+    laneWidthDescription += ` Promedio geométrico por carril: ${(evidence.pavementWidthMeters / evidence.explicitLaneCount).toFixed(2)} m (no separa bermas ni sobreanchos).`;
+  }
+
+  const lines = [
+    `Normativa: ${standardDescription}`,
+    speedDescription,
+    laneCountDescription,
+    laneWidthDescription
+  ];
+  const roadGeometry = analyzeTrafficRoadSections(
+    activeAlignment.crossSections || []
+  );
+  const routeStations = (path || [])
+    .map(point => point.station)
+    .filter(Number.isFinite);
+  const routeStartStation = routeStations.length
+    ? Math.min(...routeStations)
+    : null;
+  const routeEndStation = routeStations.length
+    ? Math.max(...routeStations)
+    : null;
+  const hasRouteStations = Number.isFinite(routeStartStation) &&
+    Number.isFinite(routeEndStation);
+  const hasSectionCoverage = Number.isFinite(roadGeometry.coverageStartStation) &&
+    Number.isFinite(roadGeometry.coverageEndStation);
+  const missingRouteCoverage = hasRouteStations &&
+    (!hasSectionCoverage ||
+      routeStartStation < roadGeometry.coverageStartStation - 0.01 ||
+      routeEndStation > roadGeometry.coverageEndStation + 0.01);
+  const roadGeometryWarnings = [
+    roadGeometry.invalidStationCount
+      ? `${roadGeometry.invalidStationCount} sección(es) sin progresiva válida`
+      : '',
+    roadGeometry.missingPavementCount
+      ? `${roadGeometry.missingPavementCount} sin superficie de pavimento identificable`
+      : '',
+    roadGeometry.invalidPavementCount
+      ? `${roadGeometry.invalidPavementCount} con puntos de pavimento inválidos`
+      : '',
+    roadGeometry.duplicateStationCount
+      ? `${roadGeometry.duplicateStationCount} progresiva(s) duplicada(s)`
+      : '',
+    roadGeometry.unusualGapCount
+      ? `${roadGeometry.unusualGapCount} intervalo(s) anómalamente amplio(s)`
+      : '',
+    missingRouteCoverage
+      ? 'la cobertura no abarca todo el recorrido'
+      : ''
+  ].filter(Boolean);
+  const roadGeometryDescription = roadGeometry.validSectionCount >= 2
+    ? `Geometría de pavimento: ${roadGeometry.validSectionCount}/${roadGeometry.sourceSectionCount} secciones válidas; cobertura ${roadGeometry.coverageStartStation.toFixed(2)}–${roadGeometry.coverageEndStation.toFixed(2)} m${Number.isFinite(roadGeometry.largestGapMeters) ? `; intervalo máximo ${roadGeometry.largestGapMeters.toFixed(2)} m` : ''}${roadGeometryWarnings.length ? `; revisar: ${roadGeometryWarnings.join('; ')}` : '; sin anomalías detectadas en esta revisión'}.`
+    : Number.isFinite(Number(corridorMesh?.userData?.markingData?.width)) &&
+      Number(corridorMesh.userData.markingData.width) > 0
+      ? `Geometría de pavimento: sin secciones transversales suficientes; ancho de corredor generado ${Number(corridorMesh.userData.markingData.width).toFixed(2)} m, sin validación de bordes por progresiva.`
+      : `Geometría de pavimento: no verificable; solo ${roadGeometry.validSectionCount} sección(es) con límites válidos.`;
+  lines.push(roadGeometryDescription);
+  if (standard?.id === 'dg-2018-paved') {
+    const laneWidths = standard.laneWidthsMeters;
+    lines.push(`Referencia ${standard.laneWidthReference}: anchos de carril de ${laneWidths.map(width => `${width.toFixed(2)} m`).join(', ')}. El archivo no basta para escoger cuál corresponde a la categoría de vía.`);
+    if (Number.isFinite(evidence.laneWidthMeters) &&
+      evidence.laneWidthMeters < Math.min(...laneWidths) - 0.05) {
+      lines.push(`El ancho de carril observado (${evidence.laneWidthMeters.toFixed(2)} m) está por debajo del menor valor de referencia; revisar la sección y la categoría antes de concluir incumplimiento.`);
+    }
+  } else if (standard?.id === 'low-volume-unpaved') {
+    lines.push('El ancho normativo específico no se infiere automáticamente sin la categoría y condiciones de diseño de la vía.');
+  }
+
+  if (path?.length >= 2 && standard) {
+    const samples = getAlignmentNormativeSamples(path);
+    if (samples.length) {
+      const reports = standard.profiles.map(profile => ({
+        profile,
+        report: evaluateNormativeRadiusCompliance(samples, profile)
+      }));
+      const compatibleProfiles = reports
+        .filter(result => result.report.status === 'pass')
+        .map(result => result.profile.label);
+      if (reports.every(result => result.report.status === 'no-curves')) {
+        lines.push('No se detectaron curvas para comparar con las tablas de radios.');
+      } else if (compatibleProfiles.length === 1) {
+        lines.push(`Radios geométricos compatibles con el perfil ${compatibleProfiles[0]}; esto no confirma que se haya usado esa condición de diseño.`);
+      } else if (compatibleProfiles.length > 1) {
+        lines.push(`Radios geométricos compatibles con ${compatibleProfiles.length} perfiles tabulados; no es posible distinguir la condición aplicada.`);
+      } else if (reports.some(result => result.report.status === 'fail')) {
+        lines.push('Ningún perfil evaluado resulta compatible con todos los radios de los datos disponibles; esto no determina qué norma se aplicó.');
+      } else {
+        lines.push('Radios: no verificables automáticamente porque faltan velocidades válidas o están fuera del rango tabulado.');
+      }
+    }
+  }
+
+  const vehicleExamples = trafficVehicles.slice(0, 4).map(({ group }) => {
+    const dynamics = group.userData.dynamicsParameters;
+    if (!Number.isFinite(dynamics?.wheelbaseMeters)) return null;
+    const source = dynamics.wheelbaseSource === 'measured-wheel-contacts'
+      ? 'medida entre contactos de ejes'
+      : dynamics.wheelbaseSource === 'configured'
+        ? 'configurada'
+        : 'estimada por longitud del modelo';
+    return `${group.name || 'Vehículo'}: batalla ${dynamics.wheelbaseMeters.toFixed(2)} m (${source})`;
+  }).filter(Boolean);
+  lines.push(vehicleExamples.length
+    ? `Vehículos cargados: ${vehicleExamples.join('; ')}${trafficVehicles.length > 4 ? '; …' : ''}.`
+    : 'Vehículos de referencia: agrega vehículos para mostrar la batalla medida, configurada o estimada.');
+  lines.push('La batalla del modelo no se equipara automáticamente a una clase DG-2018; el catálogo disponible no contiene una tabla comparable de distancias entre ejes.');
+  lines.push('Sobreancho: no se calcula sin una medida verificada desde el eje posterior hasta el frente del vehículo; no se sustituye por la batalla.');
+  lines.push('Estimación informativa; no reemplaza la revisión del expediente ni certifica cumplimiento normativo.');
+  summary.textContent = lines.join('\n');
+}
+
 function renderTrafficConfigList() {
   const list = $('trafficConfigList');
   if (!list) return;
   list.replaceChildren();
+  automaticManeuverReports = trafficVehicles
+    .filter(({ group }) => group.userData.turnFeasibility)
+    .map(({ group }) => ({
+      vehicleId: group.userData.trafficCameraId,
+      label: group.name,
+      stationMeters: group.userData.turnFeasibility.automaticManeuver?.stationMeters ?? null,
+      classification: group.userData.turnFeasibility.automaticManeuver?.classification ?? 'requiere-verificacion-manual',
+      reversals: group.userData.turnFeasibility.automaticManeuver?.reversals ?? 0,
+      requiresOpposingLane: group.userData.turnFeasibility.automaticManeuver?.requiresOpposingLane ?? false,
+      minimumClearanceMeters: group.userData.turnFeasibility.minimumClearanceMeters ?? null
+    }));
   if (!trafficConfigs.length) {
     list.textContent = 'Sin vehículos. Agrega un grupo para iniciar el tráfico.';
+    if (automaticManeuverReports.length) {
+      const saved = document.createElement('small');
+      saved.className = 'vehicle-speed-note';
+      saved.textContent =
+        `Análisis automático guardado: ${automaticManeuverReports.length} reporte(s). ` +
+        automaticManeuverReports.slice(0, 5).map(report =>
+          `${report.label}${Number.isFinite(report.stationMeters) ? ` cerca de ${formatStation(report.stationMeters)}` : ''}: ${report.classification}`
+        ).join('; ');
+      list.append(saved);
+    }
     return;
   }
   trafficConfigs.forEach((config, index) => {
@@ -7247,6 +9890,164 @@ function renderTrafficConfigList() {
       ? `; ${individualSpeedCount} velocidad(es) individual(es)`
       : '';
     description.textContent = `${config.count} × ${config.typeLabel} desde ${config.station.toFixed(2)} m${directionDescription}; separación ${config.spacing.toFixed(1)} m; velocidad ${speedDescription}${individualSpeedDescription}; color ${colorDescription}`;
+    const configuredGroups = trafficVehicles
+      .filter(({ group }) => group.userData.trafficConfigIndex === index)
+      .map(({ group }) => group);
+    const configuredVehicles = configuredGroups
+      .map(group => group.userData.turnFeasibility)
+      .filter(Boolean);
+    if (configuredVehicles.length) {
+      const failures = configuredVehicles.filter(result => result.status === 'fail');
+      const unverified = configuredVehicles.filter(result => result.status === 'unverified');
+      const result = document.createElement('small');
+      result.className = 'traffic-turn-feasibility';
+      let message;
+      if (failures.length) {
+        const reasons = [];
+        if (failures.some(item =>
+          item.reasons.includes('steering-limit')
+        )) {
+          const steeringFailure = failures.find(item =>
+            item.reasons.includes('steering-limit')
+          );
+          reasons.push(
+            `requiere ${(steeringFailure.maximumRequiredSteeringAngleRadians * 180 / Math.PI).toFixed(1)}° y permite ${(steeringFailure.maximumSteeringAngleRadians * 180 / Math.PI).toFixed(1)}°`
+          );
+        }
+        if (failures.some(item =>
+          item.reasons.includes('lateral-acceleration-limit')
+        )) {
+          const accelerationFailure = failures.find(item =>
+            item.reasons.includes('lateral-acceleration-limit')
+          );
+          reasons.push(
+            `aceleración lateral ${accelerationFailure.maximumRequiredLateralAccelerationMps2.toFixed(2)} m/s² / límite ${accelerationFailure.maximumLateralAccelerationMps2.toFixed(2)} m/s²`
+          );
+        }
+        if (failures.some(item =>
+          item.reasons.includes('swept-envelope-outside-pavement')
+        )) {
+          reasons.push('la envolvente sale del pavimento');
+        }
+        const failureStations = failures.flatMap(item => [
+          item.steeringLimitStationMeters,
+          item.lateralAccelerationLimitStationMeters,
+          item.envelopeLimitStationMeters
+        ]).filter(Number.isFinite);
+        const firstFailureStation = failureStations.length
+          ? Math.min(...failureStations)
+          : null;
+        message = `Giro estimado: NO APTO (${failures.length}/${configuredVehicles.length}); ${reasons.join(' y ')}`;
+        if (Number.isFinite(firstFailureStation)) {
+          message += ` cerca de la progresiva ${firstFailureStation.toFixed(1)} m`;
+        }
+      } else if (unverified.length) {
+        message = `Giro estimado: NO VERIFICABLE (${unverified.length}/${configuredVehicles.length}); faltan límites de pavimento en parte de la ruta`;
+      } else {
+        const clearances = configuredVehicles
+          .map(item => item.minimumClearanceMeters)
+          .filter(Number.isFinite);
+        const minimumClearance = clearances.length
+          ? Math.min(...clearances)
+          : null;
+        const maximumRequiredAngle = Math.max(
+          ...configuredVehicles.map(item =>
+            item.maximumRequiredSteeringAngleRadians
+          )
+        );
+        const maximumAllowedAngle = Math.min(
+          ...configuredVehicles.map(item =>
+            item.maximumSteeringAngleRadians
+          )
+        );
+        message = `Giro estimado: APTO en la ruta; ángulo requerido ${(maximumRequiredAngle * 180 / Math.PI).toFixed(1)}° / límite ${(maximumAllowedAngle * 180 / Math.PI).toFixed(1)}°`;
+        if (Number.isFinite(minimumClearance)) {
+          message += `; holgura mínima ${minimumClearance.toFixed(2)} m`;
+        }
+      }
+      if (unverified.length && failures.length) {
+        message += `; ${unverified.length} vehículo(s) sin verificar`;
+      }
+      const automaticPlans = configuredVehicles
+        .map(item => item.automaticManeuver)
+        .filter(Boolean);
+      if (automaticPlans.length) {
+        const plan = automaticPlans.find(item => item.classification !== 'apto-sin-maniobra') ||
+          automaticPlans[0];
+        if (plan.classification === 'aptitud-condicionada-multi-movimiento') {
+          message += `; maniobra automática: ${plan.reversals} retrocesos sugeridos`;
+          if (Number.isFinite(plan.stationMeters)) {
+            message += ` cerca de Km ${formatStation(plan.stationMeters).replace(/^Km /, '')}`;
+          }
+          message += plan.requiresOpposingLane
+            ? '; requiere carril contrario libre'
+            : '';
+        } else if (plan.classification === 'apto-sin-maniobra') {
+          message += '; maniobra automática: recorrido continuo';
+        } else {
+          message += '; maniobra automática: verificar manualmente';
+        }
+      }
+      const hasEstimatedWheelbase = configuredVehicles.some(item =>
+        item.wheelbaseSource === 'estimated-from-length'
+      );
+      const hasConfiguredWheelbase = configuredVehicles.some(item =>
+        item.wheelbaseSource === 'configured'
+      );
+      message += hasEstimatedWheelbase
+        ? '; batalla estimada'
+        : hasConfiguredWheelbase
+          ? '; batalla configurada'
+          : '; batalla detectada en modelo 3D';
+      result.dataset.status = failures.length
+        ? 'fail'
+        : unverified.length
+          ? 'unverified'
+          : 'pass';
+      result.textContent = message;
+      description.append(document.createElement('br'), result);
+    }
+    const geometryAssessment = configuredGroups
+      .map(group => group.userData.geometryAssessment)
+      .find(assessment => assessment?.requiresCalibration) ||
+      configuredGroups[0]?.userData.geometryAssessment;
+    if (geometryAssessment) {
+      const geometryResult = document.createElement('small');
+      geometryResult.className = 'traffic-vehicle-geometry';
+      geometryResult.dataset.status = geometryAssessment.requiresCalibration
+        ? 'calibration-required'
+        : 'verified';
+      const dimensions = configuredGroups[0].userData.dimensions;
+      const dynamics = configuredGroups[0].userData.dynamicsParameters;
+      const contactDescription =
+        `${geometryAssessment.measuredWheelContactCount}/${geometryAssessment.requiredWheelContactCount} contactos detectados`;
+      const wheelbaseSource = dynamics.wheelbaseSource === 'measured-wheel-contacts'
+        ? 'medida'
+        : dynamics.wheelbaseSource === 'configured'
+          ? 'configurada'
+          : 'estimada';
+      const overhangDescription =
+        Number.isFinite(geometryAssessment.frontOverhangMeters) &&
+        Number.isFinite(geometryAssessment.rearOverhangMeters)
+          ? `; voladizos delantero/trasero aprox. ${Math.max(0, geometryAssessment.frontOverhangMeters).toFixed(2)}/${Math.max(0, geometryAssessment.rearOverhangMeters).toFixed(2)} m`
+          : '';
+      const warningDescriptions = {
+        'wheel-contacts-incomplete': 'faltan contactos de rueda medidos',
+        'wheelbase-estimated': 'batalla estimada por longitud',
+        'wheelbase-unverified': 'batalla sin fuente verificada',
+        'axle-positions-unavailable': 'no se pudieron inferir ambos ejes',
+        'axle-outside-envelope': 'un eje queda fuera del largo configurado'
+      };
+      const warningDescription = geometryAssessment.warnings
+        .map(warning => warningDescriptions[warning] || warning)
+        .join('; ');
+      geometryResult.textContent =
+        `Geometría: ${dimensions.width.toFixed(2)} × ${dimensions.length.toFixed(2)} × ${dimensions.height.toFixed(2)} m (ancho × largo × alto, dimensiones de referencia configuradas); ${contactDescription}; batalla ${dynamics.wheelbaseMeters.toFixed(2)} m ${wheelbaseSource}${overhangDescription}.` +
+        (geometryAssessment.requiresCalibration
+          ? ` REQUIERE CALIBRACIÓN: ${warningDescription}.`
+          : '');
+      description.append(document.createElement('br'), geometryResult);
+    }
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = 'Quitar';
@@ -7299,7 +10100,7 @@ function updateTrafficSpeedControls() {
 
 function updateTrafficDrivingMode() {
   const selector = $('trafficDrivingMode');
-  if (!['kinematic', 'assisted'].includes(selector.value)) {
+  if (!['kinematic', 'assisted', 'dynamic', 'steered', 'manual-maneuver'].includes(selector.value)) {
     selector.value = trafficSimulationMode;
     return;
   }
@@ -7310,8 +10111,42 @@ function updateTrafficDrivingMode() {
   }
 
   trafficSimulationMode = selector.value;
+  manualThrottleInput = 0;
+  manualSteeringInput = 0;
   trafficVehicles.forEach(({ group }) => {
-    const speedMps = trafficSimulationMode === 'assisted'
+    delete group.userData.retreatPlan;
+    delete group.userData.retreatBayOffsetMeters;
+    delete group.userData.steeringLimitStopNotified;
+    delete group.userData.trajectorySafetyStop;
+    delete group.userData.trajectorySafetyStopNotified;
+    delete group.userData.trajectoryBodyEnvelopeDiagnostic;
+    group.userData.trafficTravelSign = 1;
+    if (trafficSimulationMode === 'dynamic') {
+      group.userData.vehicleDynamics = createVehicleDynamicsState();
+    }
+    if (trafficSimulationMode === 'steered' || trafficSimulationMode === 'manual-maneuver') {
+      const rearAxleOffset = group.userData.rearAxleOffset || { x: 0, z: 0 };
+      const rearAxleWorldPosition = new THREE.Vector3(
+        rearAxleOffset.x,
+        0,
+        rearAxleOffset.z
+      )
+        .applyAxisAngle(new THREE.Vector3(0, 1, 0), group.rotation.y)
+        .add(group.position);
+      group.userData.steeredVehicleState = initializeSteeredVehicleWheelAngle(
+        group,
+        createSteeredVehicleState(
+          rearAxleWorldPosition.x,
+          rearAxleWorldPosition.z,
+          Math.atan2(-Math.sin(group.rotation.y), -Math.cos(group.rotation.y))
+        )
+      );
+      group.userData.trajectoryStatus = 'pending';
+    } else {
+      delete group.userData.steeredVehicleState;
+      delete group.userData.trajectoryStatus;
+    }
+    const speedMps = trafficSimulationMode !== 'kinematic'
       ? 0
       : trafficSpeedAtProgress(group, activePath, group.userData.progress);
     group.userData.simulationSpeedMps = speedMps;
@@ -7319,14 +10154,24 @@ function updateTrafficDrivingMode() {
     group.userData.speed = group.userData.pathLength > 0
       ? speedMps / group.userData.pathLength * group.userData.direction
       : 0;
+    updateTrafficVehiclePosition(group);
   });
   const followedVehicle = trafficCameraMode !== 'none'
     ? getTrafficCameraVehicle()
     : trafficVehicles[0]?.group;
   if (followedVehicle) updateActiveVehicleInfo(followedVehicle);
-  setStatus(trafficSimulationMode === 'assisted'
-    ? 'Prueba activada: cambios progresivos de velocidad y frenado anticipado en curvas.'
-    : 'Movimiento directo activado con cambios progresivos de velocidad.');
+  const modeStatus = {
+    kinematic: 'Movimiento directo activado con cambios progresivos de velocidad.',
+    assisted: 'Conducción gradual activada; usa zonas de cruce verificadas cuando sea necesario ceder el paso.',
+    dynamic: 'Dinámica vehicular experimental activada: respuesta lateral y de guiñada simplificada.',
+    steered: 'Trayectoria por dirección activada; ante un encuentro sin paso, busca una plazoleta verificada para retroceder.',
+    'manual-maneuver': 'Prueba manual activada: W/S avanza o retrocede y A/D controla el giro.'
+  };
+  document.body.classList.toggle(
+    'manual-maneuver-active',
+    trafficSimulationMode === 'manual-maneuver'
+  );
+  setStatus(modeStatus[trafficSimulationMode]);
 }
 
 function getPathStationRange(path) {
@@ -7375,7 +10220,7 @@ function renderVehiclePlacementOffsetInputs() {
   if (!Number.isInteger(count) || count < 1 || count > 30) return;
   for (let index = 0; index < count; index++) {
     if (!vehiclePlacementDrafts[index]) {
-      vehiclePlacementDrafts[index] = { height: '0', lane: '0' };
+      vehiclePlacementDrafts[index] = { height: '0', lane: '' };
     }
   }
 
@@ -7401,6 +10246,7 @@ function renderVehiclePlacementOffsetInputs() {
       input.max = String(max);
       input.step = '0.01';
       input.value = vehiclePlacementDrafts[index][axis];
+      if (axis === 'lane') input.placeholder = 'Automático';
       input.dataset.offsetAxis = axis;
       input.setAttribute('aria-label', `${labelText} del vehículo ${index + 1}`);
       label.append(input);
@@ -7416,6 +10262,9 @@ function addTrafficConfig() {
   const type = $('vehicleType').value;
   const placement = $('vehiclePlacement').value;
   const speedMode = $('vehicleSpeedMode').value;
+  const cockpitSide = $('vehicleCockpitSide')?.value === 'right'
+    ? 'right'
+    : 'left';
   const speedKmh = Number.parseFloat($('vehicleSpeed').value);
   const designSpeedKmh = getAlignmentDesignSpeedKmh();
   const maxConfiguredSpeedKmh = 180;
@@ -7428,7 +10277,9 @@ function addTrafficConfig() {
     $('vehiclePlacementOffsetList').querySelectorAll('.vehicle-offset-entry')
   ).map(entry => ({
     height: Number.parseFloat(entry.querySelector('[data-offset-axis="height"]').value),
-    lane: Number.parseFloat(entry.querySelector('[data-offset-axis="lane"]').value)
+    lane: entry.querySelector('[data-offset-axis="lane"]').value.trim() === ''
+      ? null
+      : Number.parseFloat(entry.querySelector('[data-offset-axis="lane"]').value)
   }));
   const color = selectedColor === 'default' ? null : Number.parseInt(selectedColor.slice(1), 16);
   const spec = trafficVehicleSpecs[type];
@@ -7456,9 +10307,10 @@ function addTrafficConfig() {
   }
   if (placementOffsets.length !== count || placementOffsets.some(offset =>
     !Number.isFinite(offset.height) || offset.height < -20 || offset.height > 20 ||
-    !Number.isFinite(offset.lane) || offset.lane < -50 || offset.lane > 50
+    (offset.lane !== null &&
+      (!Number.isFinite(offset.lane) || offset.lane < -50 || offset.lane > 50))
   )) {
-    setStatus('Define para cada vehículo una altura entre -20 y 20 m y un desplazamiento lateral entre -50 y 50 m.');
+    setStatus('Define para cada vehículo una altura entre -20 y 20 m y, si lo deseas, un desplazamiento lateral absoluto entre -50 y 50 m.');
     return;
   }
   const stationRange = getPathStationRange(activePath);
@@ -7495,12 +10347,15 @@ function addTrafficConfig() {
   const laneOffsets = {};
   for (let index = 0; index < count; index++) {
     heightOffsets[index] = placementOffsets[index].height;
-    laneOffsets[index] = placementOffsets[index].lane;
+    if (Number.isFinite(placementOffsets[index].lane)) {
+      laneOffsets[index] = placementOffsets[index].lane;
+    }
   }
   trafficConfigs.push({
     type,
     typeLabel: spec.label,
     placement,
+    cockpitSide,
     count,
     station,
     spacing,
@@ -7510,6 +10365,7 @@ function addTrafficConfig() {
     colorLabel: selectedColorLabel,
     heightOffsets,
     laneOffsets,
+    laneOffsetMode: 'absolute-from-axis',
     speedOverrides: {}
   });
   renderTrafficConfigList();
@@ -7529,10 +10385,15 @@ async function createTraffic(path) {
   const buildId = ++trafficBuildId;
   if (!path || path.length < 2) {
     if (trafficVehicleSelectionFor(selectedObject)) clearSelection();
-    trafficVehicles.forEach(({ group }) => scene.remove(group));
+    trafficVehicles.forEach(({ group }) => {
+      nightVehicleLightGroups.delete(group);
+      scene.remove(group);
+    });
     trafficVehicles = [];
+    updateTrafficPassingBayHint();
     trafficCameraInitialized = false;
     renderTrafficCameraTargets();
+    updateTrafficNormativeSummary(path);
     if (trafficCameraMode !== 'none') setTrafficCameraMode('none', false);
     return;
   }
@@ -7541,6 +10402,7 @@ async function createTraffic(path) {
   const nominalMetersPerSecond = designSpeedKmh / 3.6;
   let routeLength = 0;
   for (let i = 1; i < path.length; i++) routeLength += path[i].distanceTo(path[i - 1]);
+  const turnFeasibilityCache = new Map();
   const stationInput = $('vehicleStation');
   if (stationInput && stationInput.dataset.userSet !== 'true') {
     const stationRange = getPathStationRange(path);
@@ -7603,7 +10465,10 @@ async function createTraffic(path) {
   }
   if (buildId !== trafficBuildId) return;
   if (trafficVehicleSelectionFor(selectedObject)) clearSelection();
-  trafficVehicles.forEach(({ group }) => scene.remove(group));
+  trafficVehicles.forEach(({ group }) => {
+    nightVehicleLightGroups.delete(group);
+    scene.remove(group);
+  });
   trafficVehicles = [];
   trafficCameraInitialized = false;
   const paintMaterialNamesByType = {
@@ -7664,15 +10529,35 @@ async function createTraffic(path) {
       group.userData.trafficModelLabel = spec.label;
       group.userData.trafficType = config.type;
       group.userData.trafficColor = vehicleColor;
+      group.userData.cockpitSide =
+        config.cockpitSide === 'right' ? 'right' : 'left';
       group.userData.trafficConfigIndex = trafficConfigs.indexOf(config);
       group.userData.trafficVehicleIndex = index;
+      group.userData.cockpitSide = config.cockpitSide === 'right'
+        ? 'right'
+        : 'left';
+      const cockpitEye = new THREE.Object3D();
+      cockpitEye.name = 'cockpit-eye';
+      cockpitEye.userData.cockpitRole = 'driver-seat';
+      cockpitEye.position.set(
+        (group.userData.cockpitSide === 'right' ? 1 : -1) *
+          spec.dimensions.width * 0.22,
+        spec.dimensions.height * 0.78,
+        -spec.dimensions.length * 0.34
+      );
+      group.add(cockpitEye);
+      const cockpitSteering = new THREE.Object3D();
+      cockpitSteering.name = 'cockpit-steering';
+      cockpitSteering.userData.cockpitRole = 'driver-wheel';
+      cockpitSteering.position.set(
+        cockpitEye.position.x,
+        spec.dimensions.height * 0.67,
+        -spec.dimensions.length * 0.41
+      );
+      group.add(cockpitSteering);
       group.userData.trafficCameraId = `${group.userData.trafficConfigIndex}:${index}`;
       group.userData.dimensions = { ...spec.dimensions };
-      const steeringLookahead = trafficModelAssets[config.type]?.steeringLookaheadDistance;
-      group.userData.curvatureProbeDistance =
-        Number.isFinite(steeringLookahead) && steeringLookahead > 0
-          ? steeringLookahead
-          : THREE.MathUtils.clamp(routeLength * 0.003, 2, 8);
+      group.userData.vehicleDynamics = createVehicleDynamicsState();
       group.userData.trafficWheels = collectTrafficWheelObjects(group, config.type);
       addPickupRearFastenerAccents(group, config.type);
       group.userData.wheelContacts = getVehicleWheelContacts(
@@ -7680,11 +10565,65 @@ async function createTraffic(path) {
         config.type,
         group.userData.trafficWheels
       );
+      group.userData.rearAxleOffset = trafficModelAssets[config.type]?.trackAnimation
+        ? { x: 0, z: 0 }
+        : getVehicleRearAxleOffset(group.userData.wheelContacts);
       const minimumWheelContactCount = trafficModelAssets[config.type]?.wheelContactCount ||
         trafficModelAssets[config.type]?.wheelCount || 4;
+      const measuredWheelContactCount =
+        group.userData.trafficWheels.filter(wheel => wheel.contact).length;
       group.userData.measuredWheelContacts =
-        group.userData.trafficWheels.filter(wheel => wheel.contact).length >=
+        measuredWheelContactCount >=
         minimumWheelContactCount;
+      group.userData.dynamicsParameters = trafficVehicleDynamicsParameters(
+        spec.dimensions,
+        trafficModelAssets[config.type],
+        measuredTrafficVehicleWheelbase(group)
+      );
+      const requestedProbeDistance =
+        trafficModelAssets[config.type]?.curvatureProbeDistance;
+      group.userData.curvatureProbeDistance =
+        Number.isFinite(requestedProbeDistance) && requestedProbeDistance > 0
+          ? THREE.MathUtils.clamp(requestedProbeDistance, 2, 5)
+          : trafficCurvatureProbeDistanceMeters(
+            group.userData.dynamicsParameters.wheelbaseMeters,
+            spec.dimensions.length
+          );
+      const measuredWheelContacts = group.userData.trafficWheels
+        .filter(wheel => wheel.contact)
+        .map(wheel => ({ ...wheel.contact, steerable: wheel.steerable }));
+      const frontAxleContacts = measuredWheelContacts
+        .filter(contact => contact.steerable && Number.isFinite(contact.z));
+      const frontAxleZ = frontAxleContacts.length
+        ? frontAxleContacts.reduce((sum, contact) => sum + contact.z, 0) /
+          frontAxleContacts.length
+        : null;
+      const rearAxleContacts = Number.isFinite(frontAxleZ)
+        ? measuredWheelContacts.filter(contact =>
+          Number.isFinite(contact.z) && Math.abs(contact.z - frontAxleZ) > 0.35
+        )
+        : [];
+      const rearmostContactZ = rearAxleContacts.length
+        ? Math.max(...rearAxleContacts.map(contact => contact.z))
+        : null;
+      const rearAxleSideContacts = Number.isFinite(rearmostContactZ)
+        ? rearAxleContacts.filter(contact =>
+          rearmostContactZ - contact.z <= 0.35
+        )
+        : [];
+      const rearAxleZ = rearAxleSideContacts.length
+        ? rearAxleSideContacts.reduce((sum, contact) => sum + contact.z, 0) /
+          rearAxleSideContacts.length
+        : null;
+      group.userData.geometryAssessment = assessTrafficVehicleGeometry({
+        dimensions: group.userData.dimensions,
+        measuredWheelContactCount,
+        requiredWheelContactCount: minimumWheelContactCount,
+        wheelbaseMeters: group.userData.dynamicsParameters.wheelbaseMeters,
+        wheelbaseSource: group.userData.dynamicsParameters.wheelbaseSource,
+        frontAxleZ,
+        rearAxleZ
+      });
       group.userData.pathLength = routeLength;
       group.userData.roadHalfWidth = group.userData.dimensions.width / 2;
       if (
@@ -7705,7 +10644,7 @@ async function createTraffic(path) {
       configureTrackAnimation(group, trafficModelAssets[config.type]?.trackAnimation);
       const laneOffset = config.laneOffsets?.[index];
       const heightOffset = config.heightOffsets?.[index];
-      group.userData.lane = Number.isFinite(laneOffset) ? laneOffset : 0;
+      group.userData.lane = Number.isFinite(laneOffset) ? laneOffset : null;
       group.userData.heightOffset = Number.isFinite(heightOffset) ? heightOffset : 0;
       group.userData.progress = progress.progress;
       group.userData.configuredProgress = progress.progress;
@@ -7717,8 +10656,9 @@ async function createTraffic(path) {
       group.userData.maximumAccelerationMps2 =
         spec.dimensions.length >= 8 ? 0.9 : 1.8;
       group.userData.comfortableDecelerationMps2 = 2.5;
+      group.userData.trafficTravelSign = 1;
       group.userData.simulationSpeedMps =
-        trafficSimulationMode === 'assisted'
+        trafficSimulationMode !== 'kinematic'
           ? 0
           : trafficSpeedAtProgress(group, path, progress.progress);
       group.userData.speed = routeLength > 0
@@ -7727,7 +10667,28 @@ async function createTraffic(path) {
       group.userData.realSpeedKmh = group.userData.simulationSpeedMps * 3.6;
       group.userData.loop = config.placement !== 'end';
       group.userData.configuredStation = configuredStation;
+      const dynamicsParameters = group.userData.dynamicsParameters;
+      const turnFeasibilityKey = JSON.stringify([
+        config.type,
+        direction,
+        group.userData.lane,
+        group.userData.dimensions.length,
+        group.userData.dimensions.width,
+        dynamicsParameters.wheelbaseMeters,
+        dynamicsParameters.maximumSteeringAngleRadians,
+        group.userData.curvatureProbeDistance
+      ]);
+      if (!turnFeasibilityCache.has(turnFeasibilityKey)) {
+        turnFeasibilityCache.set(
+          turnFeasibilityKey,
+          analyzeTrafficVehicleTurnFeasibility(path, group)
+        );
+      }
+      group.userData.turnFeasibility =
+        turnFeasibilityCache.get(turnFeasibilityKey);
+      addTrafficNightHeadlights(group);
       scene.add(group);
+      applyNightLightingToObject(group);
       trafficVehicles.push({ group });
       const positioned = updateTrafficVehiclePosition(group);
       if (positioned && trafficVehicles.length === 1) {
@@ -7735,6 +10696,7 @@ async function createTraffic(path) {
       }
     }
   });
+  updateNightLightSources();
   renderTrafficCameraTargets();
   const originInfo = $('coordinateOrigin');
   if (originInfo) {
@@ -7744,6 +10706,7 @@ async function createTraffic(path) {
   if (!trafficVehicles.length && trafficCameraMode !== 'none') {
     setTrafficCameraMode('none', false);
   }
+  updateTrafficPassingBayHint();
   setStatus(vehicleModelErrors.length
     ? `Tráfico actualizado con errores. No se cargaron: ${vehicleModelErrors.join('; ')}`
     : `Tráfico actualizado: ${trafficVehicles.length} vehículo(s).`);
@@ -7751,6 +10714,7 @@ async function createTraffic(path) {
     ? `Error al cargar: ${vehicleModelErrors.join('; ')}`
     : '';
   renderTrafficConfigList();
+  updateTrafficNormativeSummary(path);
 }
 
 function getRoadSurfaceHeight(x, z, fallbackY) {
@@ -7776,14 +10740,528 @@ function getRoadSurfaceHeight(x, z, fallbackY) {
   };
   const componentHeight = highestHit(componentTargets);
   if (Number.isFinite(componentHeight)) return componentHeight;
-
   const corridorHeight = corridorMesh ? highestHit([corridorMesh]) : null;
   return Number.isFinite(corridorHeight) ? corridorHeight : fallbackY;
 }
 
+function resetManualManeuverVehicle(group) {
+  if (!group) return;
+  manualThrottleInput = 0;
+  manualSteeringInput = 0;
+  const start = pathProgressAtStation(
+    activePath,
+    group.userData.configuredStation
+  );
+  if (!start) return;
+  group.userData.progress = start.progress;
+  delete group.userData.steeredVehicleState;
+  delete group.userData.manualManeuverThrottle;
+  delete group.userData.manualManeuverStats;
+  updateTrafficVehiclePosition(group, 0);
+  const status = $('manualManeuverStatus');
+  if (status) {
+    status.textContent =
+      'Reiniciado · Progresiva inicial · retrocesos 0 · holgura mínima --';
+  }
+  const dockStatus = $('manualManeuverDockStatus');
+  if (dockStatus) dockStatus.textContent = 'Reiniciado';
+  updateActiveVehicleInfo(group);
+  publishVehicleMonitorState(performance.now());
+}
+
+function updateManualManeuverVehicle(group, deltaSeconds) {
+  let state = group.userData.steeredVehicleState;
+  if (!state) {
+    const sample = getPathSample(
+      activePath,
+      group.userData.progress,
+      group.userData.curvatureProbeDistance
+    );
+    if (!sample) return;
+    const rearAxleProgress = trafficRearAxleProgress(
+      group,
+      group.userData.progress
+    );
+    const target = trafficRouteTargetAtProgress(group, rearAxleProgress) || {
+      x: sample.position.x,
+      z: sample.position.z
+    };
+    state = createSteeredVehicleState(
+      target.x,
+      target.z,
+      Math.atan2(
+        sample.tangent.x * (group.userData.direction || 1),
+        sample.tangent.z * (group.userData.direction || 1)
+      )
+    );
+  }
+
+  const throttleInput =
+    manualThrottleInput ||
+    (Number(keys['KeyW']) - Number(keys['KeyS']));
+  const steeringInput =
+    manualSteeringInput ||
+    (Number(keys['KeyA']) - Number(keys['KeyD']));
+  const dynamics = group.userData.dynamicsParameters || {};
+  const wheelbaseMeters = Number.isFinite(dynamics.wheelbaseMeters)
+    ? dynamics.wheelbaseMeters
+    : 6.46;
+  const maximumSteeringAngleRadians = Number.isFinite(dynamics.maximumSteeringAngleRadians)
+    ? dynamics.maximumSteeringAngleRadians
+    : 26 * Math.PI / 180;
+  const next = stepManualManeuverSteeredState(
+    state,
+    throttleInput,
+    steeringInput,
+    deltaSeconds,
+    {
+      wheelbaseMeters,
+      maximumSteeringAngleRadians,
+      maximumSpeedMps: 8,
+      steeringResponse: dynamics.steeringResponse || 8
+    }
+  );
+  group.userData.steeredVehicleState = next;
+  const manualSpeedMps = throttleInput * 8;
+  group.userData.simulationSpeedMps = Math.abs(manualSpeedMps);
+  group.userData.realSpeedKmh = Math.abs(manualSpeedMps) * 3.6;
+  group.userData.speed = manualSpeedMps /
+    (group.userData.pathLength > 0 ? group.userData.pathLength : 1);
+
+  const nextProgress = trafficProgressAtSteeredPosition(
+    group,
+    next,
+    group.userData.progress
+  );
+  if (Number.isFinite(nextProgress)) {
+    group.userData.progress = nextProgress;
+  }
+  const routeSample = getPathSample(
+    activePath,
+    group.userData.progress,
+    group.userData.curvatureProbeDistance
+  );
+  let clearance = null;
+  let pavementWidth = null;
+  let routeStationMeters = null;
+  if (routeSample) {
+    routeStationMeters = routeSample.station;
+    const roadBounds = getTrafficRoadBoundsAtStation(routeSample.station);
+    if (roadBounds) {
+      const routeNormal = new THREE.Vector3(
+        -routeSample.tangent.z,
+        0,
+        routeSample.tangent.x
+      ).normalize();
+      const bodyCenter = vehicleCenterFromRearAxle(
+        next.x,
+        next.z,
+        next.headingRadians,
+        group.userData.rearAxleOffset?.x || 0,
+        group.userData.rearAxleOffset?.z || 0
+      );
+      const pavementOffset = (
+        (bodyCenter.x - routeSample.position.x) * routeNormal.x +
+        (bodyCenter.z - routeSample.position.z) * routeNormal.z
+      ) * trafficRoadOffsetToNormalSign();
+      const direction = group.userData.direction || 1;
+      const desiredHeading = Math.atan2(
+        routeSample.tangent.x * direction,
+        routeSample.tangent.z * direction
+      );
+      const headingError = Math.atan2(
+        Math.sin(next.headingRadians - desiredHeading),
+        Math.cos(next.headingRadians - desiredHeading)
+      );
+      clearance = vehiclePavementClearanceMeters(
+        pavementOffset,
+        headingError,
+        group.userData.dimensions.length,
+        group.userData.dimensions.width,
+        roadBounds.min,
+        roadBounds.max
+      );
+      pavementWidth = roadBounds.max - roadBounds.min;
+    }
+  }
+
+  const stats = group.userData.manualManeuverStats || {
+    attempts: 0,
+    reversals: 0,
+    outsideCount: 0,
+    minimumClearanceMeters: Infinity,
+    maximumSteeringDegrees: 0
+  };
+  if (throttleInput < 0 && state) {
+    const previousThrottle = group.userData.manualManeuverThrottle || 0;
+    if (previousThrottle >= 0) stats.reversals += 1;
+  }
+  group.userData.manualManeuverThrottle = throttleInput;
+  if (Number.isFinite(clearance)) {
+    stats.minimumClearanceMeters = Math.min(
+      stats.minimumClearanceMeters,
+      clearance
+    );
+    if (clearance < -0.02) stats.outsideCount += 1;
+  }
+  stats.maximumSteeringDegrees = Math.max(
+    stats.maximumSteeringDegrees,
+    Math.abs(next.steeringAngleRadians * 180 / Math.PI)
+  );
+  if (stats.reversals > 0) {
+    stats.attempts = stats.reversals + 1;
+  }
+  group.userData.manualManeuverStats = stats;
+
+  const status = $('manualManeuverStatus');
+  if (status) {
+    const movement = throttleInput > 0
+      ? 'Avance'
+      : throttleInput < 0
+        ? 'Reversa'
+        : 'Detenido';
+    const clearanceText = Number.isFinite(clearance)
+      ? `${clearance.toFixed(2)} m`
+      : 'sin datos';
+    const minimumText = Number.isFinite(stats.minimumClearanceMeters)
+      ? `${stats.minimumClearanceMeters.toFixed(2)} m`
+      : '--';
+    const stationText = Number.isFinite(routeStationMeters)
+      ? formatStation(routeStationMeters)
+      : 'Km --';
+    status.textContent =
+      `${movement} · Progresiva ${stationText} · ` +
+      `Holgura actual ${clearanceText} · mínima ${minimumText} · ` +
+      `retrocesos ${stats.reversals} · giros máximos ${stats.maximumSteeringDegrees.toFixed(1)}°` +
+      (Number.isFinite(pavementWidth) ? ` · pavimento ${pavementWidth.toFixed(2)} m` : '');
+    const dockStatus = $('manualManeuverDockStatus');
+    if (dockStatus) dockStatus.textContent = `${movement} · retrocesos ${stats.reversals} · mínima ${minimumText}`;
+  }
+
+  updateTrafficVehiclePosition(group, deltaSeconds);
+  updateActiveVehicleInfo(group);
+  publishVehicleMonitorState(performance.now());
+}
+
+function setAutomaticManeuverStartDiagnostic(group, code, details = {}) {
+  if (!group) return;
+  group.userData.automaticManeuverStartDiagnostic = {
+    code,
+    timestamp: Date.now(),
+    ...details
+  };
+}
+
+function startAutomaticCurveBack(group) {
+  if (!group) return false;
+  if (group.userData.trajectoryStatus === 'on-road' &&
+    group.userData.trajectorySafetyStop !== true) {
+    delete group.userData.automaticCurveManeuver;
+    delete group.userData.retreatPlan;
+    group.userData.trafficTravelSign = 1;
+    setStatus(
+      `${group.userData.trafficModelLabel || 'Vehículo'} permanece dentro del pavimento; no requiere retroceso automático.`
+    );
+    return false;
+  }
+  if (!Number.isFinite(group.userData.progress)) {
+    setAutomaticManeuverStartDiagnostic(group, 'progress-invalid', {
+      progress: group.userData.progress
+    });
+    return false;
+  }
+  let maneuver = group.userData.automaticCurveManeuver || { attempts: 0 };
+  const vehicleLengthMeters = group.userData.dimensions?.length || 12;
+  const wheelbaseMeters =
+    group.userData.dynamicsParameters?.wheelbaseMeters ||
+    vehicleLengthMeters * 0.55;
+  const diagnosticStation =
+    group.userData.trajectorySafetyDiagnostic?.stationMeters ??
+    maneuver.blockedStationMeters;
+  const blockedStationMeters = Number.isFinite(diagnosticStation)
+    ? diagnosticStation
+    : getPathSample(
+      activePath,
+      group.userData.progress,
+      group.userData.curvatureProbeDistance
+    )?.station;
+  const previousBlockedStation = maneuver.blockedStationMeters;
+  if (Number.isFinite(previousBlockedStation) &&
+    Number.isFinite(blockedStationMeters) &&
+    Math.abs(previousBlockedStation - blockedStationMeters) > 5) {
+    maneuver = {
+      maximumAttempts: maneuver.maximumAttempts,
+      attempts: 0,
+      attemptedReverseSigns: [],
+      failedReverseSigns: []
+    };
+  }
+  const attemptNumber = (maneuver.attempts || 0) + 1;
+  const movementDirection = trafficMovementDirection(group);
+  const blockedProgress = Number.isFinite(diagnosticStation)
+    ? pathProgressAtStation(activePath, diagnosticStation)?.progress
+    : group.userData.progress;
+  const blockedSample = getPathSample(
+    activePath,
+    blockedProgress ?? group.userData.progress,
+    group.userData.curvatureProbeDistance
+  );
+  const previousSteeringSign = Math.abs(maneuver.reverseSteeringSign) === 1
+    ? maneuver.reverseSteeringSign
+    : null;
+  let reverseSteeringSign = automaticManeuverNextReverseSteeringSign(
+    blockedSample?.curvature || 0,
+    movementDirection,
+    group.userData.steeredVehicleState?.steeringAngleRadians || 0,
+    attemptNumber,
+    previousSteeringSign
+  );
+  const reverseMaximumSteeringAngleRadians =
+    group.userData.dynamicsParameters?.maximumSteeringAngleRadians || 0.5;
+  const openingSample = getPathSample(
+    activePath,
+    group.userData.progress,
+    group.userData.curvatureProbeDistance
+  );
+  const openingBounds = Number.isFinite(openingSample?.station)
+    ? getTrafficRoadBoundsAtStation(openingSample.station)
+    : null;
+  let lateralOpeningMeters = 0;
+  if (openingSample && openingBounds &&
+    group.userData.steeredVehicleState) {
+    const state = group.userData.steeredVehicleState;
+    const routeNormal = new THREE.Vector3(
+      -openingSample.tangent.z,
+      0,
+      openingSample.tangent.x
+    ).normalize();
+    const bodyCenter = vehicleCenterFromRearAxle(
+      state.x,
+      state.z,
+      state.headingRadians,
+      group.userData.rearAxleOffset?.x || 0,
+      group.userData.rearAxleOffset?.z || 0
+    );
+    const normalSign = trafficRoadOffsetToNormalSign();
+    const currentOffset = (
+      (bodyCenter.x - openingSample.position.x) * routeNormal.x +
+      (bodyCenter.z - openingSample.position.z) * routeNormal.z
+    ) * normalSign;
+    const safeHalfWidth = trafficRigidBodyWheels(group).reduce(
+      (width, wheel) => Math.max(width, Math.abs(wheel.lateralMeters)),
+      0
+    ) + 0.27;
+    reverseSteeringSign = chooseReverseSteeringSign(
+      reverseSteeringSign,
+      movementDirection,
+      normalSign,
+      currentOffset,
+      openingBounds.min,
+      openingBounds.max,
+      safeHalfWidth,
+      attemptNumber > 1,
+      attemptNumber > 1 ? previousSteeringSign : null
+    );
+    const minimumOffset = openingBounds.min + safeHalfWidth;
+    const maximumOffset = openingBounds.max - safeHalfWidth;
+    const safeCurrentOffset = minimumOffset <= maximumOffset
+      ? THREE.MathUtils.clamp(currentOffset, minimumOffset, maximumOffset)
+      : (openingBounds.min + openingBounds.max) / 2;
+    const offsetDirection = -movementDirection * normalSign *
+      reverseSteeringSign;
+    const availableSpace = minimumOffset <= maximumOffset
+      ? offsetDirection > 0
+        ? Math.max(0, maximumOffset - safeCurrentOffset)
+        : Math.max(0, safeCurrentOffset - minimumOffset)
+      : 0;
+    const requiredOpening = Math.abs(curveOpeningOffsetMeters(
+      wheelbaseMeters,
+      openingSample.curvature || 0,
+      movementDirection,
+      reverseMaximumSteeringAngleRadians,
+      true
+    ));
+    lateralOpeningMeters = Math.min(requiredOpening, availableSpace);
+  }
+  const reverseDistanceForOpeningMeters =
+    automaticManeuverReverseDistanceForLateralOpeningMeters(
+      lateralOpeningMeters,
+      wheelbaseMeters,
+      reverseMaximumSteeringAngleRadians
+    );
+  const criticalProgress = Number.isFinite(blockedStationMeters)
+    ? pathProgressAtStation(activePath, blockedStationMeters)?.progress
+    : null;
+  const frontAxleOffsetMeters = trafficRigidBodyWheels(group)
+    .filter(wheel => wheel.steerable)
+    .reduce(
+      (offset, wheel) => Math.max(offset, wheel.longitudinalMeters),
+      wheelbaseMeters
+    );
+  const frontAxleProgress = trafficProgressAhead(
+    group,
+    trafficRearAxleProgress(group, group.userData.progress),
+    frontAxleOffsetMeters
+  );
+  let distancePastCriticalPointMeters = Number.isFinite(criticalProgress)
+    ? distanceToRouteProgressMeters(
+      criticalProgress,
+      frontAxleProgress,
+      group.userData.pathLength,
+      movementDirection,
+      group.userData.loop ? group.userData.configuredProgress : null
+    )
+    : null;
+  if (group.userData.loop &&
+    Number.isFinite(distancePastCriticalPointMeters) &&
+    distancePastCriticalPointMeters > vehicleLengthMeters * 1.5) {
+    distancePastCriticalPointMeters = null;
+  }
+  const calculatedReverseDistanceMeters = Math.max(
+    automaticManeuverReverseDistanceToClearCriticalPointMeters(
+      Number.isFinite(distancePastCriticalPointMeters)
+        ? distancePastCriticalPointMeters
+        : 0
+    ),
+    reverseDistanceForOpeningMeters
+  );
+  const incrementalReverseLimitMeters = THREE.MathUtils.clamp(
+    vehicleLengthMeters * 0.5,
+    3,
+    6
+  );
+  const baseReverseDistanceMeters = Math.min(
+    calculatedReverseDistanceMeters,
+    incrementalReverseLimitMeters
+  );
+  const maximumAttempts = maneuver.maximumAttempts || 20;
+  if ((maneuver.attempts || 0) >= maximumAttempts) {
+    group.userData.automaticCurveManeuver = {
+      ...maneuver,
+      maximumAttempts,
+      stage: 'limit'
+    };
+    setStatus(
+      `${group.userData.trafficModelLabel || 'Vehículo'} agotó ${maximumAttempts} intentos de maniobra y espera revisión manual.`
+    );
+    setAutomaticManeuverStartDiagnostic(group, 'attempt-limit', {
+      attempts: maneuver.attempts || 0,
+      maximumAttempts
+    });
+    return false;
+  }
+  const progressDistance = Math.min(
+    baseReverseDistanceMeters / Math.max(group.userData.pathLength, 1e-6),
+    0.25
+  );
+  const targetProgress = trafficProgressAhead(
+    group,
+    group.userData.progress,
+    -progressDistance * group.userData.pathLength
+  );
+  const reverseDistance = distanceToRouteProgressMeters(
+    group.userData.progress,
+    targetProgress,
+    group.userData.pathLength,
+    -movementDirection
+  );
+  if (!Number.isFinite(reverseDistance) || reverseDistance <= 1e-5) {
+    setAutomaticManeuverStartDiagnostic(group, 'target-distance-invalid', {
+      reverseDistance,
+      baseReverseDistanceMeters,
+      progress: group.userData.progress
+    });
+    return false;
+  }
+  delete group.userData.trajectorySafetyStop;
+  delete group.userData.trajectorySafetyStopNotified;
+  delete group.userData.trajectorySafetyDiagnostic;
+  delete group.userData.trajectoryBodyEnvelopeDiagnostic;
+  group.userData.trajectoryStatus = 'pending';
+  const sample = getPathSample(
+    activePath,
+    targetProgress,
+    group.userData.curvatureProbeDistance
+  );
+  group.userData.retreatPlan = {
+    stage: 'backing',
+    targetStation: Number.isFinite(sample?.station)
+      ? sample.station
+      : targetProgress * group.userData.pathLength,
+    targetProgress,
+    otherGroup: null,
+    executedReverseDistanceMeters: 0,
+    reverseProgressObserved: false,
+    direction: trafficMovementDirection(group),
+    clearanceMeters: Math.max(
+      1,
+      (group.userData.dimensions?.length || 12) * 0.25
+    ),
+    automaticCurveManeuver: true
+  };
+  group.userData.automaticCurveManeuver = {
+    stage: 'backing',
+    attempts: (group.userData.automaticCurveManeuver?.attempts || 0) + 1,
+    maximumAttempts,
+    blockedStationMeters,
+    blockedProgress: Number.isFinite(maneuver.blockedProgress)
+      ? maneuver.blockedProgress
+      : group.userData.progress,
+    reverseSteeringSign,
+    attemptedReverseSigns: [
+      ...(Array.isArray(maneuver.attemptedReverseSigns)
+        ? maneuver.attemptedReverseSigns
+        : []),
+      reverseSteeringSign
+    ],
+    failedReverseSigns: Array.isArray(maneuver.failedReverseSigns)
+      ? maneuver.failedReverseSigns
+      : [],
+    attemptStartClearanceMeters:
+      group.userData.steeredVehicleState?.pavementClearanceMeters,
+    attemptStartProgress: group.userData.progress,
+    attemptStartDistanceToCriticalMeters: Number.isFinite(distancePastCriticalPointMeters)
+      ? distancePastCriticalPointMeters
+      : null,
+    stopUntil: null
+  };
+  group.userData.trafficTravelSign = -1;
+  setAutomaticManeuverStartDiagnostic(group, 'started', {
+    attempt: attemptNumber,
+    reverseSteeringSign,
+    targetProgress,
+    reverseDistance
+  });
+  group.userData.automaticManeuverReverseExecutionDiagnostic = {
+    state: 'reverse-requested',
+    timestamp: Date.now(),
+    progress: group.userData.progress,
+    targetProgress,
+    reverseDistance
+  };
+  setStatus(
+    `${group.userData.trafficModelLabel || 'Vehículo'} inició maniobra automática, intento ${attemptNumber} de ${maximumAttempts}: retroceso calculado según el punto crítico de las ruedas.`
+  );
+  return true;
+}
+
+
 function updateTraffic(delta) {
+  if (trafficSimulationMode === 'manual-maneuver') {
+    if (!trafficVehicles.length || activePath.length < 2) return;
+    const followed = getTrafficCameraVehicle();
+    const controlled = followed || trafficVehicles[0]?.group;
+    if (controlled) {
+      updateManualManeuverVehicle(controlled, delta);
+    }
+    return;
+  }
   if (trafficPaused || !trafficVehicles.length || activePath.length < 2) return;
-  const assistedMode = trafficSimulationMode === 'assisted';
+  const assistedMode = trafficSimulationMode !== 'kinematic';
+  const dynamicsMode = trafficSimulationMode === 'dynamic';
+  const steeredMode = trafficSimulationMode === 'steered';
+  const retreatCapableMode = ['kinematic', 'assisted', 'steered']
+    .includes(trafficSimulationMode);
   const snapshots = trafficVehicles.map(({ group }) => {
     const sample = getPathSample(
       activePath,
@@ -7796,14 +11274,73 @@ function updateTraffic(delta) {
       station: Number.isFinite(sample?.station)
         ? sample.station
         : group.userData.progress * group.userData.pathLength,
+      lateralEnvelopeWidth: trafficLateralEnvelopeWidth(
+        group
+      ),
+      curvature: sample?.curvature || 0,
+      inCurve: Math.abs(sample?.curvature || 0) > 0.001,
+      priorityOrder: (group.userData.trafficConfigIndex || 0) * 1000000 +
+        (group.userData.trafficVehicleIndex || 0),
       movementDirection: trafficMovementDirection(group),
       speedMps: assistedMode && Number.isFinite(group.userData.simulationSpeedMps)
         ? group.userData.simulationSpeedMps
         : Math.max(0, group.userData.realSpeedKmh || 0) / 3.6
     };
   });
+  prepareTrafficRetreatPlans(snapshots);
   trafficVehicles.forEach(({ group }) => {
+    if (trafficShouldRestartAtRouteEnd(
+      group.userData.progress,
+      group.userData.configuredProgress,
+      group.userData.pathLength,
+      trafficMovementDirection(group),
+      group.userData.dimensions?.length || 4,
+      group.userData.trajectorySafetyStop === true,
+      group.userData.loop === true
+    )) {
+      if (resetTrafficVehicleToConfiguredPosition(group)) {
+        trafficCameraInitialized = false;
+        setStatus(
+          `${group.userData.trafficModelLabel || 'Vehículo'} llegó al final de la ruta; reinicia desde su posición inicial.`
+        );
+      }
+      return;
+    }
     const previousProgress = group.userData.progress;
+    updateTrafficRetreatPlanState(group, snapshots);
+    let retreatPlan = group.userData.retreatPlan;
+    const automatic = group.userData.automaticCurveManeuver;
+    if (automatic &&
+      group.userData.trajectoryStatus === 'on-road' &&
+      group.userData.trajectorySafetyStop !== true) {
+      delete group.userData.retreatPlan;
+      delete group.userData.automaticCurveManeuver;
+      delete group.userData.curveLaneOffsetMeters;
+      group.userData.trafficTravelSign = 1;
+      retreatPlan = null;
+    }
+    if (steeredMode && !retreatPlan &&
+      automatic?.stage === 'advance' &&
+      Number.isFinite(automatic.advanceStartProgress) &&
+      Number.isFinite(automatic.clearAfterDistanceMeters)) {
+      const clearedMeters = distanceToRouteProgressMeters(
+        automatic.advanceStartProgress,
+        group.userData.progress,
+        group.userData.pathLength,
+        trafficMovementDirection(group),
+        group.userData.loop ? group.userData.configuredProgress : null
+      );
+      if (!group.userData.trajectorySafetyStop &&
+        Number.isFinite(clearedMeters) &&
+        clearedMeters >= automatic.clearAfterDistanceMeters) {
+        delete group.userData.automaticCurveManeuver;
+        delete group.userData.curveLaneOffsetMeters;
+      }
+    }
+    const retreatingOpponent = trafficVehicles.find(({ group: other }) =>
+      other.userData.retreatPlan?.otherGroup === group
+    )?.group;
+    const opponentRetreatPlan = retreatingOpponent?.userData.retreatPlan;
     const oncomingConflict = trafficOncomingConflictFor(group, snapshots);
     const currentSpeed = Number.isFinite(group.userData.simulationSpeedMps)
       ? group.userData.simulationSpeedMps
@@ -7812,6 +11349,58 @@ function updateTraffic(delta) {
     let targetSpeed = assistedMode
       ? trafficSpeedWithCurveBraking(group, activePath, previousProgress, currentSpeed)
       : trafficSpeedAtProgress(group, activePath, previousProgress);
+    if (steeredMode && group.userData.trajectorySafetyStop) {
+      const maneuver = group.userData.automaticCurveManeuver;
+      const safetyStopStation =
+        group.userData.trajectorySafetyDiagnostic?.stationMeters;
+      const safetyStopProgress = Number.isFinite(safetyStopStation)
+        ? pathProgressAtStation(activePath, safetyStopStation)?.progress
+        : previousProgress;
+      const safetyStopSample = getPathSample(
+        activePath,
+        safetyStopProgress ?? previousProgress,
+        group.userData.curvatureProbeDistance
+      );
+      const clearanceMeters =
+        group.userData.trajectorySafetyDiagnostic?.clearanceMeters;
+      const generalPlan = planGeneralTrafficManeuver({
+        curvature: safetyStopSample?.curvature || 0,
+        direction: trafficMovementDirection(group),
+        clearanceMeters,
+        attemptedSigns: Array.isArray(maneuver?.attemptedReverseSigns)
+          ? maneuver.attemptedReverseSigns
+          : [],
+        maximumAttempts: maneuver?.maximumAttempts || 20,
+        attemptNumber: (maneuver?.attempts || 0) + 1
+      });
+      group.userData.automaticManeuverCandidatePlan = generalPlan;
+      if (!retreatPlan && Number.isFinite(clearanceMeters) &&
+        clearanceMeters < -0.02 &&
+        (!maneuver ||
+          (maneuver.attempts || 0) < (maneuver.maximumAttempts || 20))) {
+        if (!startAutomaticCurveBack(group)) {
+          setStatus(
+            `${group.userData.trafficModelLabel || 'Vehículo'} no pudo iniciar una maniobra segura; ` +
+            `${group.userData.automaticManeuverStartDiagnostic?.code || 'causa no diagnosticada'}`
+          );
+        }
+        retreatPlan = group.userData.retreatPlan;
+      } else if (!retreatPlan && !Number.isFinite(clearanceMeters) &&
+        !group.userData.automaticManeuverOutOfContextNotified) {
+        group.userData.automaticManeuverOutOfContextNotified = true;
+        setStatus(
+          `${group.userData.trafficModelLabel || 'Vehículo'} se detuvo por seguridad; no hay holgura verificable para planificar una maniobra.`
+        );
+      } else if (maneuver &&
+        (maneuver.attempts || 0) >= (maneuver.maximumAttempts || 20)) {
+        delete group.userData.curveLaneOffsetMeters;
+        group.userData.trajectoryStatus = 'outside-pavement';
+        setStatus(
+          `${group.userData.trafficModelLabel || 'Vehículo'} agotó ${maneuver.maximumAttempts || 20} intentos sin holgura segura; permanece detenido.`
+        );
+      }
+      targetSpeed = 0;
+    }
     const leader = trafficLeaderFor(group, snapshots);
     if (leader) {
       targetSpeed = Math.min(
@@ -7827,18 +11416,169 @@ function updateTraffic(delta) {
       );
     }
 
-    if (oncomingConflict) {
-      targetSpeed = Math.min(
-        targetSpeed,
-        opposingTrafficSpeedLimit(
-          currentSpeed,
-          oncomingConflict.speedMps,
-          oncomingConflict.gap,
-          deceleration,
-          oncomingConflict.decelerationMps2
+    if (retreatPlan?.stage === 'backing') {
+      const distanceToBay = trafficRetreatDistanceMeters(group, retreatPlan);
+      const changingToReverse =
+        group.userData.trafficTravelSign !== -1 && currentSpeed > 0.05;
+      const reverseClearance =
+        group.userData.steeredVehicleState?.pavementClearanceMeters;
+      const reverseSpeedLimit = retreatPlan.automaticCurveManeuver
+        ? automaticManeuverReverseSpeedLimit(
+          Number.isFinite(reverseClearance) ? reverseClearance : null
         )
-      );
+        : 1.5;
+      targetSpeed = changingToReverse
+        ? 0
+        : Math.min(
+          reverseSpeedLimit,
+          brakingSpeedLimit(
+            0,
+            Number.isFinite(distanceToBay) ? distanceToBay : 0,
+            deceleration
+          )
+        );
+      if (trafficRetreatObstacleAhead(group, snapshots)) targetSpeed = 0;
+    } else if (retreatPlan?.stage === 'waiting') {
+      targetSpeed = 0;
+    } else if (opponentRetreatPlan?.stage === 'backing' ||
+      (oncomingConflict && opponentRetreatPlan?.stage === 'waiting')) {
+      targetSpeed = 0;
+    } else if (oncomingConflict) {
+      if (trafficSimulationMode !== 'dynamic') {
+        targetSpeed = Math.min(
+          targetSpeed,
+          opposingTrafficSpeedLimit(
+            currentSpeed,
+            oncomingConflict.speedMps,
+            oncomingConflict.gap,
+            deceleration,
+            oncomingConflict.decelerationMps2
+          )
+        );
+      } else if (oncomingConflict.shouldYield) {
+        targetSpeed = Math.min(
+          targetSpeed,
+          opposingTrafficSpeedLimit(
+            currentSpeed,
+            oncomingConflict.speedMps,
+            oncomingConflict.gap,
+            deceleration,
+            oncomingConflict.decelerationMps2
+          )
+        );
+      } else if (group.userData.curvePassingAvailable) {
+        targetSpeed = Math.min(targetSpeed, 2.5);
+      } else {
+        targetSpeed = 0;
+      }
     }
+    if (steeredMode && automatic?.stage === 'advance') {
+      targetSpeed = automaticManeuverAdvanceSpeedLimit(targetSpeed);
+    }
+    if (steeredMode &&
+      group.userData.trajectoryStatus === 'outside-pavement' &&
+      group.userData.automaticCurveManeuver?.stage !== 'advance') {
+      targetSpeed = 0;
+    }
+    if (steeredMode && automatic?.stage === 'advance' && !retreatPlan &&
+      !leader && !oncomingConflict && !opponentRetreatPlan &&
+      !group.userData.trajectorySafetyStop) {
+      const criticalProgress = Number.isFinite(automatic.blockedStationMeters)
+        ? pathProgressAtStation(activePath, automatic.blockedStationMeters)?.progress
+        : null;
+      const distanceToCritical = Number.isFinite(criticalProgress)
+        ? distanceToRouteProgressMeters(
+          group.userData.progress,
+          criticalProgress,
+          group.userData.pathLength,
+          trafficMovementDirection(group),
+          group.userData.loop ? group.userData.configuredProgress : null
+        )
+        : null;
+      const criticalSample = Number.isFinite(criticalProgress)
+        ? getPathSample(
+          activePath,
+          criticalProgress,
+          group.userData.curvatureProbeDistance
+        )
+        : null;
+      const nearCriticalCurve = Number.isFinite(distanceToCritical) &&
+        distanceToCritical <= Math.max(
+          12,
+          (group.userData.dimensions?.length || 4) * 1.5
+        ) &&
+        automaticManeuverIsAtCurve(criticalSample?.curvature || 0);
+      const lastAdvanceProgress = automatic.lastAdvanceProgress;
+      const advanceDistance = Number.isFinite(lastAdvanceProgress)
+        ? distanceToRouteProgressMeters(
+          lastAdvanceProgress,
+          group.userData.progress,
+          group.userData.pathLength,
+          trafficMovementDirection(group),
+          group.userData.loop ? group.userData.configuredProgress : null
+        )
+        : null;
+      const expectedAdvanceDistance = targetSpeed * delta;
+      if (nearCriticalCurve && targetSpeed > 0.25 &&
+        Number.isFinite(advanceDistance) &&
+        advanceDistance < Math.max(0.002, expectedAdvanceDistance * 0.25)) {
+        automatic.stalledAdvanceSeconds =
+          (automatic.stalledAdvanceSeconds || 0) + delta;
+      } else {
+        automatic.stalledAdvanceSeconds = 0;
+      }
+      automatic.lastAdvanceProgress = group.userData.progress;
+      const stallTransition = automaticManeuverStallTransition(
+        automatic.stalledAdvanceSeconds || 0,
+        automatic.attempts || 0,
+        2.5,
+        automatic.maximumAttempts || 20
+      );
+      if (stallTransition === 'retry') {
+        setStatus(
+          `${group.userData.trafficModelLabel || 'Vehículo'} no progresa al completar la curva; reintenta la maniobra con otra reversa.`
+        );
+        if (startAutomaticCurveBack(group)) {
+          retreatPlan = group.userData.retreatPlan;
+        } else {
+          targetSpeed = 0;
+        }
+      } else if (stallTransition === 'limit') {
+        group.userData.automaticCurveManeuver = {
+          ...automatic,
+          stage: 'limit'
+        };
+        group.userData.trajectoryStatus = 'outside-pavement';
+        setStatus(
+          `${group.userData.trafficModelLabel || 'Vehículo'} agotó ${automatic.maximumAttempts || 20} intentos sin progresar; requiere revisión manual.`
+        );
+        targetSpeed = 0;
+      }
+    }
+    const requestedTravelSign = retreatPlan ? -1 : 1;
+    const currentTravelSign = Number.isFinite(group.userData.trafficTravelSign)
+      ? group.userData.trafficTravelSign
+      : 1;
+    if (retreatPlan?.stage === 'backing' &&
+      currentTravelSign !== -1 &&
+      currentSpeed <= 0.15) {
+      group.userData.trafficTravelSign = -1;
+      group.userData.automaticManeuverReverseExecutionDiagnostic = {
+        state: 'travel-sign-engaged',
+        timestamp: Date.now(),
+        progress: group.userData.progress,
+        targetProgress: retreatPlan.targetProgress,
+        speedMps: currentSpeed
+      };
+    }
+    const effectiveCurrentTravelSign = group.userData.trafficTravelSign;
+    const changingTravelDirection =
+      effectiveCurrentTravelSign !== requestedTravelSign;
+    targetSpeed = trafficSpeedTargetForDirectionChange(
+      targetSpeed,
+      effectiveCurrentTravelSign,
+      requestedTravelSign
+    );
     let travelSpeed = approachTrafficSpeed(
       currentSpeed,
       targetSpeed,
@@ -7846,7 +11586,16 @@ function updateTraffic(delta) {
       group.userData.maximumAccelerationMps2 || 1.8,
       deceleration
     );
-    if (leader && delta > 0) {
+    const nextTravelSign = trafficTravelSignAfterDirectionChange(
+      effectiveCurrentTravelSign,
+      requestedTravelSign,
+      travelSpeed
+    );
+    if (changingTravelDirection && nextTravelSign === requestedTravelSign) {
+      travelSpeed = 0;
+    }
+    group.userData.trafficTravelSign = nextTravelSign;
+    if (leader && !retreatPlan && delta > 0) {
       const maximumSafeTravelDistance = followingTravelDistanceLimit(
         leader.distanceAhead,
         group.userData.dimensions?.length || 4,
@@ -7862,15 +11611,143 @@ function updateTraffic(delta) {
     group.userData.simulationSpeedMps = travelSpeed;
 
     const movementDirection = trafficMovementDirection(group);
-    const signedTravelDistance = travelSpeed * delta * movementDirection;
+    const travelSign = group.userData.trafficTravelSign || 1;
+    const signedTravelDistance =
+      travelSpeed * delta * movementDirection * travelSign;
     group.userData.speed = group.userData.pathLength > 0
-      ? travelSpeed / group.userData.pathLength * movementDirection
+      ? travelSpeed / group.userData.pathLength *
+        movementDirection * travelSign
       : 0;
     group.userData.realSpeedKmh = travelSpeed * 3.6;
 
     const nextProgress = previousProgress +
       signedTravelDistance / Math.max(group.userData.pathLength, 1e-6);
-    if (group.userData.loop) {
+    if (retreatCapableMode &&
+      retreatPlan?.stage === 'backing' &&
+      travelSign === -1) {
+      const distanceToBay = trafficRetreatDistanceMeters(group, retreatPlan);
+      const reverseStepMeters = Math.abs(signedTravelDistance);
+      if (reverseStepMeters > 1e-5) {
+        retreatPlan.executedReverseDistanceMeters =
+          (Number.isFinite(retreatPlan.executedReverseDistanceMeters)
+            ? retreatPlan.executedReverseDistanceMeters
+            : 0) + reverseStepMeters;
+        retreatPlan.reverseProgressObserved = true;
+        retreatPlan.reverseLastProgress = nextProgress;
+        const maneuver = group.userData.automaticCurveManeuver;
+        if (maneuver) {
+          maneuver.reverseProgressObserved = true;
+          maneuver.executedReverseDistanceMeters =
+            retreatPlan.executedReverseDistanceMeters;
+        }
+      }
+      if (Number.isFinite(distanceToBay) &&
+        distanceToBay <= travelSpeed * delta) {
+        group.userData.progress = retreatPlan.targetProgress;
+        retreatPlan.stage = 'waiting';
+        if (retreatPlan.automaticCurveManeuver) {
+          const reverseClearance =
+            group.userData.steeredVehicleState?.pavementClearanceMeters;
+          const maneuver = group.userData.automaticCurveManeuver;
+          const clearanceBlocked = automaticManeuverReverseClearanceBlocked(
+            Number.isFinite(reverseClearance) ? reverseClearance : null
+          );
+          let hasAdvantage = false;
+          if (Number.isFinite(maneuver?.attemptStartClearanceMeters) &&
+            Number.isFinite(reverseClearance)) {
+            hasAdvantage = reverseClearance -
+              maneuver.attemptStartClearanceMeters >= 0.05;
+          }
+          if (hasAdvantage === false &&
+            Number.isFinite(maneuver?.attemptStartDistanceToCriticalMeters) &&
+            Number.isFinite(maneuver?.attemptStartClearanceMeters) &&
+            Number.isFinite(reverseClearance) &&
+            Number.isFinite(maneuver?.blockedStationMeters)) {
+            const criticalProgress = pathProgressAtStation(
+              activePath,
+              maneuver.blockedStationMeters
+            )?.progress;
+            const frontAxleOffsetMeters = trafficRigidBodyWheels(group)
+              .filter(wheel => wheel.steerable)
+              .reduce(
+                (offset, wheel) => Math.max(offset, wheel.longitudinalMeters),
+                group.userData.dimensions?.length
+                  ? group.userData.dimensions.length * 0.55
+                  : 6
+              );
+            const frontAxleProgress = trafficProgressAhead(
+              group,
+              trafficRearAxleProgress(group, group.userData.progress),
+              frontAxleOffsetMeters
+            );
+            const finalDistanceToCriticalMeters =
+              Number.isFinite(criticalProgress)
+                ? distanceToRouteProgressMeters(
+                  criticalProgress,
+                  frontAxleProgress,
+                  group.userData.pathLength,
+                  trafficMovementDirection(group),
+                  group.userData.loop ? group.userData.configuredProgress : null
+                )
+                : null;
+            if (Number.isFinite(finalDistanceToCriticalMeters)) {
+              hasAdvantage = automaticManeuverAttemptHasAdvantage(
+                maneuver.attemptStartClearanceMeters,
+                reverseClearance,
+                maneuver.attemptStartDistanceToCriticalMeters,
+                finalDistanceToCriticalMeters
+              );
+            }
+          }
+          if (clearanceBlocked || !hasAdvantage) {
+            retreatPlan.reverseBlocked = true;
+            const failedSign = maneuver?.reverseSteeringSign;
+            if (Math.abs(failedSign) === 1) {
+              maneuver.failedReverseSigns = [
+                ...(Array.isArray(maneuver.failedReverseSigns)
+                  ? maneuver.failedReverseSigns
+                  : []).filter(sign => sign !== failedSign),
+                failedSign
+              ];
+            }
+            setStatus(
+              `${group.userData.trafficModelLabel || 'Vehículo'} alcanzó la reversa ` +
+              `${clearanceBlocked ? 'con holgura insuficiente' : 'sin ventaja medible'}; ` +
+              'prepara otro intento con dirección contraria.'
+            );
+          }
+        }
+        group.userData.simulationSpeedMps = 0;
+        group.userData.realSpeedKmh = 0;
+        group.userData.speed = 0;
+      } else if (group.userData.loop) {
+        group.userData.progress = trafficProgressAhead(
+          group,
+          previousProgress,
+          -travelSpeed * delta
+        );
+      } else {
+        let boundedNextProgress = THREE.MathUtils.clamp(nextProgress, 0, 1);
+        if (retreatPlan?.stage === 'backing' &&
+          retreatPlan.targetProgress !== undefined) {
+          const targetProgress = THREE.MathUtils.clamp(
+            retreatPlan.targetProgress,
+            0,
+            1
+          );
+          boundedNextProgress = movementDirection > 0
+            ? Math.max(targetProgress, boundedNextProgress)
+            : Math.min(targetProgress, boundedNextProgress);
+        }
+        group.userData.progress = boundedNextProgress;
+      }
+    } else if (steeredMode && group.userData.loop) {
+      group.userData.progress = trafficProgressAhead(
+        group,
+        previousProgress,
+        travelSpeed * delta
+      );
+    } else if (group.userData.loop) {
       const loopLength = 1 - group.userData.configuredProgress;
       group.userData.progress = loopLength > 0
         ? group.userData.configuredProgress
@@ -7878,6 +11755,63 @@ function updateTraffic(delta) {
         : group.userData.configuredProgress;
     } else {
       group.userData.progress = THREE.MathUtils.clamp(nextProgress, 0, 1);
+    }
+    const currentPathSample = getPathSample(
+      activePath,
+      group.userData.progress,
+      group.userData.curvatureProbeDistance
+    );
+    const pathCurvature = currentPathSample?.curvature || 0;
+    if (dynamicsMode && currentPathSample) {
+      advanceTrafficVehicleDynamics(
+        group,
+        pathCurvature,
+        travelSpeed,
+        delta
+      );
+    }
+    if (steeredMode) {
+      const previousTrajectoryStatus = group.userData.trajectoryStatus;
+      advanceSteeredVehicleTrajectory(group, travelSpeed, delta);
+      if (group.userData.trajectorySafetyStop) {
+        group.userData.progress = previousProgress;
+        group.userData.simulationSpeedMps = 0;
+        group.userData.realSpeedKmh = 0;
+        group.userData.speed = 0;
+        travelSpeed = 0;
+        if (retreatPlan?.automaticCurveManeuver &&
+          retreatPlan.stage === 'backing') {
+          retreatPlan.stage = 'waiting';
+          retreatPlan.reverseBlocked = true;
+          const failedSign = group.userData.automaticCurveManeuver?.reverseSteeringSign;
+          if (Math.abs(failedSign) === 1) {
+            const maneuver = group.userData.automaticCurveManeuver;
+            maneuver.failedReverseSigns = [
+              ...(Array.isArray(maneuver.failedReverseSigns)
+                ? maneuver.failedReverseSigns
+                : []).filter(sign => sign !== failedSign),
+              failedSign
+            ];
+          }
+          setStatus(
+            `${group.userData.trafficModelLabel || 'Vehículo'} detuvo la reversa por el límite del pavimento; prepara otro intento con dirección contraria.`
+          );
+        }
+      }
+      if (previousTrajectoryStatus !== group.userData.trajectoryStatus) {
+        const statusMessages = {
+          'centerline-crossing': 'cruza el eje de calzada',
+          'outside-pavement': 'sale de los límites del pavimento',
+          'on-road': 'vuelve a quedar dentro de la calzada',
+          unverified: 'no tiene límites de pavimento disponibles para verificar'
+        };
+        const message = statusMessages[group.userData.trajectoryStatus];
+        if (message) {
+          setStatus(
+            `${group.userData.trafficModelLabel || 'Vehículo'} ${message}.`
+          );
+        }
+      }
     }
     if (assistedMode && !group.userData.loop &&
       (movementDirection > 0
@@ -7887,9 +11821,11 @@ function updateTraffic(delta) {
       group.userData.speed = 0;
       group.userData.realSpeedKmh = 0;
     }
-    const travelDistance = group.userData.loop
-      ? signedTravelDistance
-      : (group.userData.progress - previousProgress) * group.userData.pathLength;
+    let travelDistance = steeredMode
+      ? travelSpeed * delta * travelSign
+      : group.userData.loop
+        ? signedTravelDistance
+        : (group.userData.progress - previousProgress) * group.userData.pathLength;
     for (const track of group.userData.trackTextures || []) {
       const currentOffset = track.texture.offset[track.axis];
       const nextOffset = currentOffset +
@@ -7901,10 +11837,21 @@ function updateTraffic(delta) {
     }
     for (const wheel of group.userData.trafficWheels || []) {
       if (!wheel.object || !Number.isFinite(wheel.radius) || wheel.radius <= 0.001) continue;
-      wheel.rollAngle = (wheel.rollAngle || 0) + travelDistance / wheel.radius;
+      const wheelPathCurvature = steeredMode &&
+        Number.isFinite(group.userData.steeredVehicleState?.steeringAngleRadians)
+        ? -Math.tan(group.userData.steeredVehicleState.steeringAngleRadians) /
+          group.userData.dynamicsParameters.wheelbaseMeters
+        : pathCurvature;
+      const wheelDistanceFactor = wheelTrackDistanceFactor(
+        wheelPathCurvature,
+        steeredMode ? 1 : movementDirection,
+        wheel.contact?.x || 0
+      );
+      wheel.rollAngle = (wheel.rollAngle || 0) +
+        travelDistance * wheelDistanceFactor / wheel.radius;
       applyWheelRoll(wheel, wheel.rollAngle % (Math.PI * 2));
     }
-    updateTrafficVehiclePosition(group, delta);
+    updateTrafficVehiclePosition(group, delta, snapshots);
   });
   const infoVehicle = trafficCameraMode !== 'none'
     ? getTrafficCameraVehicle()
@@ -8004,6 +11951,41 @@ function updateTrafficCamera(deltaSeconds) {
     ? frontWheel.radius
     : height * 0.22;
   const side = Math.sign(frontWheel?.x || 1);
+  let cockpitEyeAnchor = null;
+  let cockpitSteeringAnchor = null;
+  let cockpitFrontAnchor = null;
+  let inferredSeatCandidate = null;
+  let inferredSteeringCandidate = null;
+  group.traverse(child => {
+    const name = `${child.name || ''} ${child.userData?.cockpitRole || ''}`.toLowerCase();
+    if (!cockpitEyeAnchor &&
+      /(?:cockpit-eye|driver-eye|driver-seat|conductor|seat-driver)/.test(name)) cockpitEyeAnchor = child;
+    if (!cockpitSteeringAnchor &&
+      /(?:steering-wheel|cockpit-steering|volante|driver-wheel)/.test(name)) cockpitSteeringAnchor = child;
+    if (!cockpitFrontAnchor &&
+      /(?:windshield|front-glass|front.*glass|parabrisas|frente|front)/.test(name)) cockpitFrontAnchor = child;
+    if (child.isMesh) {
+      child.updateWorldMatrix(true, false);
+      const bounds = new THREE.Box3().setFromObject(child);
+      if (!bounds.isEmpty()) {
+        const size = bounds.getSize(new THREE.Vector3());
+        const center = bounds.getCenter(new THREE.Vector3());
+        const normalizedName = name;
+        if (!inferredSeatCandidate &&
+          /(?:seat|chair|silla|asiento|seatback|bucket)/.test(normalizedName)) inferredSeatCandidate = center;
+        else if (!inferredSeatCandidate &&
+          size.y > height * 0.15 &&
+          size.z > length * 0.08 &&
+          center.z < -length * 0.18 &&
+          Math.abs(center.x) < width * 0.45) inferredSeatCandidate = center;
+        if (!inferredSteeringCandidate &&
+          /(?:wheel|volante|steering|handwheel|rim)/.test(normalizedName) &&
+          center.z < -length * 0.12 &&
+          size.y < height * 0.5 &&
+          size.x < width * 0.5) inferredSteeringCandidate = center;
+      }
+    }
+  });
   let localTarget;
   let localPosition;
 
@@ -8024,12 +12006,83 @@ function updateTrafficCamera(deltaSeconds) {
       wheelRadius * 1.1,
       wheelRadius * 1.4
     ));
+  } else if (trafficCameraMode === 'cockpit') {
+    const driverSide = group.userData.cockpitSide === 'right' ? 1 : -1;
+    const driverEyeHeight = height * 0.78;
+    const driverLongitudinalPosition = -length * 0.34;
+    const driverLateralPosition = width * 0.22 * driverSide;
+    localPosition = new THREE.Vector3(
+      driverLateralPosition,
+      driverEyeHeight,
+      driverLongitudinalPosition
+    );
+    localTarget = localPosition.clone().add(new THREE.Vector3(
+      driverLateralPosition * 0.08,
+      -height * 0.02,
+      -length * 1.9
+    ));
   } else {
     return;
   }
 
   const desiredTarget = group.localToWorld(localTarget);
   const desiredPosition = group.localToWorld(localPosition);
+  if (trafficCameraMode === 'cockpit') {
+    const driverSide = group.userData.cockpitSide === 'right' ? 1 : -1;
+    const driverEyeHeight = height * 0.78;
+    const driverLongitudinalPosition = -length * 0.34;
+    const driverLateralPosition = width * 0.22 * driverSide;
+    const steeredHeading = Number.isFinite(
+      group.userData.steeredVehicleState?.headingRadians
+    )
+      ? group.userData.steeredVehicleState.headingRadians
+      : null;
+    const cockpitForward = Number.isFinite(steeredHeading)
+      ? new THREE.Vector3(
+        Math.sin(steeredHeading) * (group.userData.direction || 1),
+        0,
+        Math.cos(steeredHeading) * (group.userData.direction || 1)
+      )
+      : group.getWorldDirection(new THREE.Vector3());
+    const travelSign = group.userData.trafficTravelSign || 1;
+    if (travelSign < 0) {
+      cockpitForward.multiplyScalar(-1);
+    }
+    cockpitForward.y = 0;
+    if (cockpitForward.lengthSq() < 1e-8) cockpitForward.set(0, 0, -1);
+    cockpitForward.normalize();
+    const cockpitRight = new THREE.Vector3(cockpitForward.z, 0, -cockpitForward.x);
+    const cabinPosition = cockpitEyeAnchor
+      ? cockpitEyeAnchor.getWorldPosition(new THREE.Vector3())
+      : inferredSeatCandidate
+        ? inferredSeatCandidate.clone().add(new THREE.Vector3(
+          (group.userData.cockpitSide === 'right' ? 1 : -1) *
+            width * 0.08,
+          height * 0.35,
+          -length * 0.04
+        ))
+        : group.localToWorld(new THREE.Vector3(
+          (group.userData.cockpitSide === 'right' ? 1 : -1) *
+            width * 0.22 + drive.eyeOffsetX,
+          height * 0.78,
+          -length * 0.34
+        ));
+    const steeringPosition = cockpitSteeringAnchor
+      ? cockpitSteeringAnchor.getWorldPosition(new THREE.Vector3())
+      : null;
+    desiredPosition.copy(cabinPosition);
+    if (cockpitFrontAnchor) {
+      const frontPosition = cockpitFrontAnchor.getWorldPosition(new THREE.Vector3());
+      desiredTarget.copy(frontPosition);
+    } else if (inferredSteeringCandidate) {
+      desiredTarget.copy(inferredSteeringCandidate);
+      desiredTarget.z -= length * 0.35;
+    } else {
+      desiredTarget.copy(cabinPosition)
+        .addScaledVector(cockpitForward, Math.max(drive.eyeLookAhead, 20))
+        .addScaledVector(cockpitRight, drive.eyeOffsetX);
+    }
+  }
   const adjustment = getTrafficCameraAdjustment({
     eyeHeight: drive.eyeHeight,
     lookAhead: drive.eyeLookAhead,
@@ -8052,15 +12105,22 @@ function updateTrafficCamera(deltaSeconds) {
     camera.position.copy(desiredPosition);
     trafficCameraInitialized = true;
   } else {
-    const blend = 1 - Math.exp(-5 * Math.max(deltaSeconds, 0));
+    const blend = 1 - Math.exp(-12 * Math.max(deltaSeconds, 0));
     trafficCameraLookTarget.lerp(desiredTarget, blend);
     camera.position.lerp(desiredPosition, blend);
   }
   camera.up.set(0, 1, 0);
+  if (trafficCameraMode === 'cockpit' && camera.fov !== 70) {
+    camera.fov = 70;
+    camera.updateProjectionMatrix();
+  } else if (trafficCameraMode !== 'cockpit' && camera.fov !== 55) {
+    camera.fov = 55;
+    camera.updateProjectionMatrix();
+  }
   camera.lookAt(trafficCameraLookTarget);
 }
 
-function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
+function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60, snapshots = null) {
   const steeringConfig = trafficModelAssets[group.userData.trafficType];
   const sample = getPathSample(
     activePath,
@@ -8071,6 +12131,19 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
   const roadBoundsAtSample = getTrafficRoadBoundsAtStation(sample.station);
   const direction = group.userData.direction || 1;
   const wheelContacts = group.userData.wheelContacts || [];
+  const dynamicsState = trafficSimulationMode === 'dynamic'
+    ? group.userData.vehicleDynamics
+    : null;
+  let steeredState = ['steered', 'manual-maneuver'].includes(trafficSimulationMode)
+    ? group.userData.steeredVehicleState
+    : null;
+  trafficCurveLaneCorrection(
+    group,
+    sample,
+    roadBoundsAtSample,
+    deltaSeconds,
+    snapshots
+  );
   const chassisPosition = sample.position.clone();
   const travelTangent = sample.tangent.clone().multiplyScalar(direction);
   const horizontalTangent = travelTangent.clone();
@@ -8090,14 +12163,57 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
       ? THREE.MathUtils.clamp(asphaltCenter, minimumCenter, maximumCenter)
       : asphaltCenter;
   }
-  group.rotation.order = 'YXZ';
-  group.rotation.y = Math.atan2(-horizontalTangent.x, -horizontalTangent.z);
-  group.position.copy(chassisPosition)
+  const routePosition = chassisPosition.clone()
     .addScaledVector(routeNormal, roadOffset * trafficRoadOffsetToNormalSign())
     .addScaledVector(
       routeNormal,
-      direction * trafficLaneOffsetFor(group, roadBounds)
+      direction * trafficEffectiveLaneOffset(group, roadBounds)
     );
+  group.rotation.order = 'YXZ';
+  if (['steered', 'manual-maneuver'].includes(trafficSimulationMode)) {
+    if (!steeredState) {
+      const rearAxleProgress = trafficRearAxleProgress(
+        group,
+        group.userData.progress
+      );
+      const rearAxleTarget = trafficRouteTargetAtProgress(
+        group,
+        rearAxleProgress
+      ) || routePosition;
+      const rearAxleSample = getPathSample(
+        activePath,
+        rearAxleProgress,
+        group.userData.curvatureProbeDistance
+      );
+      const headingTangent = rearAxleSample?.tangent || sample.tangent;
+      steeredState = initializeSteeredVehicleWheelAngle(
+        group,
+        createSteeredVehicleState(
+          rearAxleTarget.x,
+          rearAxleTarget.z,
+          Math.atan2(
+            headingTangent.x * direction,
+            headingTangent.z * direction
+          )
+        )
+      );
+      group.userData.steeredVehicleState = steeredState;
+    }
+    group.rotation.y = steeredState.headingRadians + Math.PI;
+    const bodyCenter = vehicleCenterFromRearAxle(
+      steeredState.x,
+      steeredState.z,
+      steeredState.headingRadians,
+      group.userData.rearAxleOffset?.x || 0,
+      group.userData.rearAxleOffset?.z || 0
+    );
+    group.position.set(bodyCenter.x, routePosition.y, bodyCenter.z);
+    group.userData.trajectoryStatus ||= 'pending';
+  } else {
+    group.rotation.y = Math.atan2(-horizontalTangent.x, -horizontalTangent.z) -
+      (dynamicsState?.headingErrorRadians || 0);
+    group.position.copy(routePosition);
+  }
   const horizontalLength = Math.hypot(horizontalTangent.x, horizontalTangent.z);
   if (!wheelContacts.length) {
     group.position.y = getRoadSurfaceHeight(
@@ -8112,7 +12228,6 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
   }
 
   group.rotation.x = Math.atan2(travelTangent.y, horizontalLength);
-  group.rotation.z = 0;
   const axleHeights = new Map();
   const getContactHeight = contact => {
     const rotatedCenter = new THREE.Vector3(
@@ -8181,14 +12296,43 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
   const targetRoll = useMeasuredWheelAttitude
     ? Math.atan(rollSlope)
     : THREE.MathUtils.clamp(Math.atan(-rollSlope), -0.22, 0.22);
-  group.rotation.x = targetPitch;
-  group.rotation.z = targetRoll;
+  group.rotation.x = smoothTrafficAttitude(
+    group.rotation.x,
+    targetPitch,
+    deltaSeconds,
+    5
+  );
+  group.rotation.z = smoothTrafficAttitude(
+    group.rotation.z,
+    targetRoll,
+    deltaSeconds,
+    5
+  );
 
   const steeringResponse = Number.isFinite(steeringConfig?.steeringResponse) &&
     steeringConfig.steeringResponse > 0
     ? steeringConfig.steeringResponse
     : 12;
-  if (Number.isFinite(sample.curvature)) {
+  if (dynamicsState) {
+    const straightForwardSection =
+      trafficMovementDirection(group) > 0 &&
+      Math.abs(sample.curvature || 0) < 0.003 &&
+      Math.abs(dynamicsState.headingErrorRadians || 0) < THREE.MathUtils.degToRad(2);
+    group.userData.steeringAngle = straightForwardSection
+      ? 0
+      : -dynamicsState.steeringAngleRadians;
+  } else if (steeredState) {
+    const retreatPlan = group.userData.retreatPlan;
+    const retreating = retreatPlan?.stage === 'backing';
+    const straightForwardSection =
+      !retreating &&
+      trafficMovementDirection(group) > 0 &&
+      Math.abs(sample.curvature || 0) < 0.003 &&
+      Math.abs(steeredState.headingErrorRadians || 0) < THREE.MathUtils.degToRad(2);
+    group.userData.steeringAngle = straightForwardSection
+      ? 0
+      : steeredState.steeringAngleRadians;
+  } else if (Number.isFinite(sample.curvature)) {
     const steerableContacts = (group.userData.trafficWheels || [])
       .filter(wheel => wheel.steerable && Number.isFinite(wheel.contact?.z))
       .map(wheel => wheel.contact);
@@ -8228,24 +12372,42 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
   }
   for (const wheel of group.userData.trafficWheels || []) {
     if (!wheel.steeringPivot) continue;
-    wheel.steeringPivot.rotation.y = wheel.steerable
-      ? (group.userData.steeringAngle || 0)
-      : 0;
+    if (!wheel.steerable) {
+      wheel.steeringPivot.rotation.y = 0;
+      continue;
+    }
+    wheel.steeringPivot.rotation.y = steeredState &&
+      Number.isFinite(wheel.contact?.x)
+      ? ackermannWheelSteeringAngle(
+        group.userData.steeringAngle || 0,
+        group.userData.dynamicsParameters.wheelbaseMeters,
+        wheel.contact.x
+      )
+      : group.userData.steeringAngle || 0;
   }
 
-  const wheelBottomPositions = wheelContacts.map(contact => {
+  const wheelBottomSampleByContact = new Map();
+  const wheelBottomSamples = wheelContacts.map(contact => {
     const wheelBottomOffset = new THREE.Vector3(
       contact.x,
       contact.centerY - contact.radius,
       contact.z
     ).applyEuler(group.rotation);
-    const groundHeight = getRoadSurfaceHeight(
+    const sampledGroundHeight = getRoadSurfaceHeight(
       group.position.x + wheelBottomOffset.x,
       group.position.z + wheelBottomOffset.z,
-      group.position.y + wheelBottomOffset.y
+      Number.NaN
     );
-    return groundHeight - wheelBottomOffset.y;
-  }).sort((a, b) => a - b);
+    const supportHeight = Number.isFinite(sampledGroundHeight)
+      ? sampledGroundHeight - wheelBottomOffset.y
+      : group.position.y;
+    const sample = { contact, wheelBottomOffset, sampledGroundHeight, supportHeight };
+    wheelBottomSampleByContact.set(contact, sample);
+    return sample;
+  });
+  const wheelBottomPositions = wheelBottomSamples
+    .map(sample => sample.supportHeight)
+    .sort((a, b) => a - b);
   const middle = Math.floor(wheelBottomPositions.length / 2);
   const medianHeight = wheelBottomPositions.length % 2
     ? wheelBottomPositions[middle]
@@ -8271,18 +12433,17 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60) {
         }
         wheel.suspensionOffset = 0;
         wheel.steeringPivot.position.y = wheel.suspensionBaseY;
-        const bottomOffset = new THREE.Vector3(
-          wheel.contact.x,
-          wheel.contact.centerY - wheel.contact.radius,
-          wheel.contact.z
-        ).applyEuler(group.rotation);
-        const bottomX = group.position.x + bottomOffset.x;
-        const bottomZ = group.position.z + bottomOffset.z;
+        const bottomSample = wheelBottomSampleByContact.get(wheel.contact) ||
+          wheelBottomSamples.find(sample =>
+            Math.abs(sample.contact.x - wheel.contact.x) < 0.01 &&
+            Math.abs(sample.contact.centerY - wheel.contact.centerY) < 0.01 &&
+            Math.abs(sample.contact.z - wheel.contact.z) < 0.01
+          );
+        if (!bottomSample || !Number.isFinite(bottomSample.sampledGroundHeight)) continue;
+        const bottomOffset = bottomSample.wheelBottomOffset;
         const bottomY = group.position.y + bottomOffset.y;
-        const groundHeight = getRoadSurfaceHeight(bottomX, bottomZ, Number.NaN);
-        if (!Number.isFinite(groundHeight)) continue;
         wheel.suspensionOffset = THREE.MathUtils.clamp(
-          (groundHeight + 0.025 - bottomY) / localUpY,
+          (bottomSample.sampledGroundHeight + 0.025 - bottomY) / localUpY,
           -0.15,
           0.15
         );
@@ -8305,29 +12466,107 @@ function updateActiveVehicleInfo(group) {
     easting: localEasting,
     northing: localNorthing,
     elevation: localElevation,
-    speedKmh: group.userData.realSpeedKmh
+    speedKmh: group.userData.realSpeedKmh,
+    progress: group.userData.progress,
+    trafficTravelSign: group.userData.trafficTravelSign,
+    trajectoryStatus: group.userData.trajectoryStatus,
+    trajectorySafetyStop: group.userData.trajectorySafetyStop === true,
+    trajectorySafetyDiagnostic: group.userData.trajectorySafetyDiagnostic
+      ? { ...group.userData.trajectorySafetyDiagnostic }
+      : null,
+    automaticCurveManeuver: group.userData.automaticCurveManeuver
+      ? { ...group.userData.automaticCurveManeuver }
+      : null,
+    automaticManeuverStartDiagnostic:
+      group.userData.automaticManeuverStartDiagnostic
+        ? { ...group.userData.automaticManeuverStartDiagnostic }
+        : null,
+    automaticManeuverReverseExecutionDiagnostic:
+      group.userData.automaticManeuverReverseExecutionDiagnostic
+        ? { ...group.userData.automaticManeuverReverseExecutionDiagnostic }
+        : null,
+    cockpitDetection: group.userData.cockpitDetection || {
+      seat: 'aproximado',
+      steeringWheel: 'aproximado',
+      front: 'aproximado',
+      cockpitSide: group.userData.cockpitSide === 'right' ? 'derecho' : 'izquierdo'
+    },
+    cockpitDetection: group.userData.cockpitDetection || {
+      seat: 'aproximado',
+      steeringWheel: 'aproximado',
+      method: 'dimensiones-del-modelo'
+    }
   };
 }
 
 function resetTraffic() {
+  manualThrottleInput = 0;
+  manualSteeringInput = 0;
+  trafficCameraInitialized = false;
   trafficVehicles.forEach(({ group }) => {
-    const start = pathProgressAtStation(activePath, group.userData.configuredStation);
-    if (!start) return;
-    group.userData.progress = start.progress;
-    const speedMps = trafficSimulationMode === 'assisted'
-      ? 0
-      : trafficSpeedAtProgress(group, activePath, start.progress);
-    group.userData.simulationSpeedMps = speedMps;
-    group.userData.realSpeedKmh = speedMps * 3.6;
-    group.userData.speed = group.userData.pathLength > 0
-      ? speedMps / group.userData.pathLength * group.userData.direction
-      : 0;
-    if (!updateTrafficVehiclePosition(group)) return;
+    resetTrafficVehicleToConfiguredPosition(group);
   });
   const infoVehicle = trafficCameraMode !== 'none'
     ? getTrafficCameraVehicle()
     : trafficVehicles[0]?.group;
   if (infoVehicle) updateActiveVehicleInfo(infoVehicle);
+}
+
+function resetTrafficVehicleToConfiguredPosition(group) {
+  const start = Number.isFinite(group.userData.configuredProgress)
+    ? { progress: THREE.MathUtils.clamp(group.userData.configuredProgress, 0, 1) }
+    : pathProgressAtStation(activePath, group.userData.configuredStation);
+  if (!start) return false;
+  group.userData.progress = start.progress;
+  group.userData.trafficTravelSign = 1;
+  group.userData.manualManeuverThrottle = 0;
+  group.userData.steeringAngle = 0;
+  group.userData.manualSteeringAngle = 0;
+  delete group.userData.retreatPlan;
+  delete group.userData.retreatBayOffsetMeters;
+  delete group.userData.curveLaneOffsetMeters;
+  delete group.userData.curvePassingAvailable;
+  delete group.userData.trajectorySafetyStop;
+  delete group.userData.trajectorySafetyStopNotified;
+  delete group.userData.trajectorySafetyDiagnostic;
+  delete group.userData.trajectoryBodyEnvelopeDiagnostic;
+  delete group.userData.steeringLimitStopNotified;
+  delete group.userData.automaticManeuverOutOfContextNotified;
+  delete group.userData.automaticCurveManeuver;
+  delete group.userData.trajectoryStatus;
+  delete group.userData.manualManeuverStats;
+  if (trafficSimulationMode === 'steered' ||
+    trafficSimulationMode === 'manual-maneuver') {
+    delete group.userData.steeredVehicleState;
+  }
+  if (trafficSimulationMode === 'dynamic') {
+    group.userData.vehicleDynamics = createVehicleDynamicsState();
+  }
+  const speedMps = trafficSimulationMode !== 'kinematic'
+    ? 0
+    : trafficSpeedAtProgress(group, activePath, start.progress);
+  group.userData.simulationSpeedMps = speedMps;
+  group.userData.realSpeedKmh = speedMps * 3.6;
+  group.userData.speed = group.userData.pathLength > 0
+    ? speedMps / group.userData.pathLength * group.userData.direction
+    : 0;
+  group.rotation.x = 0;
+  group.rotation.z = 0;
+  group.userData.steeringAngle = 0;
+  group.userData.manualSteeringAngle = 0;
+  for (const wheel of group.userData.trafficWheels || []) {
+    if (!wheel.steeringPivot) continue;
+    wheel.steeringPivot.rotation.y = 0;
+  }
+  const positioned = updateTrafficVehiclePosition(group);
+  for (const wheel of group.userData.trafficWheels || []) {
+    if (!wheel.steeringPivot) continue;
+    wheel.steeringPivot.rotation.y = 0;
+  }
+  if (trafficSimulationMode === 'dynamic') {
+    group.userData.vehicleDynamics = createVehicleDynamicsState();
+  }
+  return positioned;
 }
 
 function guardrailSampleAtStation(path, station) {
@@ -8465,35 +12704,55 @@ function createGuardrailSide(path, config, side) {
     reflectorStations.push(station);
   }
   if (reflectorStations.length) {
+    const reflectorBackings = new THREE.InstancedMesh(
+      guardrailReflectorBackingGeometry,
+      guardrailReflectorBackingMaterial,
+      reflectorStations.length
+    );
     const reflectors = new THREE.InstancedMesh(
       guardrailReflectorGeometry,
       guardrailReflectorMaterial,
       reflectorStations.length
     );
+    const reflectorTransform = new THREE.Object3D();
     reflectorStations.forEach((station, index) => {
       const sample = guardrailSampleAtStation(path, station);
       if (!sample) return;
       const tangent = sample.tangent.clone().setY(0).normalize();
       const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
-      postTransform.position.copy(sample.position)
+      const reflectorCenter = sample.position.clone()
         .addScaledVector(normal, lateralOffset - sideSign * 0.04);
       const reflectorGroundHeight = getRoadSurfaceHeight(
-        postTransform.position.x,
-        postTransform.position.z,
+        reflectorCenter.x,
+        reflectorCenter.z,
         sample.position.y
       ) + config.verticalOffset;
-      postTransform.position.y = reflectorGroundHeight + railCenterHeight;
-      postTransform.scale.set(1, 1, 1);
-      postTransform.rotation.set(0, Math.atan2(tangent.x, tangent.z), 0);
-      postTransform.updateMatrix();
-      reflectors.setMatrixAt(index, postTransform.matrix);
+      reflectorCenter.y = reflectorGroundHeight + railCenterHeight;
+      reflectorTransform.position.copy(reflectorCenter);
+      reflectorTransform.scale.set(1, 1, 1);
+      reflectorTransform.rotation.set(0, Math.atan2(tangent.x, tangent.z), 0);
+      reflectorTransform.updateMatrix();
+      reflectorBackings.setMatrixAt(index, reflectorTransform.matrix);
+      reflectorTransform.position
+        .copy(reflectorCenter)
+        .addScaledVector(normal, -sideSign * 0.037);
+      reflectorTransform.updateMatrix();
+      reflectors.setMatrixAt(index, reflectorTransform.matrix);
     });
+    reflectorBackings.instanceMatrix.needsUpdate = true;
+    reflectorBackings.computeBoundingSphere();
     reflectors.instanceMatrix.needsUpdate = true;
     reflectors.computeBoundingSphere();
+    reflectorBackings.castShadow = false;
+    reflectorBackings.receiveShadow = true;
+    reflectors.castShadow = false;
+    reflectors.receiveShadow = true;
+    group.add(reflectorBackings);
     group.add(reflectors);
   }
 
   scene.add(group);
+  applyNightLightingToObject(group);
   return group;
 }
 
@@ -8784,9 +13043,8 @@ const roadsideAssetCatalog = [
     family: 'information',
     shape: 'km-marker',
     symbol: 'Km',
-    valueLabel: 'Progresiva / leyenda',
-    defaultValue: '0+000',
-    faceImage: new URL('../Señalizaciones/Señales Informativas/I-8.png', import.meta.url).href
+    valueLabel: 'Kilometraje (km+metros, sin +)',
+    defaultValue: '0000'
   },
   { value: 'sign-hospital', label: 'I-14 — Hospital', family: 'information', shape: 'service', icon: 'hospital' },
   { value: 'sign-first-aid', label: 'I-13 — Primeros auxilios', family: 'information', shape: 'medical-service', icon: 'first-aid' },
@@ -9636,7 +13894,7 @@ function roadsideAssetDisplayLabel(type, routeClass) {
 const roadsideRouteClassLabels = {
   national: 'Nacional',
   departmental: 'Departamental',
-  provincial: 'Provincial / vecinal'
+  provincial: 'Vecinal'
 };
 
 function updateRoadsideAssetHeight() {
@@ -9646,18 +13904,29 @@ function updateRoadsideAssetHeight() {
   const definition = roadsideSignDefinitions.get($('roadsideAssetType').value);
   $('roadsideSupportZoneRow').hidden = !['regulatory', 'warning'].includes(definition?.family);
   const valueInput = $('roadsideAssetValue');
+  $('roadsideKilometerNote').hidden = !isKilometerMarker;
+  valueInput.maxLength = isKilometerMarker ? 6 : 18;
+  valueInput.inputMode = isKilometerMarker ? 'numeric' : 'text';
   $('roadsideAssetHeightCaption').textContent = isLight
     ? 'Altura total del poste (m)'
     : isKilometerMarker ? 'Altura visible del hito (m)' : 'Altura del centro de la señal (m)';
   $('roadsideAssetHeight').min = isLight ? '3' : isKilometerMarker ? '1.0' : '1';
   $('roadsideAssetHeight').max = isLight ? '20' : isKilometerMarker ? '1.5' : '8';
   $('roadsideAssetHeight').value = isLight ? '8' : isKilometerMarker ? '1.2' : '2.2';
+  const textScaleInput = $('roadsideAssetTextScale');
+  textScaleInput.max = isKilometerMarker ? '125' : String(MAX_ROADSIDE_SIGN_SCALE * 100);
+  if (isKilometerMarker && Number(textScaleInput.value) > 125) textScaleInput.value = '125';
   $('roadsideAssetValueRow').hidden = !definition?.valueLabel;
   $('roadsideLightBatchControls').hidden = !isLight;
   $('roadsideAssetDirectionRow').hidden = isLight;
   $('selectedRoadsideAssetDirectionRow').hidden = isLight;
   $('roadsideSignSizeControls').hidden = isLight;
   $('roadsideSignSizeNote').hidden = isLight;
+  $('roadsideAssetSymbolScale').closest('label').hidden = isKilometerMarker;
+  $('roadsideAssetMarkerFacesRow').hidden = !isKilometerMarker;
+  $('roadsideSignSizeNote').textContent = isKilometerMarker
+    ? '100% es la referencia MTC de 100 mm. Puedes aumentar hasta 125%; el tamaño mayor puede exceder la referencia normativa.'
+    : 'Al ampliar letras o símbolos, la placa crece para mantenerlos dentro del marco; verifica sus dimensiones con la norma MTC.';
   $('roadsideAssetRouteRow').hidden = !isKilometerMarker && !isRouteMarker;
   $('roadsideAssetValueCaption').textContent = definition?.valueLabel || '';
   if (valueInput.dataset.type !== $('roadsideAssetType').value) {
@@ -9691,6 +13960,8 @@ function syncSelectedRoadsideAssetValueEditor(definition, values = {}, force = f
   const row = $('selectedRoadsideAssetValueRow');
   if (!row) return;
   const type = $('roadsideAssetType').value;
+  const isKilometerMarker = type === 'sign-km-marker';
+  $('selectedRoadsideAssetKilometerNote').hidden = !isKilometerMarker;
   [1, 2, 3, 4].forEach(index => {
     const field = index === 1 ? 'value' : `value${index}`;
     const suffix = index === 1 ? '' : index;
@@ -9698,6 +13969,10 @@ function syncSelectedRoadsideAssetValueEditor(definition, values = {}, force = f
     const input = $(`selectedRoadsideAssetValue${suffix}`);
     $(`selectedRoadsideAssetValue${suffix}Row`).hidden = !label;
     $(`selectedRoadsideAssetValue${suffix}Caption`).textContent = label || '';
+    if (index === 1) {
+      input.maxLength = isKilometerMarker ? 6 : 18;
+      input.inputMode = isKilometerMarker ? 'numeric' : 'text';
+    }
     if (force || input.dataset.type !== type) {
       const mainInput = $(`roadsideAssetValue${suffix}`);
       input.value = values[field] ?? mainInput.value ?? definition?.[`defaultValue${suffix}`] ?? '';
@@ -9713,6 +13988,27 @@ function syncSelectedRoadsideAssetValueEditor(definition, values = {}, force = f
   }
 }
 
+function syncSelectedRoadsideAssetMarkerOptions(config = {}, force = false) {
+  const isKilometerMarker = $('selectedRoadsideAssetType').value === 'sign-km-marker';
+  const options = $('selectedRoadsideAssetMarkerOptions');
+  options.hidden = !isKilometerMarker;
+  $('selectedRoadsideAssetExtraNote').hidden = isKilometerMarker;
+  if (!isKilometerMarker) return;
+  const fields = [
+    ['selectedRoadsideAssetRouteClass', config.routeClass || $('roadsideAssetRouteClass').value || 'national'],
+    ['selectedRoadsideAssetRouteCode', config.routeCode ?? $('roadsideAssetRouteCode').value],
+    ['selectedRoadsideAssetMarkerFaces', config.markerFaces || $('roadsideAssetMarkerFaces').value || 'both'],
+    ['selectedRoadsideAssetTextScale', Math.min(125, Math.round((config.textScale || Number($('roadsideAssetTextScale').value) / 100 || 1) * 100))]
+  ];
+  fields.forEach(([id, value]) => {
+    const input = $(id);
+    if (force || input.dataset.type !== 'sign-km-marker') {
+      input.value = value;
+      input.dataset.type = 'sign-km-marker';
+    }
+  });
+}
+
 function syncKilometerMarkerValue() {
   const valueInput = $('roadsideAssetValue');
   if ($('roadsideAssetType').value !== 'sign-km-marker' || valueInput.dataset.userSet === 'true') return;
@@ -9720,7 +14016,7 @@ function syncKilometerMarkerValue() {
   if (Number.isFinite(station)) valueInput.value = formatKilometerMarker(station);
 }
 
-function createKilometerMarkerTexture(imageUrl, routeCode, value) {
+function createKilometerMarkerTexture(routeClass, routeCode, value, textScale = 1) {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 1111;
@@ -9733,63 +14029,39 @@ function createKilometerMarkerTexture(imageUrl, routeCode, value) {
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
 
-  const drawMarker = image => {
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    if (image) {
-      context.drawImage(image, 72, 30, 144, 626, 0, 0, canvas.width, canvas.height);
-    } else {
-      context.fillStyle = '#083f7d';
-      context.fillRect(0, 0, canvas.width, canvas.height);
-    }
+  const markerColors = KILOMETER_MARKER_COLORS[routeClass] || KILOMETER_MARKER_COLORS.national;
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  const routeRowHeight = canvas.height * 125 / 1200;
+  const headerHeight = routeRowHeight * 2;
+  const fontSize = 140 * THREE.MathUtils.clamp(Number(textScale) || 1, 0.5, 1.25);
+  context.fillStyle = markerColors.background;
+  context.fillRect(0, 0, canvas.width, headerHeight);
+  context.fillStyle = markerColors.foreground;
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  const routeCodeParts = parseKilometerMarkerRouteCode(routeCode) || { prefix: 'KM', number: '' };
+  context.font = `700 ${fontSize}px Arial, sans-serif`;
+  if (routeCodeParts.prefix) {
+    context.fillText(routeCodeParts.prefix, 128, routeRowHeight / 2, 214);
+  }
+  if (routeCodeParts.number) {
+    context.fillText(routeCodeParts.number, 128, routeRowHeight * 1.5, 214);
+  }
 
-    context.fillStyle = '#083f7d';
-    context.fillRect(14, 14, 228, 40);
-    context.fillStyle = '#ffffff';
-    context.font = `700 ${Math.min(30, 210 / Math.max(routeCode.length, 1))}px Arial, sans-serif`;
-    context.textAlign = 'center';
-    context.textBaseline = 'middle';
-    context.fillText(routeCode.trim().toUpperCase() || 'KM', 128, 34, 214);
-
-    const characters = [...String(value || '0+000').replace(/\s/g, '')];
-    const panelTop = 216;
-    const panelHeight = 704;
-    const panelLeft = 14;
-    const panelWidth = 228;
-    context.beginPath();
-    context.roundRect(panelLeft, panelTop, panelWidth, panelHeight, 11);
-    context.fillStyle = '#ffffff';
-    context.fill();
-    context.strokeStyle = '#202326';
-    context.lineWidth = 6;
-    context.stroke();
-
-    const rowHeight = panelHeight / characters.length;
-    context.font = `700 ${Math.min(104, rowHeight * 0.76)}px Arial, sans-serif`;
-    context.fillStyle = '#202326';
-    characters.forEach((character, index) => {
-      const rowTop = panelTop + rowHeight * index;
-      context.fillText(character, 128, rowTop + rowHeight / 2, panelWidth - 20);
-      if (index < characters.length - 1) {
-        context.beginPath();
-        context.moveTo(panelLeft + 5, rowTop + rowHeight);
-        context.lineTo(panelLeft + panelWidth - 5, rowTop + rowHeight);
-        context.stroke();
-      }
-    });
-  };
-
-  drawMarker(null);
-  const image = new Image();
-  image.addEventListener('load', () => {
-    drawMarker(image);
-    texture.needsUpdate = true;
-  }, { once: true });
-  image.addEventListener('error', () => {
-    const message = `No se pudo cargar la imagen del hito kilométrico: ${imageUrl}`;
-    console.error(message);
-    setStatus(message);
-  }, { once: true });
-  image.src = imageUrl;
+  const characters = [...normalizeKilometerMarkerNumber(value)];
+  const digitRowHeight = canvas.height * 125 / 1200;
+  const digitStartOffset = canvas.height * 35 / 1200;
+  context.font = `700 ${fontSize}px Arial, sans-serif`;
+  context.fillStyle = '#202326';
+  characters.forEach((character, index) => {
+    context.fillText(
+      character,
+      128,
+      headerHeight + digitStartOffset + digitRowHeight * (index + 0.5),
+      214
+    );
+  });
   return texture;
 }
 
@@ -12349,6 +16621,7 @@ async function attachRoadsideLightModel(group, config) {
       model,
       config.height * (Number.parseFloat($('vertExag')?.value) || 1)
     );
+    normalized.rotation.y = roadsideLightModelYaw(group.userData.roadsideSide);
     normalized.name = asset.label;
     normalized.traverse(object => {
       if (!object.isMesh) return;
@@ -12358,6 +16631,7 @@ async function attachRoadsideLightModel(group, config) {
     group.userData.lightProceduralRoot.visible = false;
     group.userData.lightModel = normalized;
     group.add(normalized);
+    applyNightLightingToObject(normalized);
   } catch (error) {
     console.error(`No se pudo cargar el poste de luz "${asset.label}".`, error);
     setStatus(`No se pudo cargar el modelo "${asset.label}": ${error.message}`);
@@ -12457,25 +16731,40 @@ function createRoadsideAsset(path, config, side, attachToScene = true) {
       0,
       proceduralRoot
     );
-    addMesh(
-      new THREE.BoxGeometry(0.44, 0.022, 0.22),
-      new THREE.MeshBasicMaterial({ color: 0xffe9ab }),
+    const emitterMaterial = new THREE.MeshStandardMaterial({
+      color: 0x51452d,
+      emissive: 0xffd78a,
+      emissiveIntensity: 0,
+      roughness: 0.28
+    });
+    emitterMaterial.userData.dayNightEmitter = true;
+    emitterMaterial.userData.nightEmissiveIntensity = 4;
+    const emitter = addMesh(
+      new THREE.SphereGeometry(0.105, 10, 8),
+      emitterMaterial,
       headX,
       height - 0.21,
-      0,
-      proceduralRoot
+      0
     );
+    emitter.name = 'street-light-bulb';
+    const streetLight = new THREE.PointLight(0xffd69a, 230, 32, 2);
+    streetLight.name = 'night-street-light-source';
+    streetLight.position.set(headX, height - 0.21, 0);
+    streetLight.visible = false;
+    streetLight.castShadow = false;
+    streetLight.userData.nightStreetLight = true;
+    group.add(streetLight);
+    nightStreetLights.add(streetLight);
     if (config.type !== 'light-procedural') {
       void attachRoadsideLightModel(group, config);
     }
   } else if (config.type === 'sign-km-marker') {
     const exposedHeight = config.height;
-    const buriedDepth = 0.4;
-    const textScale = THREE.MathUtils.clamp(
+    const textScale = Math.min(1.25, THREE.MathUtils.clamp(
       Number(config.textScale) || 1,
       MIN_ROADSIDE_SIGN_SCALE,
       MAX_ROADSIDE_SIGN_SCALE
-    );
+    ));
     const markerGroup = new THREE.Group();
     group.add(markerGroup);
     const addMarkerMesh = (geometry, material, x, y, z) => {
@@ -12484,33 +16773,105 @@ function createRoadsideAsset(path, config, side, attachToScene = true) {
       markerGroup.add(mesh);
       return mesh;
     };
-    const postBody = new THREE.MeshStandardMaterial({ color: 0x083f7d, roughness: 0.72, metalness: 0.03 });
-    const postShape = roundedRectShape(0.25, exposedHeight + buriedDepth, 0.025);
-    addSignPlateExtrusion(markerGroup, postShape, postBody, (exposedHeight - buriedDepth) / 2, -0.144, 0.14);
-    const routeCode = config.routeCode?.trim() || 'Km';
-    const markerDefinition = roadsideSignDefinitions.get(config.type);
-    if (!markerDefinition?.faceImage) throw new Error('Falta la imagen base del hito kilométrico I-2A.');
+    const routeCode = config.routeCode?.trim() || 'KM';
+    const markerColors = KILOMETER_MARKER_COLORS[config.routeClass] || KILOMETER_MARKER_COLORS.national;
     const markerTexture = createKilometerMarkerTexture(
-      markerDefinition.faceImage,
+      config.routeClass,
       routeCode,
-      config.value || formatKilometerMarker(config.station)
+      config.automaticKilometerValue
+        ? formatKilometerMarker(config.station)
+        : config.value || formatKilometerMarker(config.station),
+      textScale
+    );
+    const markerHeaderHeight = exposedHeight * 250 / 1200;
+    const postBody = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.72,
+      metalness: 0.03
+    });
+    const markerSideMaterial = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.72,
+      metalness: 0.03
+    });
+    markerSideMaterial.onBeforeCompile = shader => {
+      shader.uniforms.markerBandColor = {
+        value: new THREE.Color(markerColors.background)
+      };
+      shader.uniforms.markerBandStart = {
+        value: exposedHeight / 2 - markerHeaderHeight
+      };
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying float vKilometerMarkerLocalY;')
+        .replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\nvKilometerMarkerLocalY = position.y;'
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nvarying float vKilometerMarkerLocalY;\nuniform vec3 markerBandColor;\nuniform float markerBandStart;'
+        )
+        .replace(
+          '#include <color_fragment>',
+          '#include <color_fragment>\nif (vKilometerMarkerLocalY >= markerBandStart) diffuseColor.rgb = markerBandColor;'
+        );
+    };
+    markerSideMaterial.customProgramCacheKey = () => 'kilometer-marker-side-band-v1';
+    const postShape = roundedRectShape(0.25, exposedHeight, 0.012);
+    addSignPlateExtrusion(
+      markerGroup,
+      postShape,
+      [postBody, markerSideMaterial],
+      exposedHeight / 2,
+      -0.144,
+      0.14
     );
     const markerFaceMaterial = new THREE.MeshBasicMaterial({
       map: markerTexture,
       toneMapped: false,
       side: THREE.FrontSide
     });
-    const markerFace = addMarkerMesh(
-      new THREE.PlaneGeometry(0.25, exposedHeight),
+    const markerTopMaterial = new THREE.MeshStandardMaterial({
+      color: markerColors.background,
+      roughness: 0.72,
+      metalness: 0.03
+    });
+    const markerFaceHeight = exposedHeight - 0.004;
+    const frontFace = addMarkerMesh(
+      new THREE.PlaneGeometry(0.246, markerFaceHeight),
       markerFaceMaterial,
       0,
       exposedHeight / 2,
-      0.026
+      0.003
     );
-    markerFace.renderOrder = 2;
-    markerFace.castShadow = false;
-    markerFace.receiveShadow = false;
-    markerGroup.scale.setScalar(textScale);
+    frontFace.renderOrder = 2;
+    frontFace.castShadow = false;
+    frontFace.receiveShadow = false;
+    const backFace = addMarkerMesh(
+      new THREE.PlaneGeometry(0.246, markerFaceHeight),
+      markerFaceMaterial,
+      0,
+      exposedHeight / 2,
+      -0.151
+    );
+    backFace.rotation.y = Math.PI;
+    backFace.renderOrder = 2;
+    backFace.castShadow = false;
+    backFace.receiveShadow = false;
+    backFace.visible = config.markerFaces !== 'one';
+    const markerCenterZ = -0.074;
+    const topFace = addMarkerMesh(
+      new THREE.PlaneGeometry(0.25, 0.14),
+      markerTopMaterial,
+      0,
+      exposedHeight + 0.001,
+      markerCenterZ
+    );
+    topFace.rotation.x = -Math.PI / 2;
+    topFace.renderOrder = 1;
+    topFace.castShadow = false;
+    topFace.receiveShadow = false;
   } else {
     const definition = roadsideSignDefinitions.get(config.type);
     if (!definition) return null;
@@ -12626,7 +16987,10 @@ function createRoadsideAsset(path, config, side, attachToScene = true) {
     signGroup.scale.setScalar(boardScale);
     signGroup.position.y = config.height * (1 - boardScale);
   }
-  if (attachToScene) scene.add(group);
+  if (attachToScene) {
+    scene.add(group);
+    applyNightLightingToObject(group);
+  }
   return group;
 }
 
@@ -12634,6 +16998,7 @@ function disposeRoadsideAssetGroup(group) {
   group.userData.disposed = true;
   scene.remove(group);
   group.traverse(object => {
+    if (object.userData.nightStreetLight) nightStreetLights.delete(object);
     if (!object.isMesh) return;
     object.geometry?.dispose();
     const materials = Array.isArray(object.material) ? object.material : [object.material];
@@ -12662,8 +17027,10 @@ function loadRoadsideAssetEditor(config) {
   $('roadsideAssetSpacing').value = '40';
   $('roadsideAssetOffsetHorizontal').value = config.horizontalOffset;
   $('roadsideAssetOffsetVertical').value = config.verticalOffset;
-  $('roadsideAssetValue').value = config.value ||
-    roadsideSignDefinitions.get(config.type)?.defaultValue || '';
+  const savedValue = config.value || roadsideSignDefinitions.get(config.type)?.defaultValue || '';
+  $('roadsideAssetValue').value = config.type === 'sign-km-marker'
+    ? normalizeKilometerMarkerNumber(savedValue)
+    : savedValue;
   [2, 3, 4].forEach(index => {
     $('roadsideAssetValue' + index).value = config['value' + index] ||
       roadsideSignDefinitions.get(config.type)?.['defaultValue' + index] || '';
@@ -12674,7 +17041,10 @@ function loadRoadsideAssetEditor(config) {
   syncKilometerMarkerValue();
   $('roadsideAssetRouteClass').value = config.routeClass || 'national';
   $('roadsideAssetRouteCode').value = config.routeCode || '';
-  $('roadsideAssetTextScale').value = Math.round((config.textScale || 1) * 100);
+  $('roadsideAssetMarkerFaces').value = config.markerFaces === 'one' ? 'one' : 'both';
+  $('roadsideAssetTextScale').value = config.type === 'sign-km-marker'
+    ? Math.min(125, Math.round((config.textScale || 1) * 100))
+    : Math.round((config.textScale || 1) * 100);
   $('roadsideAssetSymbolScale').value = Math.round((config.symbolScale || 1) * 100);
   $('roadsideAssetStation').dataset.userSet = 'true';
   $('roadsideAssetOffsetHorizontal').dataset.userSet = 'true';
@@ -12699,6 +17069,7 @@ function loadRoadsideAssetEditor(config) {
     value4: $('roadsideAssetValue4').value,
     routeName: $('roadsideAssetRouteName').value
   }, true);
+  syncSelectedRoadsideAssetMarkerOptions(config, true);
 }
 
 function applySelectedRoadsideAssetProperties() {
@@ -12715,6 +17086,12 @@ function applySelectedRoadsideAssetProperties() {
   $('roadsideAssetHeight').value = $('selectedRoadsideAssetHeight').value;
   $('roadsideAssetOffsetHorizontal').value = $('selectedRoadsideAssetOffsetHorizontal').value;
   $('roadsideAssetOffsetVertical').value = $('selectedRoadsideAssetOffsetVertical').value;
+  if ($('selectedRoadsideAssetType').value === 'sign-km-marker') {
+    $('roadsideAssetRouteClass').value = $('selectedRoadsideAssetRouteClass').value;
+    $('roadsideAssetRouteCode').value = $('selectedRoadsideAssetRouteCode').value.trim();
+    $('roadsideAssetMarkerFaces').value = $('selectedRoadsideAssetMarkerFaces').value;
+    $('roadsideAssetTextScale').value = $('selectedRoadsideAssetTextScale').value;
+  }
   [1, 2, 3, 4].forEach(index => {
     const suffix = index === 1 ? '' : index;
     if (!$(`selectedRoadsideAssetValue${suffix}Row`).hidden) {
@@ -12838,6 +17215,7 @@ function rebuildRoadsideAssets(path) {
     }
   });
   updateRoadsideAssetDirectionVisibility();
+  updateNightLightSources();
 }
 
 function updateRoadsideAssetDirectionVisibility() {
@@ -12859,7 +17237,17 @@ function updateRoadsideAssetDirectionVisibility() {
 }
 
 function addRoadsideAssetConfig() {
-  saveRoadsideAssetConfig();
+  const status = $('roadsideAssetStatus');
+  status.hidden = true;
+  status.textContent = '';
+  try {
+    saveRoadsideAssetConfig();
+  } catch (error) {
+    console.error('No se pudo agregar el elemento de vía.', error);
+    setStatus(`No se pudo agregar el elemento de vía: ${error.message || error}`);
+  }
+  status.textContent = $('status').textContent;
+  status.hidden = !status.textContent;
 }
 
 function updateSelectedRoadsideAssetConfig() {
@@ -12914,10 +17302,25 @@ function saveRoadsideAssetConfig(configId = null) {
   const textScalePercent = isLight ? 100 : Number.parseFloat($('roadsideAssetTextScale').value);
   const symbolScalePercent = isLight ? 100 : Number.parseFloat($('roadsideAssetSymbolScale').value);
   const isKilometerMarker = type === 'sign-km-marker';
+  const routeCodeParts = isKilometerMarker ? parseKilometerMarkerRouteCode(routeCode) : null;
+  const normalizedRouteCode = isKilometerMarker
+    ? normalizeKilometerMarkerRouteCode(routeCode)
+    : routeCode;
   const minimumHeight = isLight ? 3 : 1;
   const maximumHeight = isLight ? 20 : isKilometerMarker ? 1.5 : 8;
+  const maximumTextScalePercent = isKilometerMarker
+    ? 125
+    : MAX_ROADSIDE_SIGN_SCALE * 100;
   if (!roadsideAssetLabels[type] || (!isLight && !definition) || !Number.isFinite(station)) {
     setStatus('Indica una progresiva válida dentro del alineamiento.');
+    return;
+  }
+  if (isKilometerMarker && routeCode && !routeCodeParts) {
+    setStatus('Ingresa el código de ruta con prefijo y número, por ejemplo PE 28C, AM 100 o LM 519.');
+    return;
+  }
+  if (isKilometerMarker && !/^\d{1,6}$/.test(value)) {
+    setStatus('Ingresa el kilometraje como dígitos sin separador; por ejemplo, 2+005 se ingresa 2005.');
     return;
   }
   if (!Number.isInteger(count) || count < 1 || count > 100) {
@@ -12928,9 +17331,11 @@ function saveRoadsideAssetConfig(configId = null) {
     setStatus('La separación entre postes de luz debe estar entre 5 y 1000 m.');
     return;
   }
-  if (!Number.isFinite(textScalePercent) || textScalePercent < MIN_ROADSIDE_SIGN_SCALE * 100 || textScalePercent > MAX_ROADSIDE_SIGN_SCALE * 100 ||
+  if (!Number.isFinite(textScalePercent) || textScalePercent < MIN_ROADSIDE_SIGN_SCALE * 100 || textScalePercent > maximumTextScalePercent ||
       !Number.isFinite(symbolScalePercent) || symbolScalePercent < MIN_ROADSIDE_SIGN_SCALE * 100 || symbolScalePercent > MAX_ROADSIDE_SIGN_SCALE * 100) {
-    setStatus(`El tamaño de letras y símbolos debe estar entre ${MIN_ROADSIDE_SIGN_SCALE * 100}% y ${MAX_ROADSIDE_SIGN_SCALE * 100}%.`);
+    setStatus(isKilometerMarker
+      ? 'El tamaño de las letras del hito debe estar entre 50% y 125%; 100% es la referencia de 100 mm del MTC.'
+      : `El tamaño de letras y símbolos debe estar entre ${MIN_ROADSIDE_SIGN_SCALE * 100}% y ${MAX_ROADSIDE_SIGN_SCALE * 100}%.`);
     return;
   }
   const stations = Array.from({ length: count }, (_, index) => station + index * spacing);
@@ -13012,7 +17417,10 @@ function saveRoadsideAssetConfig(configId = null) {
     routeName,
     automaticKilometerValue,
     routeClass,
-    routeCode,
+    routeCode: normalizedRouteCode,
+    markerFaces: isKilometerMarker
+      ? $('roadsideAssetMarkerFaces').value
+      : undefined,
     supportZone,
     textScale: textScalePercent / 100,
     symbolScale: symbolScalePercent / 100
@@ -13075,6 +17483,8 @@ let nextManualRoadMarkingId = 1;
 let manualRoadMarkingPathCache = { path: null, points: [] };
 const manualRoadMarkingTextures = new Map();
 let roadMarkingOffsets = {};
+let roadMarkingPointConfigurations = [];
+let nextRoadMarkingPointConfigurationId = 1;
 let legacyRoadMarkingOffsets = { center: 0, left: 0, right: 0 };
 let corridorComponents = [];
 let selectedCorridorComponentId = null;
@@ -14921,7 +19331,13 @@ function buildCorridor(points, width, preserveComponents = false) {
   sidewalkMeshes.forEach(m => { scene.remove(m); m.geometry.dispose(); m.material.dispose(); });
   sidewalkMeshes = [];
   clearRoadMarkings();
-  if (!points || points.length < 2) return;
+  if (!points || points.length < 2) {
+    syncRoadStudTargetOptions();
+    if (manualRoadMarkingConfigs.some(config => config.markingLine)) {
+      rebuildManualRoadMarkings();
+    }
+    return;
+  }
 
   const left = [], right = [], center = [];
   for (let i = 0; i < points.length; i++) {
@@ -15024,11 +19440,20 @@ function buildCorridor(points, width, preserveComponents = false) {
     distances.push(distances[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].z - points[i - 1].z));
   }
   corridorMesh.userData.markingData = { points, center, width, distances };
-  markingMesh = buildGeneratedRoadMarkings(corridorMesh.userData.markingData, currentRoadMarkingOptions());
+  const markingOptions = currentRoadMarkingOptions();
+  markingMesh = markingOptions.markingSourceMode === 'point-code' && activeAlignment
+    ? crossSectionRoadMarkings(
+      activeAlignment,
+      CONFIG.vertExag,
+      modelOrigin || alignmentModelOrigin(activeAlignment),
+      markingOptions
+    )
+    : buildGeneratedRoadMarkings(corridorMesh.userData.markingData, markingOptions);
   if (markingMesh) {
     markingMesh.visible = $('chkCorridor').checked && $('chkRoadMarkings').checked;
     scene.add(markingMesh);
   }
+  syncRoadStudTargetOptions();
   createTraffic(points);
   rebuildGuardrails(points);
   rebuildRoadsideAssets(points);
@@ -15038,12 +19463,168 @@ function buildCorridor(points, width, preserveComponents = false) {
   if (manualRoadMarkingConfigs.length) rebuildManualRoadMarkings();
 }
 
+function syncRoadMarkingCodeControls(preferredCode = null) {
+  const mode = $('markingSourceMode');
+  const codeSelect = $('markingPointCode');
+  if (!mode || !codeSelect) return;
+  const codes = roadMarkingPointCodes(activeAlignment);
+  const codeModeOption = Array.from(mode.options).find(option =>
+    option.value === 'point-code'
+  );
+  if (codeModeOption) codeModeOption.disabled = codes.length === 0;
+
+  const previousCode = preferredCode || codeSelect.value || codeSelect.dataset.code;
+  codeSelect.replaceChildren();
+  if (!codes.length) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'No hay códigos de punto disponibles';
+    codeSelect.append(option);
+    codeSelect.value = '';
+    codeSelect.disabled = true;
+    $('addMarkingPointLine').disabled = true;
+    if (mode.value === 'point-code' && activeAlignment) mode.value = 'standard';
+    $('markingPointCodeControls').hidden = true;
+    $('markingPointCodeStatus').textContent =
+      'Sin códigos de punto en el alineamiento; se usa el trazado estándar.';
+    return;
+  }
+
+  codes.forEach(code => {
+    const option = document.createElement('option');
+    option.value = code;
+    option.textContent = code;
+    codeSelect.append(option);
+  });
+  const selectedCode = codes.find(code =>
+    code.toLowerCase() === String(previousCode || '').toLowerCase()
+  ) || codes[0];
+  codeSelect.value = selectedCode;
+  codeSelect.dataset.code = selectedCode;
+  codeSelect.disabled = mode.value !== 'point-code';
+  $('addMarkingPointLine').disabled = mode.value !== 'point-code';
+  $('markingPointCodeControls').hidden = mode.value !== 'point-code';
+  $('markingPointCodeStatus').textContent =
+    `${codes.length} códigos disponibles; ${roadMarkingPointConfigurations.length} marcas guardadas.`;
+}
+
+const ROAD_MARKING_POINT_STYLES = {
+  'double-continuous': 'Doble amarilla continua',
+  'single-continuous': 'Amarilla continua',
+  'dashed-yellow': 'Amarilla discontinua',
+  'mixed-left': 'Doble mixta: continua a la izquierda',
+  'mixed-right': 'Doble mixta: continua a la derecha',
+  'white-continuous': 'Blanca continua',
+  'dashed-white': 'Blanca discontinua'
+};
+
+function normalizeRoadMarkingPointStyle(value, legacyColor = '') {
+  if (Object.prototype.hasOwnProperty.call(ROAD_MARKING_POINT_STYLES, value)) return value;
+  const color = String(legacyColor).trim().toLowerCase();
+  return color === 'white' || color === '#f4f5f0'
+    ? 'white-continuous'
+    : 'single-continuous';
+}
+
+function restoreRoadMarkingPointConfigurations(settings) {
+  const saved = Array.isArray(settings.markingPointLines)
+    ? settings.markingPointLines
+    : typeof settings.markingPointCode === 'string' && settings.markingPointCode.trim()
+      ? [{
+        id: 1,
+        code: settings.markingPointCode.trim(),
+        side: 'center',
+        color: settings.markingPointColor
+      }]
+      : [];
+  const usedIds = new Set();
+  let fallbackId = 1;
+  roadMarkingPointConfigurations = saved
+    .filter(configuration =>
+      configuration && typeof configuration.code === 'string' && configuration.code.trim()
+    )
+    .map(configuration => {
+      let id = Number.isSafeInteger(configuration.id) && configuration.id > 0
+        ? configuration.id
+        : fallbackId;
+      while (usedIds.has(id)) id = Math.max(fallbackId, id + 1);
+      usedIds.add(id);
+      fallbackId = Math.max(fallbackId, id + 1);
+      return {
+        id,
+        code: configuration.code.trim(),
+        side: ['left', 'center', 'right'].includes(configuration.side)
+          ? configuration.side
+          : 'center',
+        style: normalizeRoadMarkingPointStyle(configuration.style, configuration.color)
+      };
+    });
+  nextRoadMarkingPointConfigurationId = fallbackId;
+  renderRoadMarkingPointConfigurations();
+}
+
+function renderRoadMarkingPointConfigurations() {
+  const list = $('markingPointLineList');
+  list.replaceChildren();
+  if (!roadMarkingPointConfigurations.length) {
+    const empty = document.createElement('li');
+    empty.textContent = 'Aún no agregaste marcas por código.';
+    list.append(empty);
+    return;
+  }
+
+  const sideLabels = { left: 'Izquierda', center: 'Eje', right: 'Derecha' };
+  roadMarkingPointConfigurations.forEach(configuration => {
+    const item = document.createElement('li');
+    const description = document.createElement('span');
+    description.textContent =
+      `${sideLabels[configuration.side]} · ${configuration.code} · ${ROAD_MARKING_POINT_STYLES[configuration.style]}`;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = 'Quitar';
+    remove.setAttribute('aria-label', `Quitar marca ${configuration.code}`);
+    remove.addEventListener('click', () => {
+      roadMarkingPointConfigurations = roadMarkingPointConfigurations
+        .filter(item => item.id !== configuration.id);
+      renderRoadMarkingPointConfigurations();
+      syncRoadMarkingCodeControls();
+      scheduleRoadMarkingRebuild(120);
+    });
+    item.append(description, remove);
+    list.append(item);
+  });
+}
+
+function addRoadMarkingPointConfiguration() {
+  const code = $('markingPointCode').value.trim();
+  if (!code) {
+    $('markingPointCodeStatus').textContent = 'Selecciona un código de punto antes de añadir la marca.';
+    return;
+  }
+  roadMarkingPointConfigurations.push({
+    id: nextRoadMarkingPointConfigurationId++,
+    code,
+    side: $('markingPointSide').value,
+    style: $('markingPointStyle').value
+  });
+  renderRoadMarkingPointConfigurations();
+  syncRoadMarkingCodeControls(code);
+  scheduleRoadMarkingRebuild(120);
+}
+
 function currentRoadMarkingOptions() {
+  syncRoadMarkingCodeControls();
   const parsedHeight = Number.parseFloat($('markingHeightAboveProfile')?.value);
   return {
     roadClass: $('markingRoadClass')?.value || 'conventional',
     centerType: $('markingCenterType')?.value || 'double-continuous',
     zone: $('markingZone')?.value || 'rural',
+    markingSourceMode: $('markingSourceMode')?.value || 'standard',
+    markingPointCode: $('markingPointCode')?.value ||
+      $('markingPointCode')?.dataset.code || '',
+    markingPointLines: roadMarkingPointConfigurations.map(configuration => ({
+      ...configuration
+    })),
     horizontalOffsetCenter: legacyRoadMarkingOffsets.center,
     horizontalOffsetLeft: legacyRoadMarkingOffsets.left,
     horizontalOffsetRight: legacyRoadMarkingOffsets.right,
@@ -15074,6 +19655,11 @@ function updateManualRoadMarkingEditor(type, prefix = 'manualRoadMarking', reset
   const stripeGapRow = $(`${prefix}StripeGapRow`);
   const stripeCountRow = $(`${prefix}StripeCountRow`);
   const speedValueRow = $(`${prefix}SpeedValueRow`);
+  const countRow = $(`${prefix}CountRow`);
+  const spacingRow = $(`${prefix}SpacingRow`);
+  const lineRow = $(`${prefix}LineRow`);
+  const offsetRow = $(`${prefix}OffsetRow`);
+  const heightRow = $(`${prefix}HeightRow`);
   const widthInput = $(`${prefix}SymbolWidth`);
   const lengthInput = $(`${prefix}Length`);
   const speedValueInput = $(`${prefix}SpeedValue`);
@@ -15081,9 +19667,26 @@ function updateManualRoadMarkingEditor(type, prefix = 'manualRoadMarking', reset
   const dimensionStatus = $(`${prefix}DimensionStatus`);
   const isRoadWidthLayout = definition?.layout === 'road-width';
   const isCrossing = definition?.layout === 'crossing';
+  const isRoadStud = definition?.layout === 'road-stud';
   const isSpeedLimit = type?.startsWith('speed-limit-50');
   const hasSymbolFootprint = !isRoadWidthLayout && !isCrossing;
 
+  if (prefix === 'manualRoadMarking') {
+    const addButton = $('btnAddManualRoadMarking');
+    if (addButton) {
+      addButton.textContent = isRoadStud
+        ? 'Agregar serie de ojos de gato'
+        : 'Agregar marcación puntual';
+    }
+  }
+  if (isRoadStud) syncRoadStudTargetOptions();
+  if (countRow) countRow.hidden = !isRoadStud;
+  if (spacingRow) spacingRow.hidden = !isRoadStud;
+  if (lineRow) lineRow.hidden = !isRoadStud;
+  if (offsetRow) offsetRow.hidden = isRoadStud;
+  if (heightRow) heightRow.hidden = isRoadStud;
+  const roadStudNote = $(`${prefix}RoadStudNote`);
+  if (roadStudNote) roadStudNote.hidden = !isRoadStud;
   if (widthRow) widthRow.hidden = !isRoadWidthLayout && !isCrossing;
   if (symbolWidthRow) symbolWidthRow.hidden = !hasSymbolFootprint;
   if (speedValueRow) speedValueRow.hidden = !isSpeedLimit;
@@ -15101,6 +19704,10 @@ function updateManualRoadMarkingEditor(type, prefix = 'manualRoadMarking', reset
     if (widthInput) widthInput.value = String(definition.width ?? 1);
     if (lengthInput) lengthInput.value = String(definition.length ?? 3.2);
     if (isSpeedLimit && speedValueInput) speedValueInput.value = '50';
+    if (isRoadStud) {
+      $(`${prefix}Count`).value = '1';
+      $(`${prefix}Spacing`).value = '10';
+    }
   }
   if (dimensionStatus) {
     const defaultWidth = definition?.width ?? 1;
@@ -15113,15 +19720,19 @@ function updateManualRoadMarkingEditor(type, prefix = 'manualRoadMarking', reset
       Math.abs(currentWidth - defaultWidth) > 1e-6 ||
       Math.abs(currentLength - defaultLength) > 1e-6
     );
-    dimensionStatus.hidden = !hasSymbolFootprint;
-    dimensionStatus.dataset.custom = String(isCustom);
-    dimensionStatus.textContent = isCustom
-      ? definition?.referenceImage
+    const customStatus = isRoadStud
+      ? 'Dimensiones personalizadas del dispositivo; verifica la ficha técnica.'
+      : definition?.referenceImage
         ? 'Límite personalizado; se conserva la proporción del pictograma.'
-        : 'Dimensiones personalizadas; verifica la figura MTC correspondiente.'
+        : 'Dimensiones personalizadas; verifica la figura MTC correspondiente.';
+    const defaultStatus = isRoadStud
+      ? 'Dimensiones de referencia del dispositivo.'
       : definition?.referenceImage
         ? 'Plantilla de referencia; proporción original conservada.'
         : 'Dimensiones de referencia del catálogo.';
+    dimensionStatus.hidden = !hasSymbolFootprint;
+    dimensionStatus.dataset.custom = String(isCustom);
+    dimensionStatus.textContent = isCustom ? customStatus : defaultStatus;
   }
 
   if (stripeWidthRow) stripeWidthRow.hidden = !isCrossing;
@@ -15148,6 +19759,85 @@ function getManualRoadMarkingPathPoints() {
 function roadMarkingPathFrameAt(station) {
   const points = getManualRoadMarkingPathPoints();
   return roadMarkingFrameAtStation(points, station);
+}
+
+function generatedRoadMarkingGroups() {
+  const groups = new Map();
+  markingMesh?.traverse(object => {
+    const id = object.userData?.roadMarkingId;
+    if (typeof id === 'string' && Array.isArray(object.roadMarkingPath)) {
+      groups.set(id, object);
+    }
+  });
+  return groups;
+}
+
+function roadStudTargetPath(lineId) {
+  const groups = generatedRoadMarkingGroups();
+  if (lineId === 'center-axis') {
+    const centerPaths = Array.from(groups.entries())
+      .filter(([id]) => /^center-\d+$/.test(id))
+      .map(([, group]) => group.roadMarkingPath);
+    return centerPaths.length ? averageRoadMarkingPaths(centerPaths) : null;
+  }
+  return groups.get(lineId)?.roadMarkingPath || null;
+}
+
+function hasContinuousRoadMarkingPath(path) {
+  if (!Array.isArray(path)) return false;
+  let previous = null;
+  for (const sample of path) {
+    if (!sample) {
+      previous = null;
+      continue;
+    }
+    if (previous && sample.station > previous.station &&
+        sample.point.distanceToSquared(previous.point) > 1e-8) return true;
+    previous = sample;
+  }
+  return false;
+}
+
+function syncRoadStudTargetOptions() {
+  const pointCodeMode = $('markingSourceMode')?.value === 'point-code';
+  const sideLabels = { left: 'Izquierda', center: 'Eje', right: 'Derecha' };
+  const availableLines = (pointCodeMode
+    ? roadMarkingPointConfigurations.map(configuration => ({
+      id: `point-code-${configuration.id}`,
+      label: `${sideLabels[configuration.side]} · ${configuration.code} · ${ROAD_MARKING_POINT_STYLES[configuration.style]}`
+    }))
+    : [
+      { id: 'edge-left', label: 'Borde izquierdo' },
+      { id: 'center-axis', label: 'Eje central' },
+      { id: 'edge-right', label: 'Borde derecho' }
+    ]).filter(line => hasContinuousRoadMarkingPath(roadStudTargetPath(line.id)));
+
+  ['manualRoadMarkingLine', 'selectedManualRoadMarkingLine'].forEach(id => {
+    const select = $(id);
+    const previous = select.value || select.dataset.selectedLine;
+    select.replaceChildren();
+    if (!availableLines.length) {
+      const option = document.createElement('option');
+      option.value = '';
+      option.textContent = 'Añade primero las marcas de vía';
+      select.append(option);
+      select.value = '';
+      select.disabled = true;
+      return;
+    }
+    availableLines.forEach(line => {
+      const option = document.createElement('option');
+      option.value = line.id;
+      option.textContent = line.label;
+      select.append(option);
+    });
+    const selected = availableLines.some(line => line.id === previous)
+      ? previous
+      : availableLines.find(line => line.id === 'center-axis')?.id || availableLines[0].id;
+    select.value = selected;
+    select.dataset.selectedLine = selected;
+    select.disabled = false;
+  });
 }
 
 function disposeManualRoadMarkingMesh() {
@@ -15358,12 +20048,107 @@ function conformMarkingGeometryToSurface(
   return geometry;
 }
 
+function buildManualRoadStud(group, config, type, markingLift) {
+  const targetPath = config.markingLine
+    ? roadStudTargetPath(config.markingLine)
+    : getManualRoadMarkingPathPoints();
+  const stations = manualRoadStudStations(config, targetPath);
+  const frames = stations ? roadMarkingFramesAtStations(targetPath, stations) : null;
+  if (!stations || !frames) return false;
+  const count = stations.length;
+  const verticalScale = Number(CONFIG.vertExag) || 1;
+  const bodyHeight = 0.018;
+  const lensHeight = 0.012;
+  const lensDepth = 0.006;
+  const lensWidth = Math.min(config.markingWidth * 0.64, config.length * 0.65);
+  const radius = Math.min(config.markingWidth, config.length) * 0.46;
+  const bodyGeometry = new THREE.CylinderGeometry(radius * 0.88, radius, bodyHeight, 8);
+  const lensGeometry = new THREE.BoxGeometry(lensWidth, lensHeight, lensDepth);
+  const bodyMaterial = new THREE.MeshStandardMaterial({
+    color: 0x30383d,
+    roughness: 0.38,
+    metalness: 0.65
+  });
+  const lensMaterial = new THREE.MeshPhysicalMaterial({
+    color: type.reflectorColor,
+    emissive: type.reflectorColor,
+    emissiveIntensity: 0.025,
+    roughness: 0.12,
+    metalness: 0,
+    clearcoat: 1,
+    clearcoatRoughness: 0.04
+  });
+  lensMaterial.name = 'road-stud-retroreflective-lens';
+  lensMaterial.userData.dayNightEmitter = true;
+  lensMaterial.userData.nightEmissiveIntensity = 1.6;
+
+  const bodies = new THREE.InstancedMesh(bodyGeometry, bodyMaterial, count);
+  const lenses = new THREE.InstancedMesh(lensGeometry, lensMaterial, count * 2);
+  [bodies, lenses].forEach(mesh => {
+    mesh.userData.manualRoadMarkingId = config.id;
+    mesh.userData.manualRoadMarking = true;
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+  });
+  const bodyTransform = new THREE.Object3D();
+  const lensTransform = new THREE.Object3D();
+  const userRotation = THREE.MathUtils.degToRad(config.rotation || 0);
+  for (let index = 0; index < stations.length; index++) {
+    const frame = frames[index];
+    const center = frame.position.clone().addScaledVector(
+      frame.right,
+      config.markingLine ? 0 : config.offset
+    );
+    const groundHeight = config.markingLine
+      ? frame.position.y
+      : getRoadSurfaceHeight(center.x, center.z, frame.position.y) + markingLift;
+    const heading = Math.atan2(frame.forward.x, frame.forward.z) + userRotation;
+    bodyTransform.position.set(
+      center.x,
+      groundHeight + bodyHeight * verticalScale / 2 - 0.001,
+      center.z
+    );
+    bodyTransform.rotation.set(0, heading, 0);
+    bodyTransform.scale.set(
+      config.markingWidth / (2 * radius),
+      verticalScale,
+      config.length / (2 * radius)
+    );
+    bodyTransform.updateMatrix();
+    bodies.setMatrixAt(index, bodyTransform.matrix);
+
+    for (const direction of [-1, 1]) {
+      const lensIndex = index * 2 + (direction > 0 ? 1 : 0);
+      const longitudinalOffset = direction * config.length * 0.28;
+      lensTransform.position.set(
+        center.x + Math.sin(heading) * longitudinalOffset,
+        groundHeight + bodyHeight * verticalScale +
+          lensHeight * verticalScale / 2 - 0.001,
+        center.z + Math.cos(heading) * longitudinalOffset
+      );
+      lensTransform.rotation.set(0, heading, 0);
+      lensTransform.scale.set(1, verticalScale, 1);
+      lensTransform.updateMatrix();
+      lenses.setMatrixAt(lensIndex, lensTransform.matrix);
+    }
+  }
+  bodies.instanceMatrix.needsUpdate = true;
+  bodies.computeBoundingSphere();
+  lenses.instanceMatrix.needsUpdate = true;
+  lenses.computeBoundingSphere();
+  group.add(bodies, lenses);
+  applyNightLightingToObject(group);
+  return true;
+}
+
 function buildManualRoadMarking(config) {
   const frame = roadMarkingPathFrameAt(config.station);
   if (!frame) return null;
   const group = new THREE.Group();
   const type = MANUAL_ROAD_MARKING_TYPES.find(item => item.id === config.type);
-  group.name = type?.label || 'Marcación vial';
+  group.name = type?.layout === 'road-stud'
+    ? `${type.label} (${config.count} unidades)`
+    : type?.label || 'Marcación vial';
   group.userData.manualRoadMarkingId = config.id;
   group.userData.roadMarkingId = `manual-${config.id}`;
   group.userData.roadMarkingOffset = config.offset;
@@ -15373,7 +20158,9 @@ function buildManualRoadMarking(config) {
   const cosine = Math.cos(rotation);
   const sine = Math.sin(rotation);
   const markingLift = config.height * CONFIG.vertExag;
-  if (type?.referenceImage) {
+  if (type?.layout === 'road-stud') {
+    if (!buildManualRoadStud(group, config, type, markingLift)) return null;
+  } else if (type?.referenceImage) {
     const sourceGeometry = manualRoadMarkingReferenceGeometry(config, type, frame);
     const geometry = conformMarkingGeometryToSurface(
       sourceGeometry,
@@ -15463,6 +20250,7 @@ function buildManualRoadMarking(config) {
 
 function rebuildManualRoadMarkings() {
   const selectedId = selectedObject?.userData?.manualRoadMarkingId;
+  renderManualRoadStudSeries();
   disposeManualRoadMarkingMesh();
   manualRoadMarkingMesh = new THREE.Group();
   manualRoadMarkingMesh.name = 'Marcaciones puntuales del corredor';
@@ -15484,6 +20272,59 @@ function rebuildManualRoadMarkings() {
     if (updatedMarking) selectObject(updatedMarking);
     else clearSelection();
   }
+}
+
+function renderManualRoadStudSeries() {
+  const panel = $('manualRoadStudSeriesPanel');
+  const list = $('manualRoadStudSeriesList');
+  if (!panel || !list) return;
+  const series = manualRoadMarkingConfigs.filter(configuration =>
+    MANUAL_ROAD_MARKING_TYPES.find(type => type.id === configuration.type)?.layout === 'road-stud'
+  );
+  panel.hidden = series.length === 0;
+  list.replaceChildren();
+  const sideLabels = { left: 'Izquierda', center: 'Eje', right: 'Derecha' };
+  const standardLineLabels = {
+    'edge-left': 'Borde izquierdo',
+    'center-axis': 'Eje central',
+    'edge-right': 'Borde derecho'
+  };
+  series.forEach(configuration => {
+    const type = MANUAL_ROAD_MARKING_TYPES.find(item => item.id === configuration.type);
+    const pointLine = roadMarkingPointConfigurations.find(item =>
+      `point-code-${item.id}` === configuration.markingLine
+    );
+    const targetLabel = pointLine
+      ? `${sideLabels[pointLine.side]} · ${pointLine.code}`
+      : standardLineLabels[configuration.markingLine] || 'Alineamiento';
+    const item = document.createElement('li');
+    const description = document.createElement('span');
+    description.textContent =
+      `${type?.label || 'Ojo de gato'} · ${targetLabel} · PK ${configuration.station.toFixed(2)} · ${configuration.count} unidades`;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = 'Quitar';
+    remove.setAttribute(
+      'aria-label',
+      `Quitar serie de ${configuration.count} ojos de gato en ${targetLabel}`
+    );
+    remove.addEventListener('click', () => {
+      const before = manualRoadMarkingConfigs.map(entry => ({ ...entry }));
+      manualRoadMarkingConfigs = manualRoadMarkingConfigs.filter(entry =>
+        entry.id !== configuration.id
+      );
+      rebuildManualRoadMarkings();
+      pushSnapshotUndo(
+        'quitar serie de ojos de gato',
+        before,
+        manualRoadMarkingConfigs,
+        restoreManualRoadMarkings
+      );
+      setStatus(`Serie de ${configuration.count} ojos de gato eliminada.`);
+    });
+    item.append(description, remove);
+    list.append(item);
+  });
 }
 
 function selectedManualRoadMarkingConfig() {
@@ -15527,15 +20368,49 @@ function readManualRoadMarkingEditor(prefix) {
   const stripeGap = Number.parseFloat($(`${prefix}StripeGap`)?.value);
   const stripeCount = Number.parseFloat($(`${prefix}StripeCount`)?.value);
   const speedValue = Number.parseFloat($(`${prefix}SpeedValue`)?.value);
+  const count = Number.parseFloat($(`${prefix}Count`)?.value);
+  const spacing = Number.parseFloat($(`${prefix}Spacing`)?.value);
+  const markingLine = $(`${prefix}Line`)?.value;
   const rotation = Number.parseFloat($(`${prefix}Rotation`).value);
   const height = Number.parseFloat($(`${prefix}Height`).value);
+  const isRoadStud = definition?.layout === 'road-stud';
+  const roadStudPath = isRoadStud ? roadStudTargetPath(markingLine) : null;
   if (!MANUAL_ROAD_MARKING_TYPES.some(item => item.id === type)) {
     return { error: 'Selecciona un tipo de marcación válido.' };
+  }
+  if (isRoadStud && !roadStudPath) {
+    return { error: 'Genera primero una marca de vía disponible y selecciona su trazo.' };
   }
   if (!Number.isFinite(station) || !roadMarkingPathFrameAt(station)) {
     return { error: 'La progresiva debe estar dentro del intervalo del alineamiento activo.' };
   }
-  if (!Number.isFinite(offset) || offset < -20 || offset > 20) {
+  if (isRoadStud && !roadMarkingFrameAtStation(roadStudPath, station)) {
+    return { error: 'La progresiva debe coincidir con un tramo disponible de la marca seleccionada.' };
+  }
+  if (isRoadStud &&
+      (!Number.isInteger(count) || count < 1 || count > 500)) {
+    return { error: 'La cantidad de ojos de gato debe estar entre 1 y 500.' };
+  }
+  if (isRoadStud &&
+      (!Number.isFinite(spacing) || spacing < 0.5 || spacing > 100)) {
+    return { error: 'La separación entre ojos de gato debe estar entre 0,5 y 100 m.' };
+  }
+  if (isRoadStud &&
+      !manualRoadStudStations(
+        { station, count, spacing },
+        roadStudPath
+      )) {
+    const maximumCount = manualRoadStudMaxCountAtStation(
+      { station, spacing },
+      roadStudPath
+    );
+    return {
+      error: maximumCount
+        ? `En ese tramo continuo caben como máximo ${maximumCount} ojos de gato con separación de ${spacing} m.`
+        : 'La progresiva seleccionada no pertenece a un tramo continuo de la marca elegida.'
+    };
+  }
+  if (!isRoadStud && (!Number.isFinite(offset) || offset < -20 || offset > 20)) {
     return { error: 'El desplazamiento lateral debe estar entre -20 y 20 m.' };
   }
   if ((definition?.layout === 'road-width' || definition?.layout === 'crossing') &&
@@ -15607,6 +20482,7 @@ function readManualRoadMarkingEditor(prefix) {
         ? (Number.isInteger(stripeCount) ? stripeCount : 0)
         : 0,
       speedValue: type.startsWith('speed-limit-50') ? speedValue : 50,
+      ...(isRoadStud ? { count, spacing, markingLine } : {}),
       rotation,
       height
     }
@@ -15648,7 +20524,9 @@ function addManualRoadMarking() {
   selectObject(added);
   $('manualRoadMarkingLength').value = String(config.length);
   pushSnapshotUndo('agregar marcación vial', before, manualRoadMarkingConfigs, restoreManualRoadMarkings);
-  setStatus(`Marcación agregada en la progresiva ${config.station.toFixed(2)} m.`);
+  setStatus(Number.isInteger(config.count)
+    ? `Serie de ${config.count} ojos de gato agregada desde la progresiva ${config.station.toFixed(2)} m, cada ${config.spacing.toFixed(2)} m.`
+    : `Marcación agregada en la progresiva ${config.station.toFixed(2)} m.`);
 }
 
 function applySelectedManualRoadMarkingProperties() {
@@ -15668,7 +20546,9 @@ function applySelectedManualRoadMarkingProperties() {
   );
   rebuildManualRoadMarkings();
   pushSnapshotUndo('editar marcación vial', before, manualRoadMarkingConfigs, restoreManualRoadMarkings);
-  setStatus(`Marcación actualizada en la progresiva ${result.config.station.toFixed(2)} m.`);
+  setStatus(Number.isInteger(result.config.count)
+    ? `Serie de ojos de gato actualizada: ${result.config.count} unidades cada ${result.config.spacing.toFixed(2)} m.`
+    : `Marcación actualizada en la progresiva ${result.config.station.toFixed(2)} m.`);
 }
 
 function loadSelectedRoadMarkingProperties(marking) {
@@ -15696,6 +20576,14 @@ function loadSelectedRoadMarkingProperties(marking) {
     }
     target.replaceChildren(...options);
     target.value = config.type;
+    syncRoadStudTargetOptions();
+    const targetLine = $('selectedManualRoadMarkingLine');
+    if (config.markingLine && Array.from(targetLine.options).some(option =>
+      option.value === config.markingLine
+    )) {
+      targetLine.value = config.markingLine;
+      targetLine.dataset.selectedLine = config.markingLine;
+    }
     $('selectedManualRoadMarkingStation').value = String(config.station);
     $('selectedManualRoadMarkingOffset').value = String(config.offset);
     $('selectedManualRoadMarkingWidth').value = String(config.roadWidth);
@@ -15709,6 +20597,8 @@ function loadSelectedRoadMarkingProperties(marking) {
     $('selectedManualRoadMarkingStripeCount').value =
       String(Number.isInteger(config.stripeCount) ? config.stripeCount : 0);
     $('selectedManualRoadMarkingSpeedValue').value = String(config.speedValue ?? 50);
+    $('selectedManualRoadMarkingCount').value = String(config.count ?? 1);
+    $('selectedManualRoadMarkingSpacing').value = String(config.spacing ?? 10);
     $('selectedManualRoadMarkingRotation').value = String(config.rotation);
     $('selectedManualRoadMarkingHeight').value = String(config.height);
     updateManualRoadMarkingEditor(config.type, 'selectedManualRoadMarking');
@@ -15756,11 +20646,12 @@ function buildGeneratedRoadMarkings(markingData, markingOptions = {}) {
     left: pointAt(index, offsetFromCenter, ribbonWidth, -1, horizontalOffset),
     right: pointAt(index, offsetFromCenter, ribbonWidth, 1, horizontalOffset)
   }));
-  const addLineGroup = (id, label, offset, build) => {
+  const addLineGroup = (id, label, offset, samples, build) => {
     const lineGroup = new THREE.Group();
     lineGroup.name = label;
     lineGroup.userData.roadMarkingId = id;
     lineGroup.userData.roadMarkingOffset = offset;
+    lineGroup.roadMarkingPath = roadMarkingPathFromSamples(samples);
     build(lineGroup);
     if (lineGroup.children.length) group.add(lineGroup);
   };
@@ -15768,10 +20659,11 @@ function buildGeneratedRoadMarkings(markingData, markingOptions = {}) {
     const id = `center-${index}`;
     const override = Number(markingOptions.roadMarkingOffsets?.[id]);
     const offset = Number.isFinite(override) ? override : line.offset - spec.horizontalOffsetCenter;
-    addLineGroup(id, `Marca central ${index + 1}`, offset, lineGroup => {
+    const samples = buildSamples(offset, line.width);
+    addLineGroup(id, `Marca central ${index + 1}`, offset, samples, lineGroup => {
       addMarkingRibbons(
         lineGroup,
-        buildSamples(offset, line.width),
+        samples,
         Infinity,
         line.color,
         line.dashPattern
@@ -15786,10 +20678,11 @@ function buildGeneratedRoadMarkings(markingData, markingOptions = {}) {
     ].forEach(edge => {
       const override = Number(markingOptions.roadMarkingOffsets?.[edge.id]);
       const offset = Number.isFinite(override) ? override : edge.offset - edge.correction;
-      addLineGroup(edge.id, edge.label, offset, lineGroup => {
+      const samples = buildSamples(offset, spec.edgeWidth);
+      addLineGroup(edge.id, edge.label, offset, samples, lineGroup => {
         addMarkingRibbons(
           lineGroup,
-          buildSamples(offset, spec.edgeWidth),
+          samples,
           Infinity,
           spec.edgeColor
         );
@@ -15813,7 +20706,10 @@ function rebuildRoadMarkings() {
     return;
   }
   clearRoadMarkings();
-  if (activeAlignment && corridorComponents.some(component => component.key === 'asphalt')) {
+  if (activeAlignment && (
+    corridorComponents.some(component => component.key === 'asphalt') ||
+    options.markingSourceMode === 'point-code'
+  )) {
     const origin = modelOrigin || alignmentModelOrigin(activeAlignment);
     markingMesh = crossSectionRoadMarkings(activeAlignment, CONFIG.vertExag, origin, options);
     if (markingMesh) {
@@ -15827,7 +20723,24 @@ function rebuildRoadMarkings() {
       scene.add(markingMesh);
     }
   }
+  syncRoadStudTargetOptions();
+  if (manualRoadMarkingConfigs.some(config => config.markingLine)) {
+    rebuildManualRoadMarkings();
+  }
   updateCorridorVisibility();
+  if (options.markingSourceMode === 'point-code' && !markingMesh) {
+    const configuredCodes = options.markingPointLines
+      .map(configuration => configuration.code)
+      .join(', ');
+    const message = !activeAlignment
+      ? 'Carga un alineamiento con secciones para trazar por código de punto.'
+      : configuredCodes
+        ? `No se pudo trazar ${configuredCodes}: revisa que cada código identifique una línea continua y única.`
+        : 'Selecciona un código de punto y añádelo a la lista de marcas.';
+    $('markingPointCodeStatus').textContent = message;
+    $('roadMarkingStatus').textContent = message;
+    setStatus(message);
+  }
   if (selectedMarkingId && markingMesh) {
     const updatedMarking = [];
     markingMesh.traverse(object => {
@@ -15910,11 +20823,15 @@ function addRoadMarkings() {
   if (status) {
     status.textContent = hasMarkings
       ? 'Marcas de vía añadidas al corredor.'
-      : 'Carga o genera un corredor antes de añadir marcas.';
+      : $('markingSourceMode').value === 'point-code'
+        ? $('markingPointCodeStatus').textContent
+        : 'Carga o genera un corredor antes de añadir marcas.';
   }
   setStatus(hasMarkings
     ? 'Marcas de vía añadidas y configuradas.'
-    : 'No hay corredor disponible para añadir marcas de vía.');
+    : $('markingSourceMode').value === 'point-code'
+      ? $('markingPointCodeStatus').textContent
+      : 'No hay corredor disponible para añadir marcas de vía.');
   if (hasMarkings) setToolbarButtonState('hudMarkings', true);
   return hasMarkings;
 }
@@ -15928,6 +20845,7 @@ function clearRoadMarkings() {
     else object.material?.dispose();
   });
   markingMesh = null;
+  syncRoadStudTargetOptions();
 }
 
 function rebuildAlignmentCorridorComponents(alignment, origin) {
@@ -16007,10 +20925,13 @@ function clearImportedBaselineComponents() {
   corridorComponents = corridorComponents.filter(component => !removedComponents.has(component));
 }
 
-async function rebuildAdditionalBaselineComponents() {
-  clearImportedBaselineComponents();
-  const additionalBaselines = corridorBaselines.filter(record =>
-    record.alignment !== activeAlignment
+async function rebuildAdditionalBaselineComponents(baselinesToBuild = null) {
+  if (!baselinesToBuild) clearImportedBaselineComponents();
+  const additionalBaselines = (baselinesToBuild || corridorBaselines).filter(record =>
+    record.alignment !== activeAlignment &&
+    (!baselinesToBuild || !importedBaselineComponents.has(
+      getAlignmentToolspaceKey(record.alignment)
+    ))
   );
   const previousStatus = $('status').textContent;
   const origin = modelOrigin || (activeAlignment
@@ -16019,7 +20940,7 @@ async function rebuildAdditionalBaselineComponents() {
   for (let index = 0; index < additionalBaselines.length; index++) {
     const { alignment } = additionalBaselines[index];
     const displayAlignment = corridorDisplayAlignment(alignment);
-    setStatus(`Construyendo baseline "${alignment.name}" (${index + 2}/${corridorBaselines.length})...`);
+    setStatus(`Construyendo baseline "${alignment.name}" (${index + 1}/${additionalBaselines.length})...`);
     await new Promise(resolve => setTimeout(resolve, 0));
     const baselineOrigin = origin || alignmentModelOrigin(alignment);
     const sourceSectionCount = alignment.crossSectionsSourceCount ??
@@ -16086,7 +21007,6 @@ function buildAlignmentVisualization(alignment) {
   }
   clearSelection();
   const origin = modelOrigin || useModelOrigin(alignmentModelOrigin(alignment));
-  if (currentProfile) alignment.externalProfile = currentProfile;
   const displayAlignment = corridorDisplayAlignment(alignment);
   const alignmentOnly = alignment.autoBuildCorridor === false;
   const naturalMesh = crossSectionSurfaceToMesh(displayAlignment, /terreno natural|natural ground|existing ground/i, CONFIG.vertExag, origin);
@@ -16163,10 +21083,18 @@ function buildAlignmentVisualization(alignment) {
     buildCorridor(path, parseFloat($('corrWidth').value), true);
   }
 
-  if (corridorComponents.some(component => component.key === 'asphalt')) {
-    markingMesh = crossSectionRoadMarkings(displayAlignment, CONFIG.vertExag, origin, currentRoadMarkingOptions());
+  const roadMarkingOptions = currentRoadMarkingOptions();
+  if (corridorComponents.some(component => component.key === 'asphalt') ||
+      roadMarkingOptions.markingSourceMode === 'point-code') {
+    markingMesh = crossSectionRoadMarkings(
+      displayAlignment,
+      CONFIG.vertExag,
+      origin,
+      roadMarkingOptions
+    );
     if (markingMesh) scene.add(markingMesh);
   }
+  syncRoadStudTargetOptions();
   rebuildManualRoadMarkings();
   updateCorridorVisibility();
   createTraffic(path);
@@ -16366,10 +21294,11 @@ async function applyCorridorBaselineProfileSelection(baseline, profileName) {
 
 // ---------- Controles manuales ----------
 const manualControls = new PointerLockControls(camera, renderer.domElement);
-scene.add(manualControls.getObject());
 const velocity = new THREE.Vector3();
 const direction = new THREE.Vector3();
 const keys = {};
+let manualThrottleInput = 0;
+let manualSteeringInput = 0;
 function isTextEntryTarget(target) {
   return target instanceof HTMLElement &&
     (target.isContentEditable || target.matches('input, textarea, select'));
@@ -16377,9 +21306,26 @@ function isTextEntryTarget(target) {
 document.addEventListener('keydown', event => {
   if (!isTextEntryTarget(event.target) && !event.ctrlKey && !event.metaKey && !event.altKey) {
     keys[event.code] = true;
+    if (trafficSimulationMode === 'manual-maneuver') {
+      if (event.code === 'KeyW') manualThrottleInput = 1;
+      if (event.code === 'KeyS') manualThrottleInput = -1;
+      if (event.code === 'KeyA') manualSteeringInput = 1;
+      if (event.code === 'KeyD') manualSteeringInput = -1;
+    }
   }
 });
-document.addEventListener('keyup', event => { keys[event.code] = false; });
+document.addEventListener('keyup', event => {
+  keys[event.code] = false;
+  if (event.code === 'KeyW' && manualThrottleInput > 0) manualThrottleInput = 0;
+  if (event.code === 'KeyS' && manualThrottleInput < 0) manualThrottleInput = 0;
+  if (event.code === 'KeyA' && manualSteeringInput > 0) manualSteeringInput = 0;
+  if (event.code === 'KeyD' && manualSteeringInput < 0) manualSteeringInput = 0;
+});
+document.addEventListener('keydown', event => {
+  if (trafficSimulationMode !== 'manual-maneuver') return;
+  if (!['KeyW', 'KeyS', 'KeyA', 'KeyD'].includes(event.code)) return;
+  if (!isTextEntryTarget(event.target)) event.preventDefault();
+}, true);
 renderer.domElement.addEventListener('click', () => {
   if (!drive.follow && !drive.playing && !orbitControls.enabled) manualControls.lock();
 });
@@ -16396,7 +21342,7 @@ orbitControls.enabled = false;
 orbitControls.target.set(0, 0, 0);
 orbitControls.enableZoom = true;
 orbitControls.zoomToCursor = true;
-orbitControls.zoomSpeed = 3;
+orbitControls.zoomSpeed = 0.5;
 orbitControls.mouseButtons = {
   LEFT: THREE.MOUSE.ROTATE,
   MIDDLE: THREE.MOUSE.PAN,
@@ -16454,7 +21400,12 @@ const materialsPanel = $('materialsPanel');
 const materialsSummary = $('materialsSummary');
 const crossSectionPanel = $('crossSectionPanel');
 const crossSectionInfo = $('crossSectionInfo');
-function setStatus(msg) { statusEl.textContent = msg; }
+function setStatus(msg) {
+  if (/se detuvo para no salir del pavimento/i.test(msg)) {
+    statusEl.dataset.trafficSafetyDiagnostic = msg;
+  }
+  statusEl.textContent = msg;
+}
 
 let pendingCameraHistory = null;
 let previousZoomState = null;
@@ -16746,12 +21697,56 @@ function updateSelectedVehicleProperties(
     ? `${station.toFixed(2)} m`
     : `${Number(vehicle.userData.configuredStation || 0).toFixed(2)} m`;
   $('selectedVehicleSpeed').textContent = `${Number(vehicle.userData.realSpeedKmh || 0).toFixed(1)} km/h`;
-  $('selectedVehicleLane').textContent = `${Number(vehicle.userData.lane || 0).toFixed(2)} m`;
+  const trajectoryState = vehicle.userData.steeredVehicleState;
+  const trajectoryStatusLabels = {
+    'outside-pavement': 'Fuera del pavimento',
+    'centerline-crossing': 'Cruza el eje de calzada',
+    unverified: 'Sin límites de pavimento; no verificada',
+    pending: 'Pendiente de verificación'
+  };
+  const trajectoryStatus = trafficSimulationMode !== 'steered'
+    ? 'No disponible en este modo'
+    : vehicle.userData.retreatPlan?.stage === 'backing'
+      ? 'Retrocediendo hacia una plazoleta'
+      : vehicle.userData.retreatPlan?.stage === 'waiting'
+        ? 'Esperando en la plazoleta para ceder el paso'
+        : vehicle.userData.trajectorySafetyStop
+          ? 'Detenido para no salir del pavimento'
+          : vehicle.userData.steeringLimitStopNotified
+            ? 'Detenido antes de superar el límite de dirección'
+            : trajectoryStatusLabels[vehicle.userData.trajectoryStatus] ||
+              (Number.isFinite(trajectoryState?.pavementClearanceMeters)
+                ? `Holgura ruedas ${trajectoryState.pavementClearanceMeters.toFixed(2)} m` +
+                  (Number.isFinite(trajectoryState.bodyPavementClearanceMeters)
+                    ? ` · carrocería ${trajectoryState.bodyPavementClearanceMeters.toFixed(2)} m`
+                    : '')
+                : 'Trayectoria guiada por dirección');
+  $('selectedVehicleTrajectoryStatus').textContent = trajectoryStatus;
+  const placementSample = getPathSample(
+    activePath,
+    vehicle.userData.progress,
+    vehicle.userData.curvatureProbeDistance
+  );
+  const placementBounds = placementSample
+    ? getTrafficRoadBoundsAtStation(placementSample.station)
+    : null;
+  const placementDirection = vehicle.userData.direction || 1;
+  const pavementCenterOffset = placementBounds
+    ? (placementBounds.min + placementBounds.max) / 2 *
+      trafficRoadOffsetToNormalSign() / placementDirection
+    : 0;
+  const configuredLaneOffset =
+    trafficLaneOffsetFor(vehicle, placementBounds) + pavementCenterOffset;
+  $('selectedVehicleLane').textContent =
+    `${configuredLaneOffset.toFixed(2)} m` +
+    (Number.isFinite(vehicle.userData.lane) ? '' : ' (automático)');
   if (syncPlacementInputs) {
     $('selectedVehicleHeightOffset').value =
       Number(vehicle.userData.heightOffset || 0).toFixed(2);
     $('selectedVehicleLaneOffset').value =
-      Number(vehicle.userData.lane || 0).toFixed(2);
+      Number.isFinite(vehicle.userData.lane)
+        ? vehicle.userData.lane.toFixed(2)
+        : '';
   }
   const config = trafficConfigs[vehicle.userData.trafficConfigIndex];
   const vehicleIndex = vehicle.userData.trafficVehicleIndex;
@@ -16827,71 +21822,10 @@ function selectedObjectMaterialColorInputValue(component, meshes, materialKey) {
   return materialColorInputValue(component?.color ?? firstObjectMaterialColor(meshes));
 }
 
-function selectedObjectRenderableComponents(object) {
-  const components = [];
-  const visit = current => {
-    if (components.length >= 101) return;
-    if (current.isMesh || current.isLine || current.isLineSegments || current.isPoints) {
-      components.push(current);
-    }
-    current.children?.forEach(visit);
-  };
-  visit(object);
-  return {
-    components: components.slice(0, 100),
-    truncated: components.length > 100
-  };
-}
-
-function renderSelectedObjectComponents(object, components, truncated) {
-  const container = $('selectedObjectComponents');
-  const rows = $('selectedObjectComponentRows');
-  rows.replaceChildren();
-  if (!components.length) {
-    container.hidden = true;
-    return;
-  }
-  components.forEach((component, index) => {
-    const row = document.createElement('div');
-    row.className = 'selected-element-property-row';
-    const name = document.createElement('span');
-    name.textContent = component.name || `${component.type} ${index + 1}`;
-    const details = document.createElement('span');
-    const vertexCount = component.geometry?.attributes?.position?.count;
-    const triangleCount = component.isMesh && vertexCount
-      ? Math.round((component.geometry.index?.count || vertexCount) / 3)
-      : null;
-    const materialNames = (Array.isArray(component.material)
-      ? component.material
-      : [component.material])
-      .map(material => material?.name)
-      .filter(Boolean);
-    details.textContent = [
-      component.isMesh ? 'Malla' :
-        component.isLineSegments ? 'Segmentos de línea' :
-          component.isLine ? 'Línea' : 'Puntos',
-      component.geometry?.type,
-      vertexCount ? `${vertexCount} vértices` : '',
-      triangleCount ? `${triangleCount} triángulos` : '',
-      materialNames.join(', ')
-    ].filter(Boolean).join(' · ');
-    row.append(name, details);
-    rows.append(row);
-  });
-  if (truncated) {
-    const note = document.createElement('small');
-    note.textContent = 'Se muestran los primeros 100 componentes.';
-    rows.append(note);
-  }
-  container.hidden = false;
-}
-
 function renderSelectedObjectProperties(object) {
   const vehicle = trafficVehicleSelectionFor(object);
   $('selectedVehicleProperties').hidden = !vehicle;
   $('selectedObjectProperties').hidden = Boolean(vehicle);
-  const { components, truncated } = selectedObjectRenderableComponents(object);
-  renderSelectedObjectComponents(object, components, truncated);
   const materialSelect = $('selectedObjectMaterial');
   const materialColorInput = $('selectedObjectMaterialColor');
   const materialField = $('selectedObjectMaterialField') ||
@@ -16955,8 +21889,7 @@ function renderSelectedObjectProperties(object) {
     : [];
   const commonProperties = [
     ['Tipo', object.userData?.codeType || object.type || 'Objeto'],
-    ['Visibilidad efectiva', isEffectivelyVisible(object) ? 'Visible' : 'Oculto'],
-    ['Componentes renderizables', components.length + (truncated ? '+' : '')]
+    ['Visibilidad efectiva', isEffectivelyVisible(object) ? 'Visible' : 'Oculto']
   ];
   if (object.geometry?.type) commonProperties.push(['Geometría', object.geometry.type]);
   if (object.geometry?.attributes?.position?.count) {
@@ -17125,7 +22058,8 @@ function updateAlignmentPlanVisibility() {
 const trafficCameraLabels = {
   chase: 'Trasera 3/4',
   side: 'Lateral - ruedas',
-  wheel: 'Rueda delantera'
+  wheel: 'Rueda delantera',
+  cockpit: 'Desde la cabina'
 };
 
 function persistPreferredCameraView(view) {
@@ -17228,11 +22162,10 @@ function setTrafficCameraMode(mode, recordHistory = true) {
     recordCameraHistoryAction(`Cámara ${trafficCameraLabels[mode]}`, before);
   }
   updateViewportViewLabel();
-  if (drive.totalLength() > 0) {
-    startDrivePlayback();
-  } else {
-    setStatus(`Cámara ${trafficCameraLabels[mode]}: siguiendo a ${getTrafficCameraVehicle().name}.`);
-  }
+  syncDriveProgressToFollowedVehicle();
+  syncRouteScrubber();
+  updateTrafficCamera(0);
+  setStatus(`Cámara ${trafficCameraLabels[mode]}: siguiendo a ${getTrafficCameraVehicle().name}.`);
 }
 
 function setActiveMode(mode) {
@@ -17448,7 +22381,7 @@ function toggleViewportMenu(menuId, buttonId) {
   $(buttonId).setAttribute('aria-expanded', String(!menu.hidden));
 }
 
-function applyNamedCameraView(view, label, recordHistory = true, announce = true) {
+function applyNamedCameraView(view, label, recordHistory = true, announce = true, persist = true) {
   finishCameraHistoryAction();
   const before = recordHistory ? captureCameraHistoryState() : null;
   if (!orbitControls.enabled) enableOrbitMode(true);
@@ -17465,10 +22398,12 @@ function applyNamedCameraView(view, label, recordHistory = true, announce = true
   orbitControls.update();
   activeCameraView = label;
   updateAlignmentPlanVisibility();
-  persistPreferredCameraView(
-    Object.entries(standardCameraViews)
-      .find(([, standardView]) => standardView === view)?.[0] || 'custom'
-  );
+  if (persist) {
+    persistPreferredCameraView(
+      Object.entries(standardCameraViews)
+        .find(([, standardView]) => standardView === view)?.[0] || 'custom'
+    );
+  }
   updateViewportViewLabel();
   if (recordHistory) recordCameraHistoryAction(`Vista ${label}`, before);
   if (announce) setStatus(`Vista ${label} aplicada.`);
@@ -17547,22 +22482,183 @@ const visualMaterialBaselines = new WeakMap();
 const visualEdgeOverlays = new Set();
 let activeVisualStyle = 'Realistic';
 const viewportBackgroundStorageKey = 'miu-viewport-background-color';
+const viewportTimeOfDayStorageKey = 'miu-viewport-time-of-day';
+
+function applyViewportBackgroundPalette(palette) {
+  scene.background.setHex(palette.clear);
+  scene.fog.color.setHex(palette.fog);
+  skyMat.uniforms.topColor.value.setHex(palette.skyTop);
+  skyMat.uniforms.bottomColor.value.setHex(palette.skyBottom);
+}
+
+function isNightEmitterMaterial(object, material) {
+  if (material.userData?.dayNightEmitter) return true;
+  const label = `${object.name || ''} ${material.name || ''}`;
+  return /head.?light|tail.?light|brake.?light|turn.?signal|lamp|bulb|led|faro|farol|luz|optic/i.test(label) ||
+    Boolean(material.emissiveMap);
+}
+
+function applyNightLightingToObject(root, enabled = nightMode) {
+  root.traverse(object => {
+    if (!object.isMesh) return;
+    const materials = Array.isArray(object.material) ? object.material : [object.material];
+    materials.filter(Boolean).forEach(material => {
+      if (!material.emissive || !isNightEmitterMaterial(object, material)) return;
+      if (!nightEmissiveBaselines.has(material)) {
+        nightEmissiveBaselines.set(material, {
+          color: material.emissive.clone(),
+          intensity: material.emissiveIntensity
+        });
+      }
+      const baseline = nightEmissiveBaselines.get(material);
+      if (!enabled) {
+        material.emissive.copy(baseline.color);
+        material.emissiveIntensity = baseline.intensity;
+        return;
+      }
+      const hasDiffuseColor = material.color?.isColor &&
+        (material.color.r !== 0 || material.color.g !== 0 || material.color.b !== 0);
+      if (baseline.color.r === 0 && baseline.color.g === 0 && baseline.color.b === 0) {
+        material.emissive.copy(hasDiffuseColor ? material.color : new THREE.Color(0xffffff));
+      }
+      const nightIntensity = Number(material.userData?.nightEmissiveIntensity);
+      material.emissiveIntensity = Math.max(
+        baseline.intensity,
+        Number.isFinite(nightIntensity) ? nightIntensity : 2.2
+      );
+    });
+  });
+}
+
+function objectBelongsToScene(object) {
+  for (let current = object; current; current = current.parent) {
+    if (current === scene) return true;
+  }
+  return false;
+}
+
+function updateNightLightSources() {
+  const cameraPosition = camera.position;
+  const streetLights = [];
+  nightStreetLights.forEach(light => {
+    if (!objectBelongsToScene(light)) {
+      nightStreetLights.delete(light);
+      return;
+    }
+    light.visible = false;
+    light.updateWorldMatrix(true, false);
+    streetLights.push({
+      light,
+      distance: light.getWorldPosition(new THREE.Vector3()).distanceToSquared(cameraPosition)
+    });
+  });
+  if (nightMode) {
+    streetLights
+      .sort((a, b) => a.distance - b.distance)
+      .slice(0, MAX_ACTIVE_NIGHT_STREETLIGHTS)
+      .forEach(({ light }) => { light.visible = true; });
+  }
+
+  const vehicleGroups = [];
+  nightVehicleLightGroups.forEach(group => {
+    if (!objectBelongsToScene(group)) {
+      nightVehicleLightGroups.delete(group);
+      return;
+    }
+    const lights = group.userData.nightVehicleLights || [];
+    lights.forEach(light => { light.visible = false; });
+    if (!group.visible) return;
+    group.updateWorldMatrix(true, false);
+    vehicleGroups.push({
+      group,
+      distance: group.getWorldPosition(new THREE.Vector3()).distanceToSquared(cameraPosition)
+    });
+  });
+  if (nightMode) {
+    vehicleGroups
+      .sort((a, b) => a.distance - b.distance)
+      .slice(0, MAX_ACTIVE_NIGHT_HEADLIGHT_VEHICLES)
+      .forEach(({ group }) => {
+        (group.userData.nightVehicleLights || []).forEach(light => { light.visible = true; });
+      });
+  }
+}
+
+function addTrafficNightHeadlights(group) {
+  const dimensions = group.userData.dimensions;
+  if (!dimensions) return;
+  const lights = [];
+  const frontZ = -dimensions.length * 0.48;
+  [-1, 1].forEach(side => {
+    const x = side * dimensions.width * 0.3;
+    const headlight = new THREE.SpotLight(0xffedc4, 180, 38, Math.PI / 7, 0.42, 2);
+    headlight.name = 'night-vehicle-headlight';
+    headlight.position.set(x, dimensions.height * 0.53, frontZ);
+    headlight.visible = false;
+    headlight.castShadow = false;
+    const target = new THREE.Object3D();
+    target.name = 'night-vehicle-headlight-target';
+    target.position.set(x, dimensions.height * 0.38, frontZ - 22);
+    group.add(target);
+    headlight.target = target;
+    headlight.userData.nightVehicleHeadlight = true;
+    group.add(headlight);
+    lights.push(headlight);
+  });
+  group.userData.nightVehicleLights = lights;
+  nightVehicleLightGroups.add(group);
+}
+
+function updateDayNightMenuButtons() {
+  document.querySelectorAll('[data-viewport-time-of-day]').forEach(button => {
+    button.setAttribute(
+      'aria-checked',
+      String(button.dataset.viewportTimeOfDay === (nightMode ? 'night' : 'day'))
+    );
+  });
+}
+
+function setDayNightMode(enabled, persist = true) {
+  nightMode = Boolean(enabled);
+  hemiLight.color.setHex(nightMode ? 0x263b5a : 0xa6c9e8);
+  hemiLight.groundColor.setHex(nightMode ? 0x080d16 : 0x53634a);
+  hemiLight.intensity = nightMode ? 0.2 : 0.7;
+  dirLight.color.setHex(nightMode ? 0x9ab3dd : 0xfff3e0);
+  dirLight.intensity = nightMode ? 0.1 : 1.5;
+  scene.environmentIntensity = nightMode ? 0.16 : 1;
+  renderer.toneMappingExposure = nightMode ? 0.88 : 1.08;
+  if (scene.fog?.isFogExp2) scene.fog.density = nightMode ? 0.0001 : 0.00006;
+  applyViewportBackgroundPalette(
+    nightMode ? nightViewportBackground : daytimeViewportBackground
+  );
+  applyNightLightingToObject(scene, nightMode);
+  updateNightLightSources();
+  updateDayNightMenuButtons();
+  if (persist) {
+    try {
+      window.localStorage.setItem(viewportTimeOfDayStorageKey, nightMode ? 'night' : 'day');
+    } catch (error) {
+      setStatus(`No se pudo guardar el modo de iluminación: ${error.message}`);
+    }
+  }
+}
 
 function setViewportBackgroundColor(value) {
   if (!/^#[\da-f]{6}$/i.test(value)) throw new Error('Elige un color hexadecimal válido.');
   const color = new THREE.Color(value);
-  scene.background.copy(color);
-  scene.fog.color.copy(color);
-  skyMat.uniforms.topColor.value.copy(color);
-  skyMat.uniforms.bottomColor.value.copy(color);
+  daytimeViewportBackground = {
+    clear: color.getHex(),
+    fog: color.getHex(),
+    skyTop: color.getHex(),
+    skyBottom: color.getHex()
+  };
+  if (!nightMode) applyViewportBackgroundPalette(daytimeViewportBackground);
   $('viewportBackgroundColor').value = value.toLowerCase();
 }
 
 function restoreDefaultViewportBackground() {
-  scene.background.setHex(defaultViewportBackground.clear);
-  scene.fog.color.setHex(defaultViewportBackground.fog);
-  skyMat.uniforms.topColor.value.setHex(defaultViewportBackground.skyTop);
-  skyMat.uniforms.bottomColor.value.setHex(defaultViewportBackground.skyBottom);
+  daytimeViewportBackground = { ...defaultViewportBackground };
+  if (!nightMode) applyViewportBackgroundPalette(daytimeViewportBackground);
   $('viewportBackgroundColor').value = `#${defaultViewportBackground.skyBottom.toString(16).padStart(6, '0')}`;
 }
 
@@ -17571,6 +22667,11 @@ try {
   if (savedBackground) setViewportBackgroundColor(savedBackground);
 } catch (error) {
   setStatus(`No se pudo recuperar el color de fondo guardado: ${error.message}`);
+}
+try {
+  setDayNightMode(window.localStorage.getItem(viewportTimeOfDayStorageKey) === 'night', false);
+} catch (error) {
+  setStatus(`No se pudo recuperar el modo de iluminación: ${error.message}`);
 }
 
 function removeVisualEdgeOverlays() {
@@ -17769,6 +22870,13 @@ document.querySelectorAll('[data-camera-projection]').forEach(button => {
 document.querySelectorAll('[data-visual-style]').forEach(button => {
   button.addEventListener('click', () => {
     setViewportVisualStyle(button.dataset.visualStyle);
+    closeViewportMenus();
+  });
+});
+document.querySelectorAll('[data-viewport-time-of-day]').forEach(button => {
+  button.addEventListener('click', () => {
+    setDayNightMode(button.dataset.viewportTimeOfDay === 'night');
+    setStatus(`Modo ${nightMode ? 'noche' : 'día'} activado.`);
     closeViewportMenus();
   });
 });
@@ -18054,8 +23162,8 @@ function executeZoomCommand(commandName, argument) {
   }
 
   let scale;
-  if (operation === 'IN') scale = 2;
-  else if (operation === 'OUT') scale = 0.5;
+  if (operation === 'IN') scale = 1.2;
+  else if (operation === 'OUT') scale = 1 / 1.2;
   else {
     const scaleMatch = operation.match(/^(\d+(?:\.\d*)?|\.\d+)X?$/);
     scale = scaleMatch ? Number(scaleMatch[1]) : NaN;
@@ -18200,8 +23308,6 @@ function clearSelection() {
   $('selectedObjectActions').replaceChildren();
   $('selectedObjectProperties').hidden = true;
   $('selectedVehicleProperties').hidden = true;
-  $('selectedObjectComponents').hidden = true;
-  $('selectedObjectComponentRows').replaceChildren();
   $('selectedRoadMarkingProperties').hidden = true;
   $('selectedRoadsideAssetProperties').hidden = true;
   $('btnUpdateRoadsideAsset').hidden = true;
@@ -18304,6 +23410,7 @@ function deleteSelectedObject() {
   );
   if (placed) {
     placedSceneModels.splice(placedSceneModels.indexOf(placed), 1);
+    unregisterSceneModelNightLights(placed.object);
     scene.remove(placed.object);
     toolspaceStyleOverrides.delete(placed.key);
     toolspaceLockedEntries.delete(placed.key);
@@ -18314,11 +23421,15 @@ function deleteSelectedObject() {
       undo: () => {
         placedSceneModels.push(placed);
         scene.add(placed.object);
+        registerSceneModelNightLights(placed.object);
+        applyNightLightingToObject(placed.object);
+        if (nightMode) updateNightLightSources();
         renderToolspace();
       },
       redo: () => {
         const index = placedSceneModels.indexOf(placed);
         if (index >= 0) placedSceneModels.splice(index, 1);
+        unregisterSceneModelNightLights(placed.object);
         scene.remove(placed.object);
         renderToolspace();
       }
@@ -19175,7 +24286,7 @@ function createObjectSelectionHelper(object, color) {
     color,
     transparent: true,
     opacity: 0.95,
-    depthTest: false,
+    depthTest: true,
     depthWrite: false
   });
   let outlineCount = 0;
@@ -19191,7 +24302,7 @@ function createObjectSelectionHelper(object, color) {
         wireframe: true,
         transparent: true,
         opacity: 0.95,
-        depthTest: false,
+        depthTest: true,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -2,
@@ -19220,7 +24331,7 @@ function createObjectSelectionHelper(object, color) {
     const bounds = new THREE.Box3().setFromObject(object);
     if (!bounds.isEmpty()) {
       const boxHelper = new THREE.Box3Helper(bounds, color);
-      boxHelper.material.depthTest = false;
+      boxHelper.material.depthTest = true;
       boxHelper.material.depthWrite = false;
       boxHelper.material.transparent = true;
       boxHelper.material.opacity = 0.9;
@@ -19232,6 +24343,9 @@ function createObjectSelectionHelper(object, color) {
 }
 
 function clearHoverSelection() {
+  if (hoverFrame) cancelAnimationFrame(hoverFrame);
+  hoverFrame = 0;
+  pendingHoverEvent = null;
   disposeHelper(hoverHelper);
   hoverHelper = null;
   hoveredObject = null;
@@ -19263,7 +24377,7 @@ function updateHoverSelection(target, event) {
   renderer.domElement.style.cursor = 'pointer';
 }
 
-function getSceneSelectionTargets(event, allowInactiveMode = false) {
+function getSceneSelectionTargets(event, allowInactiveMode = false, forHoverPreview = false) {
   if (!orbitControls.enabled && !allowInactiveMode) {
     return { targets: [], ambiguityDistance: 0 };
   }
@@ -19275,7 +24389,9 @@ function getSceneSelectionTargets(event, allowInactiveMode = false) {
     ? 2 * camera.position.distanceTo(orbitControls.target) *
       Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(rect.height, 1)
     : (camera.top - camera.bottom) / (camera.zoom * Math.max(rect.height, 1));
-  const pickThreshold = THREE.MathUtils.clamp(worldPerPixel * 7, 0.05, 3.5);
+  const pickThreshold = forHoverPreview
+    ? THREE.MathUtils.clamp(worldPerPixel * 2, 0.03, 0.35)
+    : THREE.MathUtils.clamp(worldPerPixel * 7, 0.05, 3.5);
   raycaster.params.Line.threshold = pickThreshold;
   raycaster.params.Points.threshold = pickThreshold;
   raycaster.setFromCamera(pointer, camera);
@@ -19598,10 +24714,12 @@ function applySelectedVehiclePlacement() {
   }
 
   const heightOffset = Number.parseFloat($('selectedVehicleHeightOffset').value);
-  const laneOffset = Number.parseFloat($('selectedVehicleLaneOffset').value);
+  const laneOffsetInput = $('selectedVehicleLaneOffset').value.trim();
+  const laneOffset = laneOffsetInput === '' ? null : Number.parseFloat(laneOffsetInput);
   if (!Number.isFinite(heightOffset) || heightOffset < -20 || heightOffset > 20 ||
-    !Number.isFinite(laneOffset) || laneOffset < -50 || laneOffset > 50) {
-    setStatus('La altura debe estar entre -20 y 20 m y el desplazamiento lateral entre -50 y 50 m.');
+    (laneOffset !== null &&
+      (!Number.isFinite(laneOffset) || laneOffset < -50 || laneOffset > 50))) {
+    setStatus('La altura debe estar entre -20 y 20 m y el desplazamiento lateral absoluto, si se indica, entre -50 y 50 m.');
     return;
   }
 
@@ -19614,15 +24732,52 @@ function applySelectedVehiclePlacement() {
 
   const before = copyElementConfigs(trafficConfigs);
   const previousHeightOffset = vehicle.userData.heightOffset || 0;
-  const previousLaneOffset = vehicle.userData.lane || 0;
+  const previousLaneOffset = Number.isFinite(vehicle.userData.lane)
+    ? vehicle.userData.lane
+    : null;
+  const previousSteeredState = vehicle.userData.steeredVehicleState;
+  const previousTrajectoryStatus = vehicle.userData.trajectoryStatus;
+  const previousSafetyStop = vehicle.userData.trajectorySafetyStop;
+  const previousSafetyStopNotified = vehicle.userData.trajectorySafetyStopNotified;
   config.heightOffsets = { ...(config.heightOffsets || {}), [vehicleIndex]: heightOffset };
-  config.laneOffsets = { ...(config.laneOffsets || {}), [vehicleIndex]: laneOffset };
+  config.laneOffsetMode = 'absolute-from-axis';
+  config.laneOffsets = { ...(config.laneOffsets || {}) };
+  if (laneOffset === null) {
+    delete config.laneOffsets[vehicleIndex];
+  } else {
+    config.laneOffsets[vehicleIndex] = laneOffset;
+  }
   vehicle.userData.heightOffset = heightOffset;
-  vehicle.userData.lane = laneOffset;
+  if (!updateTrafficVehicleLaneOffset(vehicle, laneOffset)) {
+    trafficConfigs = before;
+    vehicle.userData.heightOffset = previousHeightOffset;
+    setStatus('No se pudo obtener la tangente de la ruta para ajustar el vehículo.');
+    return;
+  }
   if (!updateTrafficVehiclePosition(vehicle)) {
     trafficConfigs = before;
     vehicle.userData.heightOffset = previousHeightOffset;
     vehicle.userData.lane = previousLaneOffset;
+    if (previousSteeredState) {
+      vehicle.userData.steeredVehicleState = previousSteeredState;
+    } else {
+      delete vehicle.userData.steeredVehicleState;
+    }
+    if (previousTrajectoryStatus) {
+      vehicle.userData.trajectoryStatus = previousTrajectoryStatus;
+    } else {
+      delete vehicle.userData.trajectoryStatus;
+    }
+    if (previousSafetyStop) {
+      vehicle.userData.trajectorySafetyStop = previousSafetyStop;
+    } else {
+      delete vehicle.userData.trajectorySafetyStop;
+    }
+    if (previousSafetyStopNotified) {
+      vehicle.userData.trajectorySafetyStopNotified = previousSafetyStopNotified;
+    } else {
+      delete vehicle.userData.trajectorySafetyStopNotified;
+    }
     setStatus('No se pudo actualizar la posición del vehículo en la vía.');
     return;
   }
@@ -19630,18 +24785,21 @@ function applySelectedVehiclePlacement() {
   const after = copyElementConfigs(trafficConfigs);
   const restorePlacement = snapshot => {
     trafficConfigs = copyElementConfigs(snapshot);
-    trafficVehicles.forEach(({ group }) => {
+    for (const { group } of trafficVehicles) {
       const currentConfig = trafficConfigs[group.userData.trafficConfigIndex];
       const currentIndex = group.userData.trafficVehicleIndex;
       group.userData.heightOffset =
         Number.isFinite(currentConfig?.heightOffsets?.[currentIndex])
           ? currentConfig.heightOffsets[currentIndex]
           : 0;
-      group.userData.lane = Number.isFinite(currentConfig?.laneOffsets?.[currentIndex])
+      const laneOffset = Number.isFinite(currentConfig?.laneOffsets?.[currentIndex])
         ? currentConfig.laneOffsets[currentIndex]
-        : 0;
-      updateTrafficVehiclePosition(group);
-    });
+        : null;
+      if (!updateTrafficVehicleLaneOffset(group, laneOffset) ||
+        !updateTrafficVehiclePosition(group)) {
+        setStatus('No se pudo restaurar la posición de uno de los vehículos.');
+      }
+    }
     renderTrafficConfigList();
     if (trafficVehicleSelectionFor(selectedObject)) {
       updateSelectedVehicleProperties(trafficVehicleSelectionFor(selectedObject), true, true);
@@ -19663,7 +24821,7 @@ function updateTrafficVehicleSpeedLimit(vehicle) {
   );
   if (!Number.isFinite(speedLimitKmh) || speedLimitKmh < 1) return false;
   vehicle.userData.speedLimitMps = speedLimitKmh / 3.6;
-  const actualSpeedMps = trafficSimulationMode === 'assisted'
+  const actualSpeedMps = trafficSimulationMode !== 'kinematic'
     ? Math.max(0, vehicle.userData.simulationSpeedMps || 0)
     : trafficSpeedAtProgress(vehicle, activePath, vehicle.userData.progress);
   vehicle.userData.realSpeedKmh = actualSpeedMps * 3.6;
@@ -19794,7 +24952,7 @@ function scheduleSceneSelectionPreview(event) {
       clearHoverSelection();
       return;
     }
-    const { targets } = getSceneSelectionTargets(position);
+    const { targets } = getSceneSelectionTargets(position, false, true);
     updateHoverSelection(targets[0]?.object || null, position);
   });
 }
@@ -20306,6 +25464,17 @@ async function handleLoad(options = null) {
     projectFiles(overrides ? overrides[id] : $(id).files)
   ]));
   const hasSelectedFiles = Object.values(filesForLoad).some(files => files.length > 0);
+  const hasExistingProjectContent = !options?.replaceProjectFiles && (
+    projectFileMapToList(currentProjectFiles).length > 0 ||
+    corridorBaselines.length > 0 ||
+    Boolean(activeAlignment) ||
+    activePath.length > 1 ||
+    Boolean(terrainMesh && !terrainMesh.userData?.placeholder) ||
+    retainedTerrainMeshes.size > 0 ||
+    placedSceneModels.length > 0 ||
+    surveyPointGroups.length > 0 ||
+    importedAlignmentLines.length > 0
+  );
   if (hasSelectedFiles) finishCameraHistoryAction();
   if (hasSelectedFiles || options?.projectSettings) resetApplicationHistory();
   const renderablesBeforeImport = new Set();
@@ -20315,7 +25484,9 @@ async function handleLoad(options = null) {
         renderablesBeforeImport.add(object);
       }
     });
-    applyNamedCameraView(standardCameraViews.top, 'Top', false, false);
+    if (!hasExistingProjectContent) {
+      applyNamedCameraView(standardCameraViews.top, 'Top', false, false);
+    }
   }
   if (options?.replaceProjectFiles && !options?.projectSettings) {
     corridorElementConfigurations.clear();
@@ -20666,14 +25837,17 @@ async function handleLoad(options = null) {
     }
   }
 
-  if (profilesToActivate.length) {
-    const profile = selectDesignProfile(
-      profilesToActivate,
-      corridorBaselines[0]?.alignment || activeAlignment
-    );
+  const newlyImportedBaselines = corridorBaselines.filter(record =>
+    !existingCorridorBaselines.has(record)
+  );
+  if (profilesToActivate.length && !hasExistingProjectContent) {
+    const profileAlignment = newlyImportedBaselines[0]?.alignment;
+    const profile = profileAlignment
+      ? selectDesignProfile(profileAlignment.profiles || [], profileAlignment)
+      : selectDesignProfile(profilesToActivate);
     if (profile) {
       try {
-        setCurrentProfile(profile, alignmentNeedsRefresh);
+        setCurrentProfile(profile, true);
       } catch (error) {
         setStatus(`Error al cargar perfil "${profile.name}": ${error.message}`);
       }
@@ -20684,33 +25858,44 @@ async function handleLoad(options = null) {
     !existingCorridorBaselines.has(record) &&
     record.alignment?.crossSections?.some(section => section?.surfaces?.length)
   );
-  if (alignmentNeedsRefresh && hasImportedCorridorSections) {
+  if (alignmentNeedsRefresh && hasImportedCorridorSections &&
+      !hasExistingProjectContent) {
     importedCorridorComponentsVisible = await askCorridorComponentsVisibility();
     $('chkComponents').checked = importedCorridorComponentsVisible;
   }
   let alignmentVisualizationFailed = false;
   if (alignmentNeedsRefresh && corridorBaselines.length) {
-    setStatus(`Generando ${corridorBaselines.length} alineamientos y sus secciones...`);
-    await new Promise(resolve => setTimeout(resolve, 0));
-    try {
-      const alignment = corridorBaselines.find(record => record.alignment)?.alignment;
-      if (alignment) {
-        const result = buildAlignmentVisualization(alignment);
-        setStatus(`Corredor "${currentRoadwayName || alignment.name}": ` +
-          `${corridorBaselines.length} baselines; ${result.sectionSummary}; ` +
-          `${result.sectionTypes} capas detectadas.`);
+    if (hasExistingProjectContent) {
+      setStatus(
+        `${newlyImportedBaselines.length} alineamiento(s) agregado(s) al proyecto abierto; ` +
+        'se conserva la vista activa.'
+      );
+    } else {
+      setStatus(`Generando ${corridorBaselines.length} alineamientos y sus secciones...`);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      try {
+        const alignment = newlyImportedBaselines[0]?.alignment ||
+          corridorBaselines.find(record => record.alignment)?.alignment;
+        if (alignment) {
+          const result = buildAlignmentVisualization(alignment);
+          setStatus(`Corredor "${currentRoadwayName || alignment.name}": ` +
+            `${corridorBaselines.length} baselines; ${result.sectionSummary}; ` +
+            `${result.sectionTypes} capas detectadas.`);
+        }
+      } catch (error) {
+        alignmentVisualizationFailed = true;
+        const message = error instanceof Error ? error.message : String(error);
+        loadErrors.push(`Visualización 3D del corredor: ${message}`);
+        setStatus(`Error al generar la visualización 3D del corredor: ${message}`);
       }
-    } catch (error) {
-      alignmentVisualizationFailed = true;
-      const message = error instanceof Error ? error.message : String(error);
-      loadErrors.push(`Visualización 3D del corredor: ${message}`);
-      setStatus(`Error al generar la visualización 3D del corredor: ${message}`);
     }
   }
   if (csvAlignmentPaths.length) {
-    csvAlignmentPaths.forEach(alignment => {
-      alignment.points = applyCurrentProfile(alignment.points);
-    });
+    if (!hasExistingProjectContent &&
+        csvAlignmentPaths.length === 1 &&
+        profilesToActivate.length === 1) {
+      csvAlignmentPaths[0].points = applyCurrentProfile(csvAlignmentPaths[0].points);
+    }
     const canGenerateCorridor = !alignmentNeedsRefresh &&
       corridorBaselines.length === 0 &&
       !activeAlignment &&
@@ -20742,13 +25927,17 @@ async function handleLoad(options = null) {
     try {
       setStatus(`Cargando modelo: ${modelFile.name}...`);
       const model = await loadGLTFFile(modelFile);
+      const station = sceneModelStationValue() || 0;
+      const offset = Number.parseFloat($('sceneModelOffset').value) || 0;
+      const side = $('sceneModelSide').value;
+      const verticalOffset = Number.parseFloat($('sceneModelVerticalOffset').value) || 0;
       const placement = sceneModelPlacement(
-        Number.parseFloat($('sceneModelStation').value) || 0,
-        Number.parseFloat($('sceneModelOffset').value) || 0,
-        $('sceneModelSide').value
+        station,
+        offset,
+        side
       );
       model.position.copy(placement.position);
-      model.position.y += Number.parseFloat($('sceneModelVerticalOffset').value) || 0;
+      model.position.y += verticalOffset;
       model.rotation.y = placement.heading;
       model.name = modelFile.name;
       model.userData.sceneModelCategory = 'custom';
@@ -20759,7 +25948,12 @@ async function handleLoad(options = null) {
         id: `custom-${modelId}`,
         label: modelFile.name,
         category: 'custom'
-      }, model);
+      }, model, {
+        station: activePath.length > 1 ? station : null,
+        offset,
+        side,
+        verticalOffset
+      });
       loadedModelCount++;
     } catch (e) {
       loadErrors.push(`${modelFile.name}: ${e.message}`);
@@ -20793,7 +25987,16 @@ async function handleLoad(options = null) {
     }
   }
 
-  if (corridorBaselines.length > 1 && !alignmentVisualizationFailed) {
+  if (!alignmentVisualizationFailed && hasExistingProjectContent) {
+    if (newlyImportedBaselines.length) {
+      try {
+        await rebuildAdditionalBaselineComponents(newlyImportedBaselines);
+      } catch (error) {
+        loadErrors.push(`Baselines nuevos: ${error.message}`);
+        setStatus(`Error al agregar baselines nuevos: ${error.message}`);
+      }
+    }
+  } else if (corridorBaselines.length > 1 && !alignmentVisualizationFailed) {
     try {
       await rebuildAdditionalBaselineComponents();
     } catch (error) {
@@ -20802,7 +26005,8 @@ async function handleLoad(options = null) {
     }
   }
 
-  if (corridorBaselines.length && !alignmentVisualizationFailed) {
+  if (corridorBaselines.length && !alignmentVisualizationFailed &&
+      !hasExistingProjectContent) {
     const selectedBaseline = corridorBaselines.find(record =>
       record.key === savedActiveElementBaselineKey
     ) || corridorBaselines.find(record => record.alignment === activeAlignment) ||
@@ -20836,7 +26040,7 @@ async function handleLoad(options = null) {
     const count = retainedTerrainMeshes.size;
     setStatus(`${$('status').textContent} Se conserva${count === 1 ? '' : 'n'} ${count} superficie${count === 1 ? '' : 's'} previamente cargada${count === 1 ? '' : 's'}.`);
   }
-  if (hasSelectedFiles) {
+  if (hasSelectedFiles && !hasExistingProjectContent) {
     const importedBounds = visibleSceneBounds(renderablesBeforeImport);
     applyNamedCameraView(standardCameraViews.top, 'Top', false, false);
     if (!importedBounds.isEmpty()) fitCameraToBox(importedBounds, 20, true);
@@ -20926,6 +26130,11 @@ function getProjectSettings() {
   saveActiveElementConfiguration();
   return {
     workType: $('workType').value,
+    automaticManeuverAnalysis: {
+      version: 1,
+      enabled: true,
+      reports: automaticManeuverReports.map(report => ({ ...report }))
+    },
     surveyPointFormat: $('surveyPointFormat').value,
     corridorWidth: Number($('corrWidth').value),
     verticalExaggeration: Number($('vertExag').value),
@@ -20935,6 +26144,7 @@ function getProjectSettings() {
     interpolateSlopeGaps: $('chkInterpolateSlopeGaps').checked,
     showFarAreas: $('chkFarAreas').checked,
     wireframe: $('chkWireframe').checked,
+    nightMode,
     surfaceStyle: activeSurfaceStyle,
     surfaceDetailLevel,
     surfaceContourInterval,
@@ -20962,6 +26172,13 @@ function getProjectSettings() {
     markingRoadClass: $('markingRoadClass').value,
     markingCenterType: $('markingCenterType').value,
     markingZone: $('markingZone').value,
+    markingSourceMode: $('markingSourceMode').value,
+    markingPointCode: $('markingPointCode').value ||
+      $('markingPointCode').dataset.code || '',
+    markingPointStyle: $('markingPointStyle').value,
+    markingPointLines: roadMarkingPointConfigurations.map(configuration => ({
+      ...configuration
+    })),
     markingHorizontalOffsetCenter: legacyRoadMarkingOffsets.center,
     markingHorizontalOffsetLeft: legacyRoadMarkingOffsets.left,
     markingHorizontalOffsetRight: legacyRoadMarkingOffsets.right,
@@ -20990,6 +26207,7 @@ function getVehicleMonitorSnapshot() {
     files: Object.fromEntries(Object.entries(currentProjectFiles)
       .map(([key, files]) => [key, projectFiles(files)])),
     settings: getProjectSettings(),
+    simulationMode: trafficSimulationMode,
     trafficConfigs: trafficConfigs.map(config => ({ ...config })),
     projectName: currentProjectName || 'Proyecto en vivo'
   };
@@ -21004,6 +26222,13 @@ function publishVehicleMonitorState(now = performance.now()) {
     direction: group.userData.direction,
     lane: group.userData.lane,
     speedKmh: group.userData.realSpeedKmh,
+    vehicleDynamics: group.userData.vehicleDynamics
+      ? { ...group.userData.vehicleDynamics }
+      : null,
+    steeredVehicleState: group.userData.steeredVehicleState
+      ? { ...group.userData.steeredVehicleState }
+      : null,
+    trajectoryStatus: group.userData.trajectoryStatus,
     wheelRollAngles: (group.userData.trafficWheels || []).map(wheel => wheel.rollAngle || 0),
     paused: trafficPaused
   }));
@@ -21011,6 +26236,7 @@ function publishVehicleMonitorState(now = performance.now()) {
     channel.postMessage({
       type: 'vehicle-state',
       vehicles,
+      simulationMode: trafficSimulationMode,
       trafficConfigs: trafficConfigs.map(config => ({ ...config }))
     });
   });
@@ -21032,9 +26258,11 @@ if (vehicleMonitorMode) {
           projectName: message.projectName,
           projectSettings: message.settings
         });
-        trafficConfigs = Array.isArray(message.trafficConfigs)
-          ? message.trafficConfigs.map(config => ({ ...config }))
-          : [];
+        if (['kinematic', 'assisted', 'dynamic', 'steered', 'manual-maneuver'].includes(message.simulationMode)) {
+          trafficSimulationMode = message.simulationMode;
+          $('trafficDrivingMode').value = trafficSimulationMode;
+        }
+        trafficConfigs = copyElementConfigs(message.trafficConfigs);
         renderTrafficConfigList();
         await createTraffic(activePath);
         trafficPaused = true;
@@ -21047,9 +26275,11 @@ if (vehicleMonitorMode) {
       return;
     }
     if (message?.type !== 'vehicle-state' || !vehicleMonitorSceneReady) return;
-    const nextTrafficConfigs = Array.isArray(message.trafficConfigs)
-      ? message.trafficConfigs.map(config => ({ ...config }))
-      : [];
+    if (['kinematic', 'assisted', 'dynamic', 'steered', 'manual-maneuver'].includes(message.simulationMode)) {
+      trafficSimulationMode = message.simulationMode;
+      $('trafficDrivingMode').value = trafficSimulationMode;
+    }
+    const nextTrafficConfigs = copyElementConfigs(message.trafficConfigs);
     if (JSON.stringify(nextTrafficConfigs) !== JSON.stringify(trafficConfigs)) {
       trafficConfigs = nextTrafficConfigs;
       renderTrafficConfigList();
@@ -21064,6 +26294,31 @@ if (vehicleMonitorMode) {
       group.userData.direction = state.direction;
       group.userData.lane = state.lane;
       group.userData.realSpeedKmh = state.speedKmh;
+      if (state.vehicleDynamics &&
+        Object.values(state.vehicleDynamics).every(Number.isFinite)) {
+        group.userData.vehicleDynamics = { ...state.vehicleDynamics };
+      }
+      if (state.steeredVehicleState &&
+        [
+          state.steeredVehicleState.x,
+          state.steeredVehicleState.z,
+          state.steeredVehicleState.headingRadians,
+          state.steeredVehicleState.steeringAngleRadians,
+          state.steeredVehicleState.headingErrorRadians
+        ].every(Number.isFinite)) {
+        group.userData.steeredVehicleState = { ...state.steeredVehicleState };
+        group.userData.trajectoryStatus = [
+          'on-road',
+          'centerline-crossing',
+          'outside-pavement',
+          'unverified',
+          'pending'
+        ].includes(state.trajectoryStatus)
+          ? state.trajectoryStatus
+          : Number.isFinite(state.steeredVehicleState.pavementClearanceMeters)
+            ? 'on-road'
+            : 'unverified';
+      }
       group.userData.speed = 0;
       (group.userData.trafficWheels || []).forEach((wheel, index) => {
         if (!Number.isFinite(state.wheelRollAngles?.[index])) return;
@@ -21090,6 +26345,27 @@ function setProjectSelect(id, value) {
 
 function applyProjectInputSettings(settings) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return;
+  if (settings.automaticManeuverAnalysis?.version === 1 &&
+      Array.isArray(settings.automaticManeuverAnalysis.reports)) {
+    automaticManeuverReports = settings.automaticManeuverAnalysis.reports
+      .filter(report => report && typeof report === 'object')
+      .slice(0, 500)
+      .map(report => ({
+        vehicleId: typeof report.vehicleId === 'string' ? report.vehicleId : null,
+        label: typeof report.label === 'string' ? report.label : 'Vehículo',
+        stationMeters: Number.isFinite(report.stationMeters) ? report.stationMeters : null,
+        classification: typeof report.classification === 'string'
+          ? report.classification
+          : 'requiere-verificacion-manual',
+        reversals: Number.isFinite(report.reversals)
+          ? Math.max(0, Math.floor(report.reversals))
+          : 0,
+        requiresOpposingLane: report.requiresOpposingLane === true,
+        minimumClearanceMeters: Number.isFinite(report.minimumClearanceMeters)
+          ? report.minimumClearanceMeters
+          : null
+      }));
+  }
   corridorElementConfigurations.clear();
   surfaceContourIntervals.clear();
   alignmentStyleSettings.clear();
@@ -21260,6 +26536,15 @@ function applyProjectInputSettings(settings) {
   setProjectSelect('markingRoadClass', settings.markingRoadClass);
   setProjectSelect('markingCenterType', settings.markingCenterType);
   setProjectSelect('markingZone', settings.markingZone);
+  setProjectSelect('markingSourceMode', settings.markingSourceMode || 'standard');
+  $('markingPointCode').dataset.code =
+    typeof settings.markingPointCode === 'string' ? settings.markingPointCode : '';
+  restoreRoadMarkingPointConfigurations(settings);
+  setProjectSelect(
+    'markingPointStyle',
+    normalizeRoadMarkingPointStyle(settings.markingPointStyle, settings.markingPointColor)
+  );
+  syncRoadMarkingCodeControls(settings.markingPointCode);
   setProjectSelect(
     'surfaceDisplayStyle',
     typeof settings.surfaceStyle === 'string' ? settings.surfaceStyle : 'realistic'
@@ -21311,6 +26596,19 @@ function applyProjectInputSettings(settings) {
       (Number.isFinite(config.markingWidth) &&
        config.markingWidth >= 0.1 && config.markingWidth <= 40)
     );
+    const validRoadStudSeries = definition?.layout !== 'road-stud' || (
+      Number.isInteger(config?.count) && config.count >= 1 && config.count <= 500 &&
+      Number.isFinite(config.spacing) && config.spacing >= 0.5 && config.spacing <= 100
+    );
+    const isConfiguredPointCodeLine = roadMarkingPointConfigurations.some(line =>
+      config?.markingLine === `point-code-${line.id}`
+    );
+    const isLegacyPointCodeLine = config?.markingLine === 'point-code' &&
+      roadMarkingPointConfigurations.length === 1;
+    const validRoadStudLine = definition?.layout !== 'road-stud' ||
+      config.markingLine === undefined ||
+      ['edge-left', 'center-axis', 'edge-right'].includes(config.markingLine) ||
+      isConfiguredPointCodeLine || isLegacyPointCodeLine;
     if (!config || !Number.isInteger(config.id) || config.id < 1 ||
         manualMarkingIds.has(config.id) ||
         !definition ||
@@ -21320,6 +26618,8 @@ function applyProjectInputSettings(settings) {
         !Number.isFinite(config.length) ||
         config.length < minimumLength || config.length > maximumLength ||
         !validMarkingWidth ||
+        !validRoadStudSeries ||
+        !validRoadStudLine ||
         !Number.isFinite(config.rotation) || config.rotation < -180 || config.rotation > 180 ||
         !Number.isFinite(config.height) || config.height < -1 || config.height > 5) return false;
     manualMarkingIds.add(config.id);
@@ -21357,7 +26657,20 @@ function applyProjectInputSettings(settings) {
       stripeWidth,
       stripeGap,
       stripeCount,
-      speedValue
+      speedValue,
+      ...(definition?.layout === 'road-stud'
+        ? {
+          count: config.count,
+          spacing: config.spacing,
+          ...(config.markingLine
+            ? {
+              markingLine: config.markingLine === 'point-code'
+                ? `point-code-${roadMarkingPointConfigurations[0].id}`
+                : config.markingLine
+            }
+            : {})
+        }
+        : {})
     };
   });
   nextManualRoadMarkingId = manualRoadMarkingConfigs.reduce(
@@ -21385,10 +26698,13 @@ function applyProjectInputSettings(settings) {
 
   const zone = Number(settings.satellite?.utmZone);
   if (Number.isInteger(zone) && zone >= 1 && zone <= 60) $('satelliteUtmZone').value = String(zone);
+  updateTrafficPassingBayHint();
+  updateTrafficNormativeSummary();
 }
 
 function applyProjectDisplaySettings(settings) {
   if (!settings || typeof settings !== 'object') return;
+  if (typeof settings.nightMode === 'boolean') setDayNightMode(settings.nightMode, false);
   const checkboxSettings = [
     ['chkCorridor', settings.showCorridor],
     ['chkRoadMarkings', settings.showRoadMarkings],
@@ -22074,6 +27390,7 @@ $('roadsideDirectionFilter').addEventListener('change', updateRoadsideAssetDirec
 $('selectedRoadsideAssetType').addEventListener('change', event => {
   selectRoadsideAssetType(event.target.value);
   updateRoadsideAssetHeight();
+  syncSelectedRoadsideAssetMarkerOptions({}, true);
   $('selectedRoadsideAssetHeight').min = $('roadsideAssetHeight').min;
   $('selectedRoadsideAssetHeight').max = $('roadsideAssetHeight').max;
   $('selectedRoadsideAssetHeight').value = $('roadsideAssetHeight').value;
@@ -22372,6 +27689,7 @@ $('vehicleStation').addEventListener('input', event => {
 });
 updateTrafficSpeedControls();
 updateVehiclePlacementControls();
+updateTrafficNormativeSummary();
 renderTrafficCameraTargets();
 
 $('btnOpenVehicleMonitor').addEventListener('click', () => {
@@ -22410,6 +27728,54 @@ $('btnOpenVehicleMonitor').addEventListener('click', () => {
 });
 
 // ---------- Drive controls ----------
+function bindManualManeuverHoldButton(buttonId, keyCode) {
+  const button = $(buttonId);
+  if (!button) return;
+  const release = () => {
+    keys[keyCode] = false;
+    if (keyCode === 'KeyW' || keyCode === 'KeyS') manualThrottleInput = 0;
+    if (keyCode === 'KeyA' || keyCode === 'KeyD') manualSteeringInput = 0;
+    button.classList.remove('is-active');
+  };
+  button.addEventListener('pointerdown', event => {
+    event.preventDefault();
+    if (button.setPointerCapture && event.pointerId !== undefined) {
+      button.setPointerCapture(event.pointerId);
+    }
+    keys[keyCode] = true;
+    if (keyCode === 'KeyW') manualThrottleInput = 1;
+    if (keyCode === 'KeyS') manualThrottleInput = -1;
+    if (keyCode === 'KeyA') manualSteeringInput = 1;
+    if (keyCode === 'KeyD') manualSteeringInput = -1;
+    button.classList.add('is-active');
+    const controlled = getTrafficCameraVehicle() || trafficVehicles[0]?.group;
+    if (trafficSimulationMode === 'manual-maneuver' && controlled) {
+      updateManualManeuverVehicle(controlled, 0.12);
+    }
+  });
+  button.addEventListener('pointerup', release);
+  button.addEventListener('pointercancel', release);
+  button.addEventListener('lostpointercapture', release);
+  button.addEventListener('mouseleave', release);
+}
+
+bindManualManeuverHoldButton('manualForward', 'KeyW');
+bindManualManeuverHoldButton('manualReverse', 'KeyS');
+bindManualManeuverHoldButton('manualSteerLeft', 'KeyA');
+bindManualManeuverHoldButton('manualSteerRight', 'KeyD');
+bindManualManeuverHoldButton('manualDockForward', 'KeyW');
+bindManualManeuverHoldButton('manualDockReverse', 'KeyS');
+bindManualManeuverHoldButton('manualDockSteerLeft', 'KeyA');
+bindManualManeuverHoldButton('manualDockSteerRight', 'KeyD');
+$('manualManeuverReset')?.addEventListener('click', () => {
+  const group = getTrafficCameraVehicle() || trafficVehicles[0]?.group;
+  resetManualManeuverVehicle(group);
+});
+$('manualDockReset')?.addEventListener('click', () => {
+  const group = getTrafficCameraVehicle() || trafficVehicles[0]?.group;
+  resetManualManeuverVehicle(group);
+});
+
 $('btnPlay').addEventListener('click', () => {
   startDrivePlayback();
 });
@@ -22434,25 +27800,36 @@ function startDrivePlayback() {
     setStatus('Carga un alineamiento antes de reproducir el recorrido.');
     return;
   }
+  if (trafficSimulationMode === 'manual-maneuver') {
+    trafficPaused = true;
+    drive.pause();
+    $('trafficDrivingMode').value = 'steered';
+    updateTrafficDrivingMode();
+  }
   finishCameraHistoryAction();
   const before = captureCameraHistoryState();
   const keepVehicleCamera = trafficCameraMode !== 'none';
-  if (!keepVehicleCamera) activateDriveView();
+  if (!keepVehicleCamera) {
+    applyNamedCameraView(standardCameraViews['se-isometric'], 'SE Isometric', false, false, false);
+  }
   recordCameraHistoryAction(
-    keepVehicleCamera ? 'reproducir recorrido con cámara vehicular' : 'cambiar a Drive',
+    keepVehicleCamera ? 'Reproducir con cámara de vehículo' : 'Vista SE Isometric al reproducir',
     before
   );
   beginCameraHistoryAction('recorrido Drive');
   trafficPaused = false;
   drive.play();
   setStatus(keepVehicleCamera
-    ? 'Reproduciendo el tráfico; la cámara sigue al vehículo seleccionado.'
+    ? `Reproduciendo el tráfico; la cámara sigue a ${getTrafficCameraVehicle().name}.`
     : `Reproduciendo a ${drive.speed.toFixed(0)} km/h.`);
 }
 
 function pauseDrivePlayback() {
   trafficPaused = true;
   drive.pause();
+  if (trafficCameraMode === 'none') {
+    applyNamedCameraView(standardCameraViews['se-isometric'], 'SE Isometric', false, false, false);
+  }
   finishCameraHistoryAction();
   setStatus('Pausado.');
 }
@@ -23521,6 +28898,7 @@ function removeToolspaceSceneModel(entry) {
     placed.object.getObjectById(selectedObject?.id) === selectedObject) {
     clearSelection();
   }
+  unregisterSceneModelNightLights(placed.object);
   scene.remove(placed.object);
   toolspaceStyleOverrides.delete(entry.key);
   toolspaceLockedEntries.delete(entry.key);
@@ -24125,6 +29503,7 @@ function focusToolspaceEntry(entry) {
 }
 
 function renderToolspace() {
+  renderSceneModelList();
   const tree = $('toolspaceTree');
   if (!tree) return;
   renderActiveBaselineSelector();
@@ -24612,6 +29991,7 @@ const createToolDetailsByButton = {
   ribbonOpenRoadside: 'roadsideAssetDetails',
   ribbonOpenModel: 'modelAssetDetails',
   ribbonAddMarkings: 'roadMarkingDetails',
+  ribbonAddRoadStuds: 'roadMarkingDetails',
   ribbonOpenSubassembly: 'subassemblyComposerDetails',
   ribbonAddSubassemblyPoint: 'subassemblyComposerDetails',
   ribbonAddSubassemblyLink: 'subassemblyComposerDetails',
@@ -24651,6 +30031,25 @@ function openCreateTool(buttonId, detailId) {
   syncCreateToolButtonStates();
   detail.scrollIntoView({ block: 'nearest' });
   detail.querySelector('summary')?.focus();
+}
+function configureManualRoadStudEditor() {
+  const typeInput = $('manualRoadMarkingType');
+  const selectedType = MANUAL_ROAD_MARKING_TYPES.find(item => item.id === typeInput.value);
+  if (selectedType?.layout !== 'road-stud') {
+    typeInput.value = 'road-stud-white';
+    typeInput.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  syncRoadStudTargetOptions();
+  const typeControl = typeInput.closest('label');
+  typeControl?.scrollIntoView({ block: 'center' });
+  typeControl?.querySelector('.netlify-select-trigger')?.focus();
+  const hasRoadMarkingLines = Array.from($('manualRoadMarkingLine').options)
+    .some(option => option.value);
+  setStatus(activePath.length < 2
+    ? 'Carga o genera un alineamiento para agregar ojos de gato.'
+    : hasRoadMarkingLines
+      ? 'Selecciona la línea izquierda, central o derecha y define la progresiva, cantidad y separación de los ojos de gato.'
+      : 'Añade primero las marcas de vía; luego selecciona la línea izquierda, central o derecha para colocar los ojos de gato.');
 }
 function activateRibbonTab(activeTab, focus = false) {
   ribbonTabs.forEach(tab => {
@@ -24750,6 +30149,7 @@ bindToolbarButton('ribbonAddMarkings', () => {
   openCreateTool('ribbonAddMarkings', 'roadMarkingDetails');
   addRoadMarkings();
 });
+bindToolbarButton('ribbonAddRoadStuds', configureManualRoadStudEditor);
 bindToolbarButton('toolAddRoadMarkings', addRoadMarkings);
 bindToolbarButton('hudWireframe', () => toggleToolbarCheckbox('chkWireframe'));
 bindToolbarButton('ribbonFocusTerrain', () => $('btnFocusTerrain').click());
@@ -24773,6 +30173,10 @@ sceneModelSelect.addEventListener('change', () => {
   sceneModelStatus.textContent = asset
     ? `${sceneModelCategories[asset.category]} · ${asset.label}`
     : 'Los elementos se cargan solo cuando los agregas.';
+});
+const sceneModelStationInput = $('sceneModelStation');
+sceneModelStationInput.addEventListener('input', () => {
+  sceneModelStationInput.dataset.userSet = 'true';
 });
 sceneModelAddButton.addEventListener('click', async () => {
   const asset = sceneModelCatalog.find(item => item.id === sceneModelSelect.value);
@@ -24944,7 +30348,7 @@ $('eyeH').addEventListener('input', e => {
   CONFIG.eyeHeight = drive.eyeHeight;
   $('eyeVal').textContent = drive.eyeHeight.toFixed(1);
   if (manualControls.isLocked) {
-    const pos = manualControls.getObject().position;
+    const pos = camera.position;
     pos.y = getTerrainHeight(pos.x, pos.z) + CONFIG.eyeHeight;
   } else {
     refreshDriveCamera();
@@ -25064,6 +30468,15 @@ $('chkRoadMarkings').addEventListener('change', updateCorridorVisibility);
     scheduleRoadMarkingRebuild(120);
   });
 });
+$('markingSourceMode').addEventListener('change', () => {
+  syncRoadMarkingCodeControls();
+  scheduleRoadMarkingRebuild(120);
+});
+$('markingPointCode').addEventListener('change', event => {
+  event.currentTarget.dataset.code = event.currentTarget.value;
+});
+$('addMarkingPointLine').addEventListener('click', addRoadMarkingPointConfiguration);
+renderRoadMarkingPointConfigurations();
 $('markingHeightAboveProfile')?.addEventListener('input', () => scheduleRoadMarkingRebuild(180));
 syncRoadMarkingControlState();
 $('chkComponents').addEventListener('change', updateCorridorVisibility);
@@ -25727,6 +31140,10 @@ let frames = 0;
 function animate() {
   requestAnimationFrame(animate);
   const time = performance.now();
+  if (nightMode && time >= lastNightLightRefreshTime) {
+    updateNightLightSources();
+    lastNightLightRefreshTime = time + 650;
+  }
   const delta = Math.min((time - prevTime) / 1000, 0.1);
   prevTime = time;
   // Manual movement when not following drive
@@ -25740,7 +31157,7 @@ function animate() {
     if (keys['KeyA'] || keys['KeyD']) velocity.x -= direction.x * CONFIG.moveSpeed * delta;
     manualControls.moveRight(-velocity.x * delta);
     manualControls.moveForward(-velocity.z * delta);
-    const pos = manualControls.getObject().position;
+    const pos = camera.position;
     const terrainY = getTerrainHeight(pos.x, pos.z);
     pos.y = terrainY + CONFIG.eyeHeight;
   }

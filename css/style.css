@@ -1184,12 +1184,6 @@
     overflow-wrap: anywhere;
 }
 
-#selectedObjectComponents {
-    margin: 8px 0;
-    color: #d7e1e8;
-    font-size: 11px;
-}
-
 #selectedObjectActions {
     display: flex;
     flex-wrap: wrap;
@@ -1217,15 +1211,6 @@
 #selectedObjectActions button.is-danger:hover,
 #selectedObjectActions button.is-danger:focus-visible {
     background: #70343d;
-}
-
-#selectedObjectComponents[hidden] {
-    display: none !important;
-}
-
-#selectedObjectComponentRows {
-    max-height: 220px;
-    overflow-y: auto;
 }
 
 .corridor-properties-dialog {
@@ -2970,6 +2955,100 @@ body.toolspace-open #viewport-hud {
     margin-top: 1px;
 }
 
+.scene-model-placed-section {
+    display: grid;
+    gap: 5px;
+    margin-top: 6px;
+    padding-top: 7px;
+    border-top: 1px solid #344556;
+    color: #c9d4df;
+    font-size: 10px;
+}
+
+.scene-model-placed-list {
+    display: grid;
+    gap: 5px;
+    max-height: 180px;
+    overflow-y: auto;
+}
+
+.scene-model-placed-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px;
+    border: 1px solid #344556;
+    border-radius: 4px;
+    background: rgba(16, 20, 21, .68);
+}
+
+.scene-model-placed-description {
+    display: grid;
+    min-width: 0;
+    gap: 2px;
+}
+
+.scene-model-placed-description strong {
+    overflow: hidden;
+    color: #e0e8ef;
+    font-size: 10px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.scene-model-placed-details,
+.scene-model-empty {
+    color: #aab8c6;
+    font-size: 9px;
+    line-height: 1.35;
+}
+
+#ribbonToolsFlyout .scene-model-actions {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 4px;
+}
+
+#ribbonToolsFlyout .scene-model-actions button {
+    margin: 0;
+}
+
+#ribbonToolsFlyout .scene-model-focus {
+    flex: 0 0 auto;
+    padding: 4px 6px;
+    border: 1px solid #367b79;
+    border-radius: 4px;
+    color: #c7fffa;
+    background: #1b4445;
+    font-size: 9px;
+    cursor: pointer;
+}
+
+#ribbonToolsFlyout .scene-model-focus:hover {
+    background: #285c5d;
+}
+
+#ribbonToolsFlyout .scene-model-remove {
+    flex: 0 0 auto;
+    padding: 4px 6px;
+    border: 1px solid #74464b;
+    border-radius: 4px;
+    color: #ffd8dc;
+    background: #492c30;
+    font-size: 9px;
+    cursor: pointer;
+}
+
+#ribbonToolsFlyout .scene-model-remove:hover:not(:disabled) {
+    background: #65373d;
+}
+
+#ribbonToolsFlyout .scene-model-remove:disabled {
+    opacity: .55;
+    cursor: not-allowed;
+}
+
 #ribbonToolsFlyout button:not(.ribbon-flyout-close):not([role="tab"]) {
     margin: 3px 4px 3px 0;
     padding: 6px 9px;
@@ -3420,6 +3499,7 @@ body.tool-sidebar-maximized #panel.maximized {
 #viewport-hud b {
     color: var(--netlify-teal-200);
 }
+
 
 #viewport-controls {
     position: absolute;
@@ -6087,6 +6167,25 @@ body.zoom-window-active canvas {
     font-size: 11px;
 }
 
+#markingPointLineList,
+#manualRoadStudSeriesList {
+    margin: 5px 0;
+    padding-left: 18px;
+}
+
+#markingPointLineList li,
+#manualRoadStudSeriesList li {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 4px 0;
+}
+
+#markingPointLineList li button,
+#manualRoadStudSeriesList li button {
+    margin-left: auto;
+}
+
 .tool-primary-action {
     width: 100%;
     margin-top: 8px !important;
@@ -6491,6 +6590,69 @@ body.zoom-window-active canvas {
     font-size: 11px;
     line-height: 1.4;
     overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
+.traffic-turn-feasibility {
+    display: block;
+    margin-top: 3px;
+    font-size: 10px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.traffic-vehicle-geometry {
+    display: block;
+    margin-top: 3px;
+    font-size: 10px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.traffic-vehicle-geometry[data-status="verified"] {
+    color: #a7e6b5;
+}
+
+.traffic-vehicle-geometry[data-status="calibration-required"] {
+    color: #f0c879;
+}
+
+.traffic-turn-feasibility[data-status="pass"] {
+    color: #a7e6b5;
+}
+
+.traffic-turn-feasibility[data-status="fail"] {
+    color: #ff9b9b;
+}
+
+.traffic-turn-feasibility[data-status="unverified"] {
+    color: #f0c879;
+}
+
+.traffic-normative-summary {
+    margin: 3px 0 8px;
+    padding: 6px;
+    border: 1px solid rgba(255, 255, 255, .16);
+    border-radius: 4px;
+    color: #c6cdcd;
+    font-size: 11px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.traffic-normative-summary[data-status="pass"] {
+    border-color: rgba(167, 230, 181, .45);
+    color: #a7e6b5;
+}
+
+.traffic-normative-summary[data-status="fail"] {
+    border-color: rgba(255, 120, 120, .45);
+    color: #ff9b9b;
+}
+
+.traffic-normative-summary[data-status="unverified"] {
+    border-color: rgba(240, 200, 121, .45);
+    color: #f0c879;
 }
 
 .vehicle-speed-note {
@@ -7634,3 +7796,89 @@ body.vehicle-monitor-mode #vehicleMonitorStatus {
 #panel.maximized { top: calc(var(--app-ribbon-height) + 8px); }
 #panelRestore { top: calc(var(--app-ribbon-height) + 12px); }
 .route-station-overlay { top: calc(var(--app-ribbon-height) + 8px); }
+
+#manualManeuverDock {
+    position: fixed;
+    right: 18px;
+    bottom: 64px;
+    z-index: 1200;
+    display: none;
+    width: 210px;
+    padding: 9px;
+    border: 1px solid rgba(50, 230, 226, .55);
+    border-radius: 8px;
+    background: rgba(18, 24, 25, .94);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+}
+
+body.manual-maneuver-active #manualManeuverDock {
+    display: block;
+}
+
+#manualManeuverDock strong,
+#manualManeuverDock small {
+    display: block;
+}
+
+#manualManeuverDock strong {
+    margin-bottom: 3px;
+    color: #efffff;
+    font-size: 11px;
+}
+
+#manualManeuverDock small {
+    min-height: 28px;
+    color: #b9c9c9;
+    font-size: 9px;
+    line-height: 1.25;
+}
+
+.manual-maneuver-controls {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(54px, 1fr));
+    gap: 6px;
+    margin: 6px 0 8px;
+}
+
+.manual-maneuver-controls button {
+    min-height: 38px;
+    margin: 0 !important;
+    border: 1px solid #3e6566;
+    border-radius: 6px;
+    color: #e8ffff;
+    background: #17383a;
+    font: 700 10px 'Segoe UI', sans-serif;
+    line-height: 1.15;
+    touch-action: none;
+    user-select: none;
+}
+
+.manual-maneuver-controls button:hover,
+.manual-maneuver-controls button:focus-visible,
+.manual-maneuver-controls button.is-active {
+    border-color: var(--netlify-teal-200);
+    background: #1e5658;
+    outline: none;
+}
+
+#manualForward {
+    grid-column: 2;
+}
+
+#manualReverse {
+    grid-column: 2;
+}
+
+#manualSteerLeft {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+}
+
+#manualSteerRight {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+}
+
+#manualManeuverReset {
+    grid-column: 1 / span 3;
+}

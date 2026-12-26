@@ -2,11 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Vector3 } from 'three';
 import {
+  alignmentModelOrigin,
+  crossSectionRoadMarkings,
+  roadMarkingPointCodes
+} from '../js/landxml.js';
+import {
+  averageRoadMarkingPaths,
   buildManualRoadMarkingShapes,
+  manualRoadStudStations,
+  manualRoadStudMaxCountAtStation,
   manualRoadMarkingFootprint,
   MANUAL_ROAD_MARKING_TYPES,
   pedestrianCrossingDepthForStripeCount,
   roadMarkingFrameAtStation,
+  roadMarkingFramesAtStations,
+  roadMarkingPathFromSamples,
   SPEED_LIMIT_RING_SEGMENTS
 } from '../js/markings.js';
 
@@ -38,7 +48,7 @@ function polylineEndWidth(shape) {
   return Math.hypot(left[0] - right[0], left[1] - right[1]);
 }
 
-test('manual marking catalog contains the supported MTC marking types', () => {
+test('manual marking catalog contains supported marking and road-stud types', () => {
   assert.deepEqual(MANUAL_ROAD_MARKING_TYPES.map(item => item.id), [
     'stop-line',
     'pedestrian-crossing',
@@ -63,7 +73,12 @@ test('manual marking catalog contains the supported MTC marking types', () => {
     'legend-pare-70',
     'legend-solo-bus-60',
     'legend-solo-bus-70',
-    'bicycle-pictogram'
+    'bicycle-pictogram',
+    'road-stud-white',
+    'road-stud-yellow',
+    'road-stud-red',
+    'road-stud-blue',
+    'road-stud-green'
   ]);
 });
 
@@ -85,6 +100,277 @@ test('stop line uses the prescribed 0.50 m thickness and selected road width', (
 
   assert.equal(size.maxX - size.minX, 7);
   assert.equal(size.maxZ - size.minZ, 0.5);
+});
+
+test('all reflective road-stud colors use compact physical footprints', () => {
+  const types = [
+    'road-stud-white',
+    'road-stud-yellow',
+    'road-stud-red',
+    'road-stud-blue',
+    'road-stud-green'
+  ].map(id => MANUAL_ROAD_MARKING_TYPES.find(type => type.id === id));
+  assert.ok(types.every(Boolean));
+  assert.equal(new Set(types.map(type => type.reflectorColor)).size, 5);
+  for (const type of types) {
+    const footprint = manualRoadMarkingFootprint(type.id);
+    const shape = bounds(buildManualRoadMarkingShapes({ type: type.id }).flat());
+    assert.equal(footprint.width, 0.12);
+    assert.equal(footprint.length, 0.14);
+    assert.equal(shape.maxX - shape.minX, 0.12);
+    assert.equal(shape.maxZ - shape.minZ, 0.14);
+  }
+});
+
+test('road-stud series preserve spacing and must remain on the alignment', () => {
+  const points = [
+    { point: new Vector3(0, 0, 0), station: 0 },
+    { point: new Vector3(0, 0, 100), station: 100 }
+  ];
+  assert.deepEqual(
+    manualRoadStudStations({ station: 10, count: 4, spacing: 5 }, points),
+    [10, 15, 20, 25]
+  );
+  assert.deepEqual(
+    manualRoadStudStations({ station: 90, count: 3, spacing: 5 }, points),
+    [90, 95, 100]
+  );
+  assert.equal(manualRoadStudStations({ station: 91, count: 3, spacing: 5 }, points), null);
+  assert.equal(manualRoadStudStations({ station: 10, count: 0, spacing: 5 }, points), null);
+  assert.equal(manualRoadStudStations({ station: 10, count: 2.5, spacing: 5 }, points), null);
+  assert.equal(manualRoadStudStations({ station: 10, count: 2, spacing: 0.4 }, points), null);
+  assert.equal(manualRoadStudMaxCountAtStation({ station: 0, spacing: 10 }, points), 11);
+  assert.equal(manualRoadStudMaxCountAtStation({ station: 90, spacing: 10 }, points), 2);
+});
+
+test('road marking paths follow generated line samples and reject series across gaps', () => {
+  const path = roadMarkingPathFromSamples([
+    {
+      distance: 0,
+      left: new Vector3(1, 2, 0),
+      right: new Vector3(3, 4, 0)
+    },
+    null,
+    {
+      distance: 10,
+      left: new Vector3(1, 2, 10),
+      right: new Vector3(3, 4, 10)
+    },
+    {
+      distance: 20,
+      left: new Vector3(1, 2, 20),
+      right: new Vector3(3, 4, 20)
+    }
+  ]);
+
+  assert.deepEqual(path[0].point.toArray(), [2, 3, 0]);
+  assert.equal(path[1], null);
+  assert.equal(roadMarkingFrameAtStation(path, 5), null);
+  assert.deepEqual(
+    roadMarkingFramesAtStations(path, [10, 20]).map(frame => frame.position.toArray()),
+    [[2, 3, 10], [2, 3, 20]]
+  );
+  assert.equal(roadMarkingFramesAtStations(path, [0, 10]), null);
+  assert.deepEqual(
+    manualRoadStudStations({ station: 10, count: 2, spacing: 10 }, path),
+    [10, 20]
+  );
+  assert.equal(manualRoadStudStations({ station: 0, count: 2, spacing: 10 }, path), null);
+  assert.equal(manualRoadStudMaxCountAtStation({ station: 10, spacing: 10 }, path), 2);
+});
+
+test('central road-stud target uses the midpoint of the generated central lines', () => {
+  const leftPath = [
+    { station: 0, point: new Vector3(-0.1, 1, 0) },
+    { station: 10, point: new Vector3(-0.1, 2, 10) }
+  ];
+  const rightPath = [
+    { station: 0, point: new Vector3(0.1, 1, 0) },
+    { station: 10, point: new Vector3(0.1, 2, 10) }
+  ];
+
+  assert.deepEqual(
+    averageRoadMarkingPaths([leftPath, rightPath]).map(sample => sample.point.toArray()),
+    [[0, 1, 0], [0, 2, 10]]
+  );
+});
+
+test('LandXML road marking groups expose their sampled placement paths', () => {
+  const alignment = {
+    points: [
+      { station: 0, x: 100, y: 200 },
+      { station: 10, x: 100, y: 210 }
+    ],
+    crossSections: [0, 10].map(station => ({
+      station,
+      surfaces: [{
+        name: 'Asphalt',
+        points: [
+          { offset: -5, elevation: 12 },
+          { offset: 5, elevation: 12 }
+        ]
+      }]
+    }))
+  };
+  const markings = crossSectionRoadMarkings(
+    alignment,
+    1,
+    alignmentModelOrigin(alignment)
+  );
+  const edge = markings.children.find(group =>
+    group.userData.roadMarkingId === 'edge-left'
+  );
+
+  assert.ok(edge);
+  assert.deepEqual(edge.roadMarkingPath.map(sample => sample.station), [0, 10]);
+  assert.ok(edge.roadMarkingPath[0].point instanceof Vector3);
+});
+
+test('LandXML point-code markings replace standard markings with the selected fixed style', () => {
+  const alignment = {
+    points: [
+      { station: 0, x: 100, y: 200 },
+      { station: 10, x: 100, y: 210 }
+    ],
+    crossSections: [0, 10].map(station => ({
+      station,
+      surfaces: [{
+        name: 'Asphalt',
+        points: [
+          { offset: -5, elevation: 12 },
+          { offset: 0, elevation: 12, codes: ['P_TopCarillD'] },
+          { offset: 5, elevation: 12 }
+        ]
+      }]
+    }))
+  };
+  const origin = alignmentModelOrigin(alignment);
+  const markings = crossSectionRoadMarkings(alignment, 1, origin, {
+    markingSourceMode: 'point-code',
+    markingPointCode: 'P_TopCarillD',
+    markingPointColor: 'white'
+  });
+  const line = markings.children[0];
+
+  assert.deepEqual(roadMarkingPointCodes(alignment), ['P_TopCarillD']);
+  assert.equal(markings.children.length, 1);
+  assert.equal(markings.userData.markingSourceMode, 'point-code');
+  assert.equal(line.userData.roadMarkingId, 'point-code-1');
+  assert.equal(line.userData.roadStudTargetLineId, 'point-code-1');
+  assert.equal(line.userData.markingPointStyle, 'white-continuous');
+  assert.equal(
+    line.children[0].children[0].material.color.getHexString(),
+    'f4f5f0'
+  );
+  assert.deepEqual(line.roadMarkingPath.map(sample => sample.station), [0, 10]);
+});
+
+test('LandXML point-code markings retain multiple sides and normative styles', () => {
+  const alignment = {
+    points: [
+      { station: 0, x: 100, y: 200 },
+      { station: 10, x: 100, y: 210 }
+    ],
+    crossSections: [0, 10].map(station => ({
+      station,
+      surfaces: [{
+        name: 'Asphalt',
+        points: [
+          { offset: -5, elevation: 12, codes: ['LeftLine'] },
+          { offset: 0, elevation: 12, codes: ['AxisLine'] },
+          { offset: 5, elevation: 12, codes: ['RightLine'] }
+        ]
+      }]
+    }))
+  };
+  const markings = crossSectionRoadMarkings(
+    alignment,
+    1,
+    alignmentModelOrigin(alignment),
+    {
+      markingSourceMode: 'point-code',
+      markingPointLines: [
+        { id: 1, code: 'LeftLine', side: 'left', style: 'dashed-yellow' },
+        { id: 2, code: 'AxisLine', side: 'center', style: 'double-continuous' },
+        { id: 3, code: 'RightLine', side: 'right', style: 'white-continuous' }
+      ]
+    }
+  );
+
+  assert.equal(markings.children.length, 3);
+  assert.deepEqual(markings.children.map(line => [
+    line.userData.markingPointCode,
+    line.userData.markingPointSide,
+    line.userData.markingPointStyle,
+    line.userData.roadMarkingId
+  ]), [
+    ['LeftLine', 'left', 'dashed-yellow', 'point-code-1'],
+    ['AxisLine', 'center', 'double-continuous', 'point-code-2'],
+    ['RightLine', 'right', 'white-continuous', 'point-code-3']
+  ]);
+  markings.children.forEach(line => {
+    const meshes = line.children.flatMap(ribbon => ribbon.children);
+    assert.ok(meshes.length > 0);
+    assert.deepEqual(line.roadMarkingPath.map(sample => sample.station), [0, 10]);
+  });
+  assert.equal(markings.children[1].children.length, 2);
+  assert.ok(markings.children[1].children.every(ribbon =>
+    ribbon.children.every(mesh => mesh.material.color.getHexString() === 'f0c419')
+  ));
+  assert.deepEqual(
+    markings.children[0].children[0].children[0].material.color.getHexString(),
+    'f0c419'
+  );
+  assert.ok(markings.children[0].children[0].children[0].geometry.getAttribute('position').count > 0);
+  assert.equal(
+    markings.children[2].children[0].children[0].material.color.getHexString(),
+    'f4f5f0'
+  );
+});
+
+test('LandXML point-code mode does not silently fall back to standard markings', () => {
+  const alignment = {
+    points: [
+      { station: 0, x: 0, y: 0 },
+      { station: 10, x: 0, y: 10 }
+    ],
+    crossSections: [0, 10].map(station => ({
+      station,
+      surfaces: [{
+        name: 'Asphalt',
+        points: [
+          { offset: -5, elevation: 12 },
+          { offset: 5, elevation: 12 }
+        ]
+      }]
+    }))
+  };
+
+  assert.equal(crossSectionRoadMarkings(alignment, 1, alignmentModelOrigin(alignment), {
+    markingSourceMode: 'point-code',
+    markingPointCode: 'missing-code'
+  }), null);
+
+  const ambiguousAlignment = {
+    ...alignment,
+    crossSections: alignment.crossSections.map(section => ({
+      ...section,
+      surfaces: [{
+        name: 'Asphalt',
+        points: [
+          { offset: -5, elevation: 12, codes: ['RepeatedCode'] },
+          { offset: 0, elevation: 12 },
+          { offset: 5, elevation: 12, codes: ['RepeatedCode'] }
+        ]
+      }]
+    }))
+  };
+  assert.equal(crossSectionRoadMarkings(
+    ambiguousAlignment,
+    1,
+    alignmentModelOrigin(ambiguousAlignment),
+    { markingSourceMode: 'point-code', markingPointCode: 'RepeatedCode' }
+  ), null);
 });
 
 test('pedestrian crossing draws full-width transverse bars and fits them to the crossing depth', () => {
