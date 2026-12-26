@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   decodeLandXML,
   parseLandXML,
+  parseLandXMLBuffer,
   resampleCrossSectionsAtInterval
 } from '../js/landxml-parser.js';
 
@@ -28,6 +29,14 @@ test('preserves every section in small alignments', () => {
   assert.equal(alignment.crossSections.length, 4);
   assert.equal(alignment.crossSectionsSourceCount, 4);
   assert.equal(alignment.crossSections[3].station, 3);
+});
+
+test('decodes and parses LandXML buffers for file-protocol imports', () => {
+  const buffer = new TextEncoder().encode(landXmlWithSections(2));
+  const [alignment] = parseLandXMLBuffer(buffer).alignments;
+
+  assert.equal(alignment.crossSections.length, 2);
+  assert.equal(alignment.crossSections[1].station, 1);
 });
 
 test('resamples corridor sections at the requested interval without changing imported sections', () => {

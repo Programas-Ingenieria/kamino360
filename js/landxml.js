@@ -2,39 +2,18 @@ import {
   parseLandXML,
   resampleCrossSectionsAtInterval,
   sampleProfileAtStation
-} from './landxml-parser.js?v=20261216-13';
+} from './landxml-parser.js?v=20261221-14';
 export { parseLandXML, corridorComponentStyles };
 export { resampleCrossSectionsAtInterval };
 
 import * as THREE from 'three';
-import { Water as Water2 } from 'three/addons/objects/Water2.js';
-import { addMarkingRibbons, DEFAULT_EDGE_INSET, resolveRoadMarkingSpec } from './markings.js?v=20261216-6';
-
-let water2RenderInProgress = false;
-const WATER2_REFRESH_INTERVAL = 8;
-
-const water2DepthShader = {
-  ...Water2.WaterShader,
-  vertexShader: Water2.WaterShader.vertexShader
-    .replace(
-      'varying vec4 vCoord;',
-      'attribute vec4 waterColor;\n\t\tvarying vec4 vWaterColor;\n\t\tvarying vec4 vCoord;'
-    )
-    .replace('vUv = uv;', 'vUv = uv;\n\t\t\tvWaterColor = waterColor;'),
-  fragmentShader: Water2.WaterShader.fragmentShader
-    .replace(
-      'varying vec4 vCoord;',
-      'varying vec4 vCoord;\n\t\tvarying vec4 vWaterColor;'
-    )
-    .replace(
-      'gl_FragColor = vec4( color, 1.0 ) * mix',
-      'gl_FragColor = vec4( color * vWaterColor.rgb, vWaterColor.a ) * mix'
-    )
-};
-if (!water2DepthShader.vertexShader.includes('vWaterColor') ||
-    !water2DepthShader.fragmentShader.includes('vWaterColor')) {
-  throw new Error('No se pudo preparar Water2 para conservar el gradiente de profundidad.');
-}
+import {
+  addMarkingRibbons,
+  DEFAULT_EDGE_INSET,
+  MARKING_COLORS,
+  resolveRoadMarkingSpec,
+  roadMarkingPathFromSamples
+} from './markings.js?v=20261225-point-code-normative-style-1';
 
 function connectedFaceGroups(faces) {
   const parent = new Int32Array(faces.length);
@@ -1612,7 +1591,11 @@ export function applyCorridorMaterialPreset(mesh, presetKey) {
   if (presetKey === 'original') {
     if (mesh.material !== original) disposeComponentMaterial(mesh.material);
     mesh.material = original;
-    if (isWater2) original.uniforms.color.value.setHex(0xffffff);
+    if (isWater2) {
+      const waterColor = original.uniforms?.color?.value ||
+        (original.color?.isColor ? original.color : null);
+      if (waterColor) waterColor.setHex(0xffffff);
+    }
     delete mesh.userData.materialPreset;
     return;
   }
@@ -1620,8 +1603,9 @@ export function applyCorridorMaterialPreset(mesh, presetKey) {
   if (isWater2) {
     if (mesh.material !== original) disposeComponentMaterial(mesh.material);
     mesh.material = original;
-    const waterColor = original.uniforms?.color?.value;
-    if (!waterColor?.isColor) throw new Error('El material Water2 no tiene un color ajustable.');
+    const waterColor = original.uniforms?.color?.value ||
+      (original.color?.isColor ? original.color : null);
+    if (!waterColor) throw new Error('El material de agua no tiene un color ajustable.');
     waterColor.setHex(isWaterPreset ? 0xffffff : preset.color);
     mesh.userData.materialPreset = presetKey;
     return;
@@ -2245,16 +2229,16 @@ function createComponentMesh(geometry, style, trackLabel, alignment, asphaltMap,
   const isWallFill = style.key === 'wall-fill';
   const isWater = style.key === 'water';
   const mesh = isWater
-    ? new Water2(geometry, {
+    ? new THREE.Mesh(geometry, new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
-        textureWidth: 256,
-        textureHeight: 256,
-        reflectivity: 0.16,
-        flowSpeed: 0.03 * WATER2_REFRESH_INTERVAL,
-        normalMap0: waterNormalTexture(1),
-        normalMap1: waterNormalTexture(2),
-        shader: water2DepthShader
-      })
+        transparent: true,
+        opacity: 0.72,
+        roughness: 0.18,
+        metalness: 0.05,
+        clearcoat: 0.35,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      }))
     : new THREE.Mesh(
         geometry,
         componentMaterial(style, asphaltMap, surfaceMap, hasWallTexture)
@@ -2262,17 +2246,6 @@ function createComponentMesh(geometry, style, trackLabel, alignment, asphaltMap,
   if (isWater) {
     mesh.material.depthWrite = false;
     mesh.material.side = THREE.DoubleSide;
-    const renderWaterPasses = mesh.onBeforeRender;
-    let frameCount = 0;
-    mesh.onBeforeRender = function (renderer, scene, camera) {
-      if (water2RenderInProgress || frameCount++ % WATER2_REFRESH_INTERVAL !== 0) return;
-      water2RenderInProgress = true;
-      try {
-        renderWaterPasses.call(this, renderer, scene, camera);
-      } finally {
-        water2RenderInProgress = false;
-      }
-    };
   }
   mesh.name = `${style.label} (${trackLabel}) - ${alignment.name || 'Corredor'}`;
   mesh.userData.source = 'LandXML Corridor Component';
@@ -4655,6 +4628,48 @@ function topElevationAt(points, offset) {
   return THREE.MathUtils.lerp(a.elevation, b.elevation, t);
 }
 
+function crossSectionPointCodes(point) {
+  return point.codes || (point.code ? [point.code] : []);
+}
+
+export function roadMarkingPointCodes(alignment) {
+  const codes = new Map();
+  (alignment?.crossSections || []).forEach(section => {
+    (section.surfaces || []).forEach(surface => {
+      (surface.points || []).forEach(point => {
+        crossSectionPointCodes(point).forEach(value => {
+          const code = String(value).trim();
+          const key = code.toLowerCase();
+          if (code && !codes.has(key)) codes.set(key, code);
+        });
+      });
+    });
+  });
+  return Array.from(codes.values()).sort((a, b) =>
+    a.localeCompare(b, 'es', { sensitivity: 'base' })
+  );
+}
+
+function codedRoadMarkingPointAtSection(alignment, section, code) {
+  const normalizedCode = code.trim().toLowerCase();
+  const profileElevation = profileElevationAt(alignment, section.station);
+  const points = new Map();
+  (section.surfaces || []).forEach(surface => {
+    (surface.points || []).forEach(point => {
+      if (!crossSectionPointCodes(point).some(value =>
+        String(value).trim().toLowerCase() === normalizedCode
+      )) return;
+      const elevation = point.elevation + (surface.relative ? profileElevation : 0);
+      const key = `${Math.round(point.offset * 1e4)}:${Math.round(elevation * 1e4)}`;
+      const previous = points.get(key);
+      if (!previous || surface.points.length > previous.surface.points.length) {
+        points.set(key, { point, surface, elevation });
+      }
+    });
+  });
+  return points.size === 1 ? points.values().next().value : null;
+}
+
 export function roadSurfaceElevationAt(alignment, station, offset) {
   const sections = (alignment?.crossSections || [])
     .slice()
@@ -4708,6 +4723,134 @@ export function crossSectionRoadMarkings(alignment, vertExag = 1, origin = align
     ? stationSteps[Math.floor(stationSteps.length / 2)]
     : Infinity;
   const maxGap = Number.isFinite(typicalStep) ? Math.max(typicalStep * 4, 40) : Infinity;
+  const selectedPointCode = typeof markingOptions.markingPointCode === 'string'
+    ? markingOptions.markingPointCode.trim()
+    : '';
+  if (markingOptions.markingSourceMode === 'point-code') {
+    const availableCodes = new Map(roadMarkingPointCodes(alignment)
+      .map(code => [code.toLowerCase(), code]));
+    const configurations = Array.isArray(markingOptions.markingPointLines)
+      ? markingOptions.markingPointLines
+      : selectedPointCode
+        ? [{
+          id: 1,
+          code: selectedPointCode,
+          side: 'center',
+          color: markingOptions.markingPointColor,
+          style: markingOptions.markingPointColor === 'white'
+            ? 'white-continuous'
+            : 'single-continuous'
+        }]
+        : [];
+    if (!configurations.length) return null;
+
+    const group = new THREE.Group();
+    group.name = 'Marcas de vía por código de punto';
+    group.userData.source = 'LandXML Road Markings';
+    group.userData.markingSourceMode = 'point-code';
+    group.userData.markingPointLines = [];
+    configurations.forEach((configuration, index) => {
+      if (!configuration || typeof configuration.code !== 'string') return;
+      const requestedCode = configuration.code.trim();
+      const code = availableCodes.get(requestedCode.toLowerCase());
+      if (!code) return;
+
+      const side = ['left', 'center', 'right'].includes(configuration.side)
+        ? configuration.side
+        : 'center';
+      const legacyColor = String(configuration.color || markingOptions.markingPointColor || '')
+        .trim()
+        .toLowerCase();
+      const supportedStyles = [
+        'double-continuous',
+        'single-continuous',
+        'dashed-yellow',
+        'mixed-left',
+        'mixed-right',
+        'white-continuous',
+        'dashed-white'
+      ];
+      const style = supportedStyles.includes(configuration.style)
+        ? configuration.style
+        : legacyColor === 'white' || legacyColor === '#f4f5f0'
+          ? 'white-continuous'
+          : 'single-continuous';
+      const styleSpec = resolveRoadMarkingSpec({
+        ...markingOptions,
+        centerType: style === 'white-continuous' ? 'single-continuous' : style
+      });
+      const styleLines = style === 'white-continuous'
+        ? [{
+          offset: 0,
+          width: styleSpec.edgeWidth,
+          color: MARKING_COLORS.white,
+          dashPattern: null
+        }]
+        : styleSpec.centerLines;
+      if (!styleLines.length) return;
+      const createSamples = (lineOffset, lineWidth) => sections.map(section => {
+        const codedPoint = codedRoadMarkingPointAtSection(alignment, section, code);
+        if (!codedPoint) return null;
+        const frame = alignmentFrameAt(path, section.station, origin);
+        const surfacePoints = codedPoint.surface.points.map(point => ({
+          offset: point.offset,
+          elevation: point.elevation +
+            (codedPoint.surface.relative ? profileElevationAt(alignment, section.station) : 0)
+        }));
+        const elevationAt = offset =>
+          topElevationAt(surfacePoints, offset) ?? codedPoint.elevation;
+        const toWorld = offset => {
+          const elevation = elevationAt(offset);
+          return new THREE.Vector3(
+            frame.position.x + frame.right.x * offset,
+            (elevation - origin.elevation) * vertExag + heightAboveProfile * vertExag,
+            frame.position.y + frame.right.y * offset
+          );
+        };
+        const centerOffset = codedPoint.point.offset + lineOffset;
+        return {
+          distance: section.station,
+          left: toWorld(centerOffset - lineWidth / 2),
+          right: toWorld(centerOffset + lineWidth / 2)
+        };
+      });
+      const id = Number.isSafeInteger(configuration.id) && configuration.id > 0
+        ? configuration.id
+        : index + 1;
+      const lineId = `point-code-${id}`;
+      const lineGroup = new THREE.Group();
+      lineGroup.name = `Marca ${side} por código ${code}`;
+      lineGroup.userData.roadMarkingId = lineId;
+      lineGroup.userData.roadStudTargetLineId = lineId;
+      lineGroup.userData.markingPointCode = code;
+      lineGroup.userData.markingPointSide = side;
+      lineGroup.userData.markingPointStyle = style;
+      lineGroup.roadMarkingPath = roadMarkingPathFromSamples(
+        createSamples(0, styleLines[0].width)
+      );
+      styleLines.forEach((styleLine, lineIndex) => {
+        const ribbonGroup = new THREE.Group();
+        ribbonGroup.name = `Trazo ${lineIndex + 1} (${style})`;
+        addMarkingRibbons(
+          ribbonGroup,
+          createSamples(styleLine.offset, styleLine.width),
+          maxGap,
+          styleLine.color,
+          styleLine.dashPattern
+        );
+        if (ribbonGroup.children.length) lineGroup.add(ribbonGroup);
+      });
+      if (!lineGroup.children.length) return;
+      group.userData.markingPointLines.push({
+        id,
+        code,
+        side,
+        style
+      });
+      group.add(lineGroup);
+    });
+    return group.children.length ? group : null;
+  }
   const centerSamples = spec.centerLines.map(() => []);
   const edgeLeft = [];
   const edgeRight = [];
@@ -4783,6 +4926,7 @@ export function crossSectionRoadMarkings(alignment, vertExag = 1, origin = align
     lineGroup.name = label;
     lineGroup.userData.roadMarkingId = id;
     lineGroup.userData.roadMarkingOffset = offset;
+    lineGroup.roadMarkingPath = roadMarkingPathFromSamples(samples);
     addMarkingRibbons(lineGroup, samples, maxGap, color, dashPattern);
     if (lineGroup.children.length) group.add(lineGroup);
   };

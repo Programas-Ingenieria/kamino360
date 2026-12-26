@@ -2,7 +2,10 @@ import * as THREE from 'three';
 
 export const MARKING_COLORS = {
   yellow: 0xf0c419,
-  white: 0xf4f5f0
+  white: 0xf4f5f0,
+  red: 0xe53935,
+  blue: 0x1976d2,
+  green: 0x2e8b57
 };
 
 export const ROAD_CLASS_SPECS = {
@@ -60,7 +63,12 @@ export const MANUAL_ROAD_MARKING_TYPES = [
   { id: 'legend-pare-70', label: 'Leyenda PARE (mayor de 60 km/h)', asset: 'R-1.png', referenceImage: 'assets/road-markings/reference/pare.png', referenceAspect: 1.05462, flipReferenceU: true, width: 4, length: 4, color: MARKING_COLORS.white },
   { id: 'legend-solo-bus-60', label: 'Leyenda SOLO BUS (hasta 60 km/h)', asset: 'Solo Bus.png', referenceImage: 'assets/road-markings/reference/solo-bus.png', referenceAspect: 0.69895, flipReferenceU: true, width: 2.8, length: 3.6, color: MARKING_COLORS.white },
   { id: 'legend-solo-bus-70', label: 'Leyenda SOLO BUS (mayor de 60 km/h)', asset: 'Solo Bus.png', referenceImage: 'assets/road-markings/reference/solo-bus.png', referenceAspect: 0.69895, flipReferenceU: true, width: 4, length: 8.3, color: MARKING_COLORS.white },
-  { id: 'bicycle-pictogram', label: 'Pictograma de bicicleta (solo infraestructura ciclovial)', asset: 'Ciclovia.png', referenceImage: 'assets/road-markings/reference/bicycle.png', referenceAspect: 1.6338, width: 2, length: 3.15, rotateTexture: Math.PI / 2, cycleOnly: true, color: MARKING_COLORS.white }
+  { id: 'bicycle-pictogram', label: 'Pictograma de bicicleta (solo infraestructura ciclovial)', asset: 'Ciclovia.png', referenceImage: 'assets/road-markings/reference/bicycle.png', referenceAspect: 1.6338, width: 2, length: 3.15, rotateTexture: Math.PI / 2, cycleOnly: true, color: MARKING_COLORS.white },
+  { id: 'road-stud-white', label: 'Ojo de gato reflectante blanco', layout: 'road-stud', width: 0.12, length: 0.14, reflectorColor: 0xf4f5f0, color: MARKING_COLORS.white },
+  { id: 'road-stud-yellow', label: 'Ojo de gato reflectante amarillo', layout: 'road-stud', width: 0.12, length: 0.14, reflectorColor: 0xffc64a, color: MARKING_COLORS.yellow },
+  { id: 'road-stud-red', label: 'Ojo de gato reflectante rojo', layout: 'road-stud', width: 0.12, length: 0.14, reflectorColor: MARKING_COLORS.red, color: MARKING_COLORS.red },
+  { id: 'road-stud-blue', label: 'Ojo de gato reflectante azul', layout: 'road-stud', width: 0.12, length: 0.14, reflectorColor: MARKING_COLORS.blue, color: MARKING_COLORS.blue },
+  { id: 'road-stud-green', label: 'Ojo de gato reflectante verde', layout: 'road-stud', width: 0.12, length: 0.14, reflectorColor: MARKING_COLORS.green, color: MARKING_COLORS.green }
 ];
 
 function markingPolygon(points, color) {
@@ -755,6 +763,12 @@ function mirrorMarkingShapesLaterally(shapes) {
 export function manualRoadMarkingFootprint(typeId, config = {}) {
   const type = MANUAL_ROAD_MARKING_TYPES.find(item => item.id === typeId);
   if (!type) return null;
+  if (type.layout === 'road-stud') {
+    return {
+      width: THREE.MathUtils.clamp(Number(config.markingWidth) || type.width, 0.1, 40),
+      length: THREE.MathUtils.clamp(Number(config.length) || type.length, 0.1, 40)
+    };
+  }
   if (type.layout === 'road-width') {
     return {
       width: THREE.MathUtils.clamp(Number(config.roadWidth) || 3.5, 1, 40),
@@ -832,6 +846,10 @@ export function buildManualRoadMarkingShapes(config = {}) {
     configuredLength
   );
   const white = type.color ?? MARKING_COLORS.white;
+
+  if (type.layout === 'road-stud') {
+    return fit([markingRect(0, 0, markingWidth, markingLength, white)]);
+  }
 
   if (type.id === 'yield-triangle' || type.id === 'cycle-yield-triangle') {
     const direction = type.flipV ? -1 : 1;
@@ -1082,9 +1100,8 @@ export function buildManualRoadMarkingShapes(config = {}) {
   return [];
 }
 
-export function roadMarkingFrameAtStation(points, station) {
-  if (!Array.isArray(points) || points.length < 2 ||
-      !Number.isFinite(station) ||
+function roadMarkingFrameInPath(points, station) {
+  if (points.length < 2 ||
       station < points[0].station ||
       station > points[points.length - 1].station) return null;
 
@@ -1120,6 +1137,107 @@ export function roadMarkingFrameAtStation(points, station) {
     forward,
     right: new THREE.Vector3(forward.z, 0, forward.x === 0 ? 0 : -forward.x)
   };
+}
+
+export function roadMarkingPathFromSamples(samples) {
+  if (!Array.isArray(samples)) return [];
+  return samples.map(sample => {
+    if (!sample || !Number.isFinite(sample.distance) ||
+        typeof sample.left?.clone !== 'function' ||
+        typeof sample.right?.clone !== 'function') return null;
+    return {
+      station: sample.distance,
+      point: sample.left.clone().add(sample.right).multiplyScalar(0.5)
+    };
+  });
+}
+
+export function averageRoadMarkingPaths(paths) {
+  if (!Array.isArray(paths) || !paths.length || !Array.isArray(paths[0])) return null;
+  return paths[0].map((sample, index) => {
+    if (!sample) return null;
+    const matching = paths
+      .map(path => path[index])
+      .filter(point => point && Math.abs(point.station - sample.station) < 1e-6);
+    if (!matching.length) return null;
+    const point = matching.reduce(
+      (sum, item) => sum.add(item.point),
+      new THREE.Vector3()
+    ).multiplyScalar(1 / matching.length);
+    return { station: sample.station, point };
+  });
+}
+
+function roadMarkingRunAtStation(points, station) {
+  let start = 0;
+  while (start < points.length) {
+    while (start < points.length && !points[start]) start++;
+    let end = start;
+    while (end < points.length && points[end]) end++;
+    const run = points.slice(start, end);
+    if (run.length >= 2 &&
+        station >= run[0].station &&
+        station <= run[run.length - 1].station) {
+      return run;
+    }
+    start = end + 1;
+  }
+  return null;
+}
+
+export function roadMarkingFrameAtStation(points, station) {
+  if (!Array.isArray(points) || points.length < 2 || !Number.isFinite(station)) return null;
+  const run = roadMarkingRunAtStation(points, station);
+  return run ? roadMarkingFrameInPath(run, station) : null;
+}
+
+export function roadMarkingFramesAtStations(points, stations) {
+  if (!Array.isArray(points) || !Array.isArray(stations) || !stations.length ||
+      stations.some(station => !Number.isFinite(station))) return null;
+  const run = roadMarkingRunAtStation(points, stations[0]);
+  if (!run || stations.some(station =>
+    station < run[0].station || station > run[run.length - 1].station
+  )) return null;
+  const frames = stations.map(station => roadMarkingFrameInPath(run, station));
+  return frames.every(Boolean) ? frames : null;
+}
+
+export function manualRoadStudStations(config, points) {
+  const station = Number(config?.station);
+  const count = Number(config?.count);
+  const spacing = Number(config?.spacing);
+  if (!Array.isArray(points) || points.length < 2 ||
+      !Number.isFinite(station) ||
+      !Number.isInteger(count) || count < 1 || count > 500 ||
+      !Number.isFinite(spacing) || spacing < 0.5 || spacing > 100) return null;
+
+  const endStation = station + (count - 1) * spacing;
+  const run = roadMarkingRunAtStation(points, station);
+  if (!run || endStation > run[run.length - 1].station) return null;
+
+  const stations = Array.from({ length: count }, (_, index) => station + index * spacing);
+  return stations.every(value => roadMarkingFrameInPath(run, value))
+    ? stations
+    : null;
+}
+
+export function manualRoadStudMaxCountAtStation(config, points) {
+  const station = Number(config?.station);
+  const spacing = Number(config?.spacing);
+  if (!Array.isArray(points) || !Number.isFinite(station) ||
+      !Number.isFinite(spacing) || spacing < 0.5 || spacing > 100) return 0;
+  const run = roadMarkingRunAtStation(points, station);
+  if (!run) return 0;
+  const maximumByLength = Math.min(
+    500,
+    Math.max(0, Math.floor((run[run.length - 1].station - station + 1e-6) / spacing) + 1)
+  );
+  let maximumCount = 0;
+  for (let index = 0; index < maximumByLength; index++) {
+    if (!roadMarkingFrameInPath(run, station + index * spacing)) break;
+    maximumCount++;
+  }
+  return maximumCount;
 }
 
 /**

@@ -1033,3 +1033,6 @@ export function parseLandXML(sourceText) {
 
   return result;
 }
+export function parseLandXMLBuffer(buffer) {
+  return parseLandXML(decodeLandXML(buffer));
+}

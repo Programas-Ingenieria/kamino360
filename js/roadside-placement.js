@@ -17,6 +17,27 @@ export function roadSideSign(side) {
   return sign;
 }
 
+export function roadsideLightModelYaw(side) {
+  return roadSideSign(side) === 1 ? Math.PI : 0;
+}
+
+export function roadsideLateralOffset(tangentX, tangentZ, side, distance) {
+  const sideSign = side === 'center' ? 0 : roadSideSign(side);
+  if (!Number.isFinite(tangentX) || !Number.isFinite(tangentZ) ||
+      Math.hypot(tangentX, tangentZ) === 0) {
+    throw new RangeError('La dirección del alineamiento no es válida.');
+  }
+  if (!Number.isFinite(distance) || distance < 0) {
+    throw new RangeError('El desplazamiento horizontal debe ser un valor no negativo.');
+  }
+  if (sideSign === 0) return { x: 0, z: 0 };
+  const tangentLength = Math.hypot(tangentX, tangentZ);
+  return {
+    x: (-tangentZ / tangentLength) * distance * sideSign,
+    z: (tangentX / tangentLength) * distance * sideSign
+  };
+}
+
 export function guardrailLateralOffset(reference, side, distance, roadHalfWidth) {
   if (!Object.prototype.hasOwnProperty.call(GUARDRAIL_REFERENCE_OFFSETS, reference)) {
     throw new RangeError(`Referencia de guardavía no válida: ${reference}`);

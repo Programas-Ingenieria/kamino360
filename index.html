@@ -9,15 +9,14 @@
     <script type="importmap">
       {
         "imports": {
-          "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+          "three": "./node_modules/three/build/three.module.js",
+          "three/addons/": "./node_modules/three/examples/jsm/"
         }
       }
     </script>
     <link rel="stylesheet" href="css/tailwind.css?v=20261211-15" />
 
-    <link rel="stylesheet" href="css/style.css?v=20261217-12" />
-    <link rel="stylesheet" href="css/style.css?v=20261217-12" />
+    <link rel="stylesheet" href="css/style.css?v=20261222-67" />
 </head>
 
 <body class="m-0 overflow-hidden bg-black font-sans">
@@ -236,6 +235,12 @@
                             <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-road"></use></svg>Añadir
                             marcas
                         </button>
+                        <button id="ribbonAddRoadStuds" class="ribbon-command" type="button"
+                            aria-controls="ribbonToolsFlyout" aria-pressed="false"
+                            aria-label="Configurar y agregar ojos de gato"
+                            title="Configurar y agregar ojos de gato">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-road"></use></svg>Agregar ojos de gato
+                        </button>
                         <button id="hudMarkings" class="ribbon-command" type="button"
                             title="Mostrar u ocultar el pintado vial" aria-pressed="true">
                             <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-road"></use></svg>Mostrar
@@ -315,11 +320,12 @@
                             </select>
                         </label>
                         <label for="surfaceDetailLevel"><span>Detalle</span>
-                            <select id="surfaceDetailLevel" title="Ajustar calidad gráfica para priorizar fluidez">
+                            <select id="surfaceDetailLevel"
+                                title="Fluido conserva la resolución y desactiva sombras y relieve de textura para mejorar los FPS">
                                 <option value="auto" selected>Automático</option>
                                 <option value="high">Alto</option>
                                 <option value="balanced">Equilibrado</option>
-                                <option value="fluid">Fluido</option>
+                                <option value="fluid">Fluido (sin sombras)</option>
                             </select>
                         </label>
                     </div>
@@ -439,6 +445,13 @@
                                 </button>
                                 <div id="sceneModelStatus" class="tool-model-status" role="status" aria-live="polite">
                                     Los elementos se cargan solo cuando los agregas.
+                                </div>
+                                <div class="scene-model-placed-section">
+                                    <strong>Elementos añadidos</strong>
+                                    <div id="sceneModelPlacedList" class="scene-model-placed-list"
+                                        aria-live="polite">
+                                        <div class="scene-model-empty">Todavía no se han agregado elementos.</div>
+                                    </div>
                                 </div>
                             </div>
                             <small class="tool-model-status">La biblioteca solo muestra modelos GLB/GLTF instalados. Para agregar otro,
@@ -1398,6 +1411,16 @@
                     X-ray
                 </button>
                 <hr />
+                <div class="viewport-menu-heading">Iluminación</div>
+                <button class="viewport-menu-item" type="button" role="menuitemradio"
+                    data-viewport-time-of-day="day" aria-checked="true">
+                    Día
+                </button>
+                <button class="viewport-menu-item" type="button" role="menuitemradio"
+                    data-viewport-time-of-day="night" aria-checked="false">
+                    Noche
+                </button>
+                <hr />
                 <label class="viewport-background-picker" for="viewportBackgroundColor">
                     <span>Background color</span>
                     <input id="viewportBackgroundColor" type="color" value="#d5e1e6"
@@ -1418,6 +1441,7 @@
             <option value="chase">Trasera 3/4</option>
             <option value="side">Lateral - ruedas</option>
             <option value="wheel">Rueda delantera</option>
+            <option value="cockpit">Desde la cabina</option>
         </select>
     </div>
     <div id="viewportViewCube" role="group" aria-label="Cubo de orientación de vista">
@@ -1571,7 +1595,7 @@
                 </label>
                 <div id="vehiclePlacementOffsetList" class="vehicle-offset-list"></div>
                 <small class="vehicle-offset-hint">
-                    La posición lateral se asigna al carril según el sentido; un desplazamiento positivo mueve el vehículo hacia su derecha.
+                    En blanco, el vehículo se ubica automáticamente en el centro de la calzada. Un valor lateral es absoluto desde el eje (positivo hacia la derecha).
                 </small>
                 <label>Velocidad del grupo:
                     <select id="vehicleSpeedMode">
@@ -1583,17 +1607,53 @@
                     <input id="vehicleSpeed" type="number" min="1" max="180" step="1" value="30" />
                 </label>
                 <small id="vehicleSpeedHint" class="vehicle-speed-note"></small>
-                <label>Modelo de movimiento:
-                    <select id="trafficDrivingMode">
-                        <option value="kinematic">Actual (ruta directa)</option>
-                        <option value="assisted">Conducción gradual (prueba)</option>
+                <label>Lado del conductor:
+                    <select id="vehicleCockpitSide">
+                        <option value="left">Izquierdo</option>
+                        <option value="right">Derecho</option>
                     </select>
                 </label>
+                <label>Modelo de movimiento:
+                <select id="trafficDrivingMode">
+                    <option value="steered" selected>Vehículo rígido (ruedas y Ackermann)</option>
+                    <option value="kinematic">Ruta directa (simple)</option>
+                    <option value="assisted">Conducción gradual (prueba)</option>
+                    <option value="manual-maneuver">Maniobra manual: avance, giro y retroceso</option>
+                </select>
+            </label>
+            <strong>Prueba manual de maniobra</strong>
+            <small class="vehicle-speed-note">
+                W/S: avanzar/reversa. A/D: girar izquierda/derecha. Esta prueba permite invasión del carril contrario y registra retrocesos, salida de pavimento y holgura mínima.
+            </small>
+            <small id="manualManeuverStatus" class="vehicle-speed-note" role="status" aria-live="polite">
+                Selecciona “Maniobra manual” y pulsa Play.
+            </small>
+            <div id="manualManeuverControls" class="manual-maneuver-controls" aria-label="Controles manuales de maniobra">
+                <button id="manualSteerLeft" type="button" title="Girar a la izquierda" aria-label="Girar a la izquierda">Izquierda</button>
+                <button id="manualForward" type="button" title="Avanzar" aria-label="Avanzar">W<br>Avanzar</button>
+                <button id="manualSteerRight" type="button" title="Girar a la derecha" aria-label="Girar a la derecha">Derecha</button>
+                <button id="manualReverse" type="button" title="Retroceder" aria-label="Retroceder">S<br>Reversa</button>
+                <button id="manualManeuverReset" type="button" title="Reiniciar posición manual" aria-label="Reiniciar posición manual">Reiniciar</button>
+            </div>
+                <strong>Zonas de cruce (plazoletas)</strong>
                 <small class="vehicle-speed-note">
-                    Todos los modos aceleran y frenan progresivamente, mantienen distancia y reducen velocidad ante tráfico opuesto. La conducción gradual además anticipa el frenado antes de las curvas.
+                    Se buscan automáticamente en las secciones transversales y se verifican según el ancho y la longitud necesarios para los vehículos.
+                </small>
+                <small id="trafficPassingBayHint" class="vehicle-speed-note" role="status" aria-live="polite">
+                    Carga un alineamiento y agrega vehículos para analizar las zonas de cruce.
                 </small>
                 <small class="vehicle-speed-note">
-                    Los vehículos siguen su carril; no retroceden, se apartan ni adelantan. Si el espacio no es seguro, reducen la velocidad para evitar atravesarse.
+                    Ante un encuentro sin espacio para pasar, un vehículo retrocede hacia una zona verificada y espera. Si no se confirma un lugar seguro, se detiene. Disponible en Actual y Conducción gradual.
+                </small>
+                <strong>Normativa y referencias detectadas automáticamente</strong>
+                <small class="vehicle-speed-note">
+                    Se analiza la información del alineamiento y sus secciones. Las estimaciones no confirman qué norma se aplicó en el proyecto.
+                </small>
+                <div id="trafficNormativeSummary" class="traffic-normative-summary" role="status" aria-live="polite">
+                    Carga un alineamiento para generar el resumen automático.
+                </div>
+                <small class="vehicle-speed-note">
+                    En dinámica vehicular, puede abrirse hacia el carril contrario en una curva si hay espacio para pasar. Ante un conflicto, un vehículo tiene prioridad y el otro espera; si no existe separación segura, ambos se detienen. No adelanta.
                 </small>
                 <button id="btnAddTraffic" type="button">Agregar vehículos</button>
                 <div id="trafficConfigList">
@@ -1730,6 +1790,7 @@
                 <label id="roadsideAssetValueRow" hidden><span id="roadsideAssetValueCaption"></span>
                     <input id="roadsideAssetValue" type="text" maxlength="18" />
                 </label>
+                <small id="roadsideKilometerNote" class="roadside-note" hidden>Se propone con la distancia desde el inicio del alineamiento (2+005 se ingresa 2005). Si la ruta comienza en otro PK, ingresa aquí el kilometraje oficial.</small>
                 <label id="roadsideAssetValue2Row" hidden>
                     <span id="roadsideAssetValue2Caption"></span>
                     <input id="roadsideAssetValue2" type="text" maxlength="18" />
@@ -1749,19 +1810,26 @@
                 <div id="roadsideAssetRouteRow" hidden>
                     <label>Red vial:
                         <select id="roadsideAssetRouteClass">
-                            <option value="national">Nacional</option>
-                            <option value="departmental">Departamental</option>
-                            <option value="provincial">Provincial / vecinal</option>
+                            <option value="national">Nacional — fondo negro, letras blancas</option>
+                            <option value="departmental">Departamental — fondo azul, letras negras</option>
+                            <option value="provincial">Vecinal — fondo verde, letras negras</option>
                         </select>
                     </label>
                     <label>Código de ruta (opcional)
                         <input id="roadsideAssetRouteCode" type="text" maxlength="12"
                             placeholder="PE 28C, AM 100, LM 519" />
                     </label>
+                    <label id="roadsideAssetMarkerFacesRow" hidden>Información visible en:
+                        <select id="roadsideAssetMarkerFaces">
+                            <option value="both">Ambas caras</option>
+                            <option value="one">Una sola cara</option>
+                        </select>
+                    </label>
+                    <small class="roadside-note">Con código, se mostrará en dos líneas. Si lo dejas vacío, se mostrará “KM” en la cabecera; el color dependerá de la red vial seleccionada.</small>
                 </div>
                 <div id="roadsideSignSizeControls" class="transform-row" hidden>
                     <label>Tamaño de letras (%)
-                        <input id="roadsideAssetTextScale" type="number" min="50" max="300" step="5" value="100" />
+                        <input id="roadsideAssetTextScale" type="number" min="50" max="125" step="5" value="100" />
                     </label>
                     <label>Tamaño de símbolos (%)
                         <input id="roadsideAssetSymbolScale" type="number" min="50" max="300" step="5" value="100" />
@@ -1780,6 +1848,7 @@
                 <button id="btnAddRoadsideAsset" type="button">
                     Agregar elemento
                 </button>
+                <small id="roadsideAssetStatus" class="tool-action-status" role="status" aria-live="polite" hidden></small>
                 <button id="btnUpdateRoadsideAsset" type="button" hidden>
                     Actualizar elemento seleccionado
                 </button>
@@ -1855,6 +1924,46 @@
                 vía</label>
             <details id="roadMarkingDetails">
                 <summary>Configuración de marcas de vía</summary>
+                <label>Método de trazado:
+                    <select id="markingSourceMode">
+                        <option value="standard">Estándar (ancho y eje de la calzada)</option>
+                        <option value="point-code" disabled>Por código de punto del corredor</option>
+                    </select>
+                </label>
+                <div id="markingPointCodeControls" hidden>
+                    <label>Código de punto:
+                        <select id="markingPointCode" disabled>
+                            <option value="">No hay códigos de punto disponibles</option>
+                        </select>
+                    </label>
+                    <label>Lado asignado:
+                        <select id="markingPointSide">
+                            <option value="left">Izquierda</option>
+                            <option value="center">Eje</option>
+                            <option value="right">Derecha</option>
+                        </select>
+                    </label>
+                    <label>Tipo de marca (color normativo):
+                        <select id="markingPointStyle">
+                            <option value="double-continuous">Doble amarilla continua</option>
+                            <option value="single-continuous">Amarilla continua</option>
+                            <option value="dashed-yellow">Amarilla discontinua</option>
+                            <option value="mixed-left">Doble mixta: continua a la izquierda</option>
+                            <option value="mixed-right">Doble mixta: continua a la derecha</option>
+                            <option value="white-continuous">Blanca continua</option>
+                            <option value="dashed-white">Blanca discontinua</option>
+                        </select>
+                    </label>
+                    <small>El color y el patrón se asignan según el tipo de marca seleccionado.</small>
+                    <button id="addMarkingPointLine" type="button" disabled>Añadir esta marca</button>
+                    <div>
+                        <strong>Marcas por código guardadas</strong>
+                        <ul id="markingPointLineList" aria-live="polite"></ul>
+                    </div>
+                </div>
+                <small id="markingPointCodeStatus" aria-live="polite">
+                    Sin códigos de punto en el alineamiento; se usa el trazado estándar.
+                </small>
                 <label>Tipo de vía (borde):
                     <select id="markingRoadClass">
                         <option value="conventional">
@@ -1903,7 +2012,7 @@
                 </button>
                 <small id="roadMarkingStatus" class="tool-action-status" aria-live="polite"></small>
                 <hr />
-                <strong>Marcaciones puntuales editables (MTC)</strong>
+                <strong>Marcaciones puntuales y dispositivos reflectantes</strong>
                 <label>Tipo de marcación
                     <select id="manualRoadMarkingType">
                         <optgroup label="Líneas y cruces">
@@ -1935,13 +2044,29 @@
                             <option value="legend-solo-bus-70">Leyenda SOLO BUS (mayor de 60 km/h)</option>
                             <option value="bicycle-pictogram">Pictograma de bicicleta para ciclovía</option>
                         </optgroup>
+                        <optgroup label="Dispositivos reflectantes">
+                            <option value="road-stud-white">Ojo de gato reflectante blanco</option>
+                            <option value="road-stud-yellow">Ojo de gato reflectante amarillo</option>
+                            <option value="road-stud-red">Ojo de gato reflectante rojo</option>
+                            <option value="road-stud-blue">Ojo de gato reflectante azul</option>
+                            <option value="road-stud-green">Ojo de gato reflectante verde</option>
+                        </optgroup>
                     </select>
                 </label>
                 <label>Progresiva (m)
                     <input id="manualRoadMarkingStation" type="number" step="0.01" value="0" />
                 </label>
-                <label>Desplazamiento desde el eje (m)
+                <label id="manualRoadMarkingLineRow" hidden>Marca de vía a seguir
+                    <select id="manualRoadMarkingLine"></select>
+                </label>
+                <label id="manualRoadMarkingOffsetRow">Desplazamiento desde el eje (m)
                     <input id="manualRoadMarkingOffset" type="number" min="-20" max="20" step="0.05" value="0" />
+                </label>
+                <label id="manualRoadMarkingCountRow" hidden>Cantidad de ojos de gato
+                    <input id="manualRoadMarkingCount" type="number" min="1" max="500" step="1" value="1" />
+                </label>
+                <label id="manualRoadMarkingSpacingRow" hidden>Separación entre ojos de gato (m)
+                    <input id="manualRoadMarkingSpacing" type="number" min="0.5" max="100" step="0.5" value="10" />
                 </label>
                 <label id="manualRoadMarkingWidthRow">Ancho de calzada/carril (m)
                     <input id="manualRoadMarkingWidth" type="number" min="1" max="40" step="0.1" value="3.5" />
@@ -1970,17 +2095,24 @@
                 <label>Rotación respecto al alineamiento (°)
                     <input id="manualRoadMarkingRotation" type="number" min="-180" max="180" step="1" value="0" />
                 </label>
-                <label>Altura sobre la rasante (m)
+                <label id="manualRoadMarkingHeightRow">Altura sobre la rasante (m)
                     <input id="manualRoadMarkingHeight" type="number" min="-1" max="5" step="0.005" value="0.025" />
                 </label>
                 <button id="btnAddManualRoadMarking" type="button" class="tool-primary-action">
                     Agregar marcación puntual
                 </button>
+                <div id="manualRoadStudSeriesPanel" hidden>
+                    <strong>Series de ojos de gato agregadas</strong>
+                    <ul id="manualRoadStudSeriesList"></ul>
+                </div>
                 <small>Para editar una marca existente, selecciónala en el modelo 3D,
                     cambia sus dimensiones u orientación y pulsa «Guardar propiedades».</small>
                 <small>Las marcas siguen el marco del alineamiento; ajusta la rotación si el sentido de aproximación de tu carril es inverso. La bicicleta y las flechas siguen la progresiva.</small>
                 <small>Todas las marcas se adaptan a la rasante y se pueden editar o eliminar individualmente.</small>
-                <small>Las dimensiones iniciales son valores de referencia del catálogo. Si las cambias, la marca queda personalizada; verifica su cumplimiento con la figura correspondiente del Manual MTC vigente.</small>
+                <small id="manualRoadMarkingRoadStudNote" hidden>Agrega primero las marcas de vía y elige el borde izquierdo, eje central o borde derecho; la serie seguirá esa geometría y su altura. En un eje doble se usa un único eje central. La EG-2013 §804.A.02 clasifica tachas blancas, amarillas, rojas, azules y verdes.</small>
+                <small><a href="https://portal.mtc.gob.pe/transportes/caminos/normas_carreteras/MTC%20NORMAS/ARCH_PDF/MAN_10%20EG%202013.pdf" target="_blank" rel="noopener noreferrer">MTC, EG-2013, Sección 804.A — Tachas retroreflectivas (PDF)</a>: el apartado de uso general describe blanco, amarillo, rojo y bicolor. El Manual MTC 2024 muestra tachas azules para ubicar hidrantes; para verde, usa la especificación del proyecto, pues la EG no le asigna un uso general en ese apartado.</small>
+                <small>Los dispositivos son una representación visual; verifica color, separación y ubicación con el proyecto y la normativa vigente.</small>
+                <small>Las dimensiones iniciales son valores de referencia del catálogo. Si las cambias, la marca queda personalizada; verifica su cumplimiento con la normativa o ficha técnica aplicable.</small>
                 <small>MTC: línea de pare de 0,50 m; cruce peatonal con franjas de 0,30-0,50 m y separación igual al ancho de franja.</small>
                 <small>Referencia: <a href="https://www.gob.pe/institucion/mtc/normas-legales/6150395-26-2024-mtc-18" target="_blank" rel="noopener noreferrer">Manual aprobado por la R.D. N.° 26-2024-MTC/18</a>.</small>
             </details>
@@ -2058,10 +2190,6 @@
             </div>
             <div id="selectionInfo">Ninguno.</div>
             <div id="selectedObjectActions" class="selected-object-actions" hidden></div>
-            <div id="selectedObjectComponents" hidden>
-                <strong>Componentes del objeto</strong>
-                <div id="selectedObjectComponentRows" class="selected-element-property-rows"></div>
-            </div>
             <div id="selectedVehicleProperties" hidden>
                 <hr />
                 <strong>Propiedades del vehículo</strong>
@@ -2076,6 +2204,9 @@
                 </div>
                 <div class="vehicle-property-row">
                     <span>Velocidad actual</span><span id="selectedVehicleSpeed"></span>
+                </div>
+                <div class="vehicle-property-row">
+                    <span>Trayectoria</span><span id="selectedVehicleTrajectoryStatus"></span>
                 </div>
                 <label class="selected-vehicle-speed-editor" for="selectedVehicleSpeedLimit">
                     Límite de velocidad (km/h)
@@ -2101,12 +2232,13 @@
                     </label>
                     <label>Desplazamiento lateral (m)
                         <input id="selectedVehicleLaneOffset" type="number" min="-50" max="50"
-                            step="0.01" value="0" />
+                            step="0.01" placeholder="Automático" />
                     </label>
                 </div>
                 <small class="selected-vehicle-offset-hint">
-                    Vertical positivo sube y negativo baja. Lateral positivo desplaza a la
-                    derecha según el sentido de marcha.
+                    Vertical positivo sube y negativo baja. Deja el desplazamiento lateral
+                    vacío para el carril automático; un valor es absoluto desde el eje y
+                    positivo hacia la derecha según el sentido de marcha.
                 </small>
                 <button id="btnApplySelectedVehiclePlacement" type="button">
                     Aplicar ajuste a este vehículo
@@ -2168,9 +2300,19 @@
                         <label>Progresiva (m)
                             <input id="selectedManualRoadMarkingStation" type="number" step="0.01" />
                         </label>
-                        <label>Desplazamiento desde el eje (m)
+                        <label id="selectedManualRoadMarkingLineRow" hidden>Marca de vía a seguir
+                            <select id="selectedManualRoadMarkingLine"></select>
+                        </label>
+                        <label id="selectedManualRoadMarkingOffsetRow">Desplazamiento desde el eje (m)
                             <input id="selectedManualRoadMarkingOffset" type="number" min="-20" max="20" step="0.05" />
                         </label>
+                        <label id="selectedManualRoadMarkingCountRow" hidden>Cantidad de ojos de gato
+                            <input id="selectedManualRoadMarkingCount" type="number" min="1" max="500" step="1" />
+                        </label>
+                        <label id="selectedManualRoadMarkingSpacingRow" hidden>Separación entre ojos de gato (m)
+                            <input id="selectedManualRoadMarkingSpacing" type="number" min="0.5" max="100" step="0.5" />
+                        </label>
+                        <small id="selectedManualRoadMarkingRoadStudNote" hidden>La serie sigue la geometría y altura de la línea seleccionada; el eje central doble se representa con un único eje central.</small>
                         <label id="selectedManualRoadMarkingWidthRow">Ancho de calzada/carril (m)
                             <input id="selectedManualRoadMarkingWidth" type="number" min="1" max="40" step="0.1" />
                         </label>
@@ -2198,7 +2340,7 @@
                         <label>Rotación respecto al alineamiento (°)
                             <input id="selectedManualRoadMarkingRotation" type="number" min="-180" max="180" step="1" />
                         </label>
-                        <label>Altura sobre la rasante (m)
+                        <label id="selectedManualRoadMarkingHeightRow">Altura sobre la rasante (m)
                             <input id="selectedManualRoadMarkingHeight" type="number" min="-1" max="5" step="0.005" />
                         </label>
                         <small>Positivo desplaza hacia la derecha del alineamiento; negativo, hacia la izquierda.</small>
@@ -2212,10 +2354,36 @@
                     <label>Elemento
                         <select id="selectedRoadsideAssetType"></select>
                     </label>
+                    <div id="selectedRoadsideAssetMarkerOptions" hidden>
+                        <label>Red vial
+                            <select id="selectedRoadsideAssetRouteClass">
+                                <option value="national">Nacional — fondo negro, letras blancas</option>
+                                <option value="departmental">Departamental — fondo azul, letras negras</option>
+                                <option value="provincial">Vecinal — fondo verde, letras negras</option>
+                            </select>
+                        </label>
+                        <label>Código de ruta (opcional)
+                            <input id="selectedRoadsideAssetRouteCode" type="text" maxlength="12"
+                                placeholder="PE 28C, AM 100, LM 519" />
+                        </label>
+                        <small class="roadside-note">Si lo dejas vacío, la cabecera mostrará “KM”.</small>
+                        <label>Información visible en
+                            <select id="selectedRoadsideAssetMarkerFaces">
+                                <option value="both">Ambas caras</option>
+                                <option value="one">Una sola cara</option>
+                            </select>
+                        </label>
+                        <label>Tamaño de letras (%)
+                            <input id="selectedRoadsideAssetTextScale" type="number" min="50" max="125"
+                                step="5" value="100" />
+                        </label>
+                        <small class="roadside-note">100% es la referencia MTC; valores mayores aumentan el texto y pueden exceder el tamaño normativo.</small>
+                    </div>
                     <label id="selectedRoadsideAssetValueRow" hidden>
                         <span id="selectedRoadsideAssetValueCaption"></span>
                         <input id="selectedRoadsideAssetValue" type="text" maxlength="18" />
                     </label>
+                    <small id="selectedRoadsideAssetKilometerNote" class="roadside-note" hidden>El kilometraje impreso y la progresiva de ubicación son datos distintos; 2+005 se muestra como 2005.</small>
                     <label id="selectedRoadsideAssetValue2Row" hidden>
                         <span id="selectedRoadsideAssetValue2Caption"></span>
                         <input id="selectedRoadsideAssetValue2" type="text" maxlength="18" />
@@ -2264,7 +2432,7 @@
                     <button id="btnApplySelectedRoadsideAsset" type="button">
                         Guardar propiedades del elemento
                     </button>
-                    <small>Al cambiar el elemento, completa también sus datos específicos en
+                    <small id="selectedRoadsideAssetExtraNote">Al cambiar el elemento, completa también sus datos específicos en
                         el panel Postes/señales si se requieren.</small>
                 </div>
                 <hr />
@@ -2373,7 +2541,18 @@
 	</div>
 <div id="toastRegion" aria-live="polite" aria-atomic="false"></div>
 
-<script type="module" src="js/main.js?v=20261217-60"></script>
+    <div id="manualManeuverDock" class="manual-maneuver-dock" aria-label="Controles manuales flotantes">
+        <strong>Maniobra manual</strong>
+        <small id="manualManeuverDockStatus" role="status" aria-live="polite">Detenido</small>
+        <div class="manual-maneuver-controls" aria-label="Controles manuales de maniobra">
+            <button id="manualDockSteerLeft" type="button" aria-label="Girar a la izquierda">Izquierda</button>
+            <button id="manualDockForward" type="button" aria-label="Avanzar">W<br>Avanzar</button>
+            <button id="manualDockSteerRight" type="button" aria-label="Girar a la derecha">Derecha</button>
+            <button id="manualDockReverse" type="button" aria-label="Retroceder">S<br>Reversa</button>
+            <button id="manualDockReset" type="button" aria-label="Reiniciar posición manual">Reiniciar</button>
+        </div>
+    </div>
+<script type="module" src="js/main.js?v=20261225-road-studs-delete-1"></script>
 
 </body>
 

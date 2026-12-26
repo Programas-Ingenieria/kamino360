@@ -3,6 +3,33 @@ import * as THREE from 'three';
 const IRIZAR_WHEEL_MESH_NAMES = ['5pelek', 'rim2Shape002', 'rim2Shape002_1'];
 const MAX_WHEEL_COMPONENT_DISTANCE = 0.8;
 
+export function hasWheelAncestorMatching(object, matcher) {
+  if (!object?.isObject3D || !(matcher instanceof RegExp)) {
+    throw new TypeError('El objeto de rueda y el patrón de nombres deben ser válidos.');
+  }
+  for (let ancestor = object; ancestor; ancestor = ancestor.parent) {
+    matcher.lastIndex = 0;
+    if (matcher.test(ancestor.name || '')) return true;
+  }
+  return false;
+}
+
+export function isVehicleTireMesh(object) {
+  if (!object?.isMesh) return false;
+  for (let ancestor = object; ancestor; ancestor = ancestor.parent) {
+    if (/(?:spare|extra)/i.test(ancestor.name || '')) return false;
+  }
+  const hasWheelName = /(?:wheel|tyre|tire|llanta|rueda)/i.test(object.name);
+  if (/^(?:body|chassis|carbody)$/i.test(object.name) ||
+    (/(?:brake|caliper|rotor)/i.test(object.name) && !hasWheelName)) {
+    return false;
+  }
+  if (hasWheelName) return true;
+  const materials = Array.isArray(object.material) ? object.material : [object.material];
+  const searchableNames = [object.name, ...materials.map(material => material?.name || '')].join(' ');
+  return /(?:tire|tyre|tread|neumatic|pneu)/i.test(searchableNames);
+}
+
 export function connectedGeometryComponents(mesh, modelInverse) {
   const geometry = mesh.geometry;
   const indices = geometry.index;
