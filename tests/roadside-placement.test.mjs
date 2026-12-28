@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  boxBeamCenterOffset,
+  guardrailRoadFacingSign,
+  jerseyExpansionStations,
   guardrailLateralOffset,
   roadsideLightModelYaw,
   roadsideLateralOffset,
@@ -10,6 +13,8 @@ import {
 test('road side signs match left and right of the increasing alignment', () => {
   assert.equal(roadSideSign('left'), -1);
   assert.equal(roadSideSign('right'), 1);
+  assert.equal(guardrailRoadFacingSign('left'), 1);
+  assert.equal(guardrailRoadFacingSign('right'), -1);
 });
 
 test('scene model offsets place left and right consistently along the alignment', () => {
@@ -48,6 +53,18 @@ test('guardrails project from the axis or the selected road edge', () => {
   assert.equal(guardrailLateralOffset('axis', 'right', 6.65, 6), 6.65);
   assert.equal(guardrailLateralOffset('right-edge', 'right', 0.65, 6), 6.65);
   assert.equal(guardrailLateralOffset('left-edge', 'left', 0.65, 6), -6.65);
+});
+
+test('box beam rear face aligns flush with the post face', () => {
+  const backSurfaceOffset = 0.035;
+  const offset = boxBeamCenterOffset(0.16, 0.12, backSurfaceOffset);
+  assert.ok(Math.abs((offset - 0.16 / 2 - backSurfaceOffset) - 0.06) < 1e-9);
+  assert.throws(() => boxBeamCenterOffset(0, 0.12), RangeError);
+});
+
+test('New Jersey expansion joints honor a 2 m spacing', () => {
+  assert.deepEqual(jerseyExpansionStations(0, 10, 2, 0.08), [2, 4, 6, 8]);
+  assert.deepEqual(jerseyExpansionStations(0, 10, 1, 0.08), []);
 });
 
 test('roadside placement rejects invalid sides, references, and distances', () => {

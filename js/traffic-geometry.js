@@ -37,6 +37,87 @@ export function speedWithDesignAndCurveLimit(
   return curvatureLimitedSpeed(configuredSpeed, curvature, lateralAcceleration);
 }
 
+export function designLimitedSpeedMps(configuredSpeedMps, designSpeedMps) {
+  if (!Number.isFinite(configuredSpeedMps) || configuredSpeedMps < 0 ||
+    (designSpeedMps !== null &&
+      designSpeedMps !== undefined &&
+      (!Number.isFinite(designSpeedMps) || designSpeedMps < 0))) {
+    throw new RangeError('Las velocidades configurada y de diseño deben ser finitas y no negativas.');
+  }
+  return Number.isFinite(designSpeedMps) && designSpeedMps > 0
+    ? Math.min(configuredSpeedMps, designSpeedMps)
+    : configuredSpeedMps;
+}
+
+export function lateralGripLimitMps2(
+  frictionCoefficient,
+  longitudinalDecelerationMps2 = 0
+) {
+  if (![frictionCoefficient, longitudinalDecelerationMps2].every(Number.isFinite) ||
+    frictionCoefficient <= 0 || longitudinalDecelerationMps2 < 0) {
+    throw new RangeError('La adherencia y la desaceleración deben ser finitas y válidas.');
+  }
+  const totalGrip = frictionCoefficient * 9.81;
+  return Math.sqrt(Math.max(
+    0,
+    totalGrip ** 2 - longitudinalDecelerationMps2 ** 2
+  ));
+}
+
+export function vehicleExceedsLateralGrip(
+  speedMps,
+  curvaturePerMeter,
+  lateralGripLimitMps2
+) {
+  if (![speedMps, curvaturePerMeter, lateralGripLimitMps2]
+    .every(Number.isFinite) ||
+    speedMps < 0 || lateralGripLimitMps2 < 0) {
+    throw new RangeError('La velocidad, curvatura y adherencia lateral deben ser finitas y válidas.');
+  }
+  return speedMps ** 2 * Math.abs(curvaturePerMeter) >
+    lateralGripLimitMps2 + 0.05;
+}
+
+export function trafficAssignedLaneOffsetBounds(
+  minimumOffsetMeters,
+  maximumOffsetMeters,
+  laneSide,
+  vehicleHalfWidthMeters
+) {
+  if (![minimumOffsetMeters, maximumOffsetMeters, laneSide,
+    vehicleHalfWidthMeters].every(Number.isFinite) ||
+    minimumOffsetMeters > maximumOffsetMeters ||
+    ![-1, 1].includes(laneSide) || vehicleHalfWidthMeters < 0) {
+    throw new RangeError('Los límites y el lado del carril asignado deben ser válidos.');
+  }
+  const bounds = laneSide > 0
+    ? {
+      min: Math.max(minimumOffsetMeters, vehicleHalfWidthMeters),
+      max: maximumOffsetMeters
+    }
+    : {
+      min: minimumOffsetMeters,
+      max: Math.min(maximumOffsetMeters, -vehicleHalfWidthMeters)
+    };
+  return bounds.min <= bounds.max ? bounds : null;
+}
+
+export function vehicleCrossesAssignedLaneBoundary(
+  centerOffsetMeters,
+  dividerOffsetMeters,
+  laneSide,
+  vehicleHalfEnvelopeMeters
+) {
+  if (![centerOffsetMeters, dividerOffsetMeters, laneSide,
+    vehicleHalfEnvelopeMeters].every(Number.isFinite) ||
+    ![-1, 1].includes(laneSide) || vehicleHalfEnvelopeMeters < 0) {
+    throw new RangeError('La posición y la envolvente respecto al límite del carril deben ser válidas.');
+  }
+  return laneSide > 0
+    ? centerOffsetMeters - vehicleHalfEnvelopeMeters < dividerOffsetMeters
+    : centerOffsetMeters + vehicleHalfEnvelopeMeters > dividerOffsetMeters;
+}
+
 export function trafficCurvatureProbeDistanceMeters(wheelbaseMeters, lengthMeters) {
   if (![wheelbaseMeters, lengthMeters].every(Number.isFinite) ||
     wheelbaseMeters <= 0 || lengthMeters <= 0) {
@@ -1397,8 +1478,10 @@ export function stepRigidVehicleTrajectory(
     wheelbaseMeters,
     maximumSteeringAngleRadians,
     steeringResponse = 8,
+    maximumSteeringRateRadiansPerSecond,
     steeringSign = null,
     minimumSteeringAngleRadians = 0,
+    lateralVelocityPreviewGain = 0,
     massKg,
     yawInertiaKgM2,
     rearAxleToCenterMeters,
@@ -1408,15 +1491,19 @@ export function stepRigidVehicleTrajectory(
   if (![targetX, targetZ, speedMps, deltaSeconds, wheelbaseMeters,
     maximumSteeringAngleRadians, steeringResponse,
     minimumSteeringAngleRadians, massKg, yawInertiaKgM2,
-    frictionCoefficient].every(Number.isFinite) ||
+    lateralVelocityPreviewGain, frictionCoefficient].every(Number.isFinite) ||
     (rearAxleToCenterMeters !== undefined &&
       (!Number.isFinite(rearAxleToCenterMeters) ||
         rearAxleToCenterMeters < 0)) ||
+    (maximumSteeringRateRadiansPerSecond !== undefined &&
+      (!Number.isFinite(maximumSteeringRateRadiansPerSecond) ||
+        maximumSteeringRateRadiansPerSecond <= 0)) ||
     !Array.isArray(wheels) || deltaSeconds < 0 || wheelbaseMeters <= 0 ||
     maximumSteeringAngleRadians <= 0 ||
     maximumSteeringAngleRadians >= Math.PI / 2 || steeringResponse <= 0 ||
     minimumSteeringAngleRadians < 0 ||
     minimumSteeringAngleRadians > maximumSteeringAngleRadians ||
+    lateralVelocityPreviewGain < 0 || lateralVelocityPreviewGain > 2 ||
     massKg <= 0 || yawInertiaKgM2 <= 0 || frictionCoefficient <= 0 ||
     (steeringSign !== null &&
       (!Number.isFinite(steeringSign) || Math.abs(steeringSign) !== 1)) ||
@@ -1470,10 +1557,16 @@ export function stepRigidVehicleTrajectory(
     const targetDistanceSquared = targetDeltaX ** 2 + targetDeltaZ ** 2;
     const targetRightOffset = targetDeltaX * Math.cos(heading) -
       targetDeltaZ * Math.sin(heading);
+    const previewTimeSeconds = Math.abs(speedMps) > 0.25
+      ? Math.sqrt(targetDistanceSquared) / Math.abs(speedMps)
+      : 0;
+    const dampedTargetRightOffset = targetRightOffset -
+      lateralVelocityPreviewGain *
+        lateralVelocity * previewTimeSeconds;
     const forwardTargetRightOffset = speedMps > 0 &&
-      Math.abs(targetRightOffset) < 0.18
+      Math.abs(dampedTargetRightOffset) < 0.18
       ? 0
-      : targetRightOffset;
+      : dampedTargetRightOffset;
     const targetCurvature = targetDistanceSquared > 0.04
       ? 2 * forwardTargetRightOffset / targetDistanceSquared
       : 0;
@@ -1488,8 +1581,16 @@ export function stepRigidVehicleTrajectory(
       -maximumSteeringAngleRadians,
       Math.min(maximumSteeringAngleRadians, targetSteering)
     );
-    steeringAngle += (boundedTargetSteering - steeringAngle) *
+    const steeringDelta = (boundedTargetSteering - steeringAngle) *
       (1 - Math.exp(-steeringResponse * step));
+    const maximumSteeringStep =
+      maximumSteeringRateRadiansPerSecond === undefined
+        ? Infinity
+        : maximumSteeringRateRadiansPerSecond * step;
+    steeringAngle += Math.max(
+      -maximumSteeringStep,
+      Math.min(maximumSteeringStep, steeringDelta)
+    );
 
     if (Math.abs(speedMps) < 0.25 || !wheels.length) {
       const decay = Math.exp(-4 * step);
@@ -1985,6 +2086,52 @@ export function vehicleSweptHalfEnvelopeMeters(
   ) / 2;
 }
 
+export function projectedObstacleFootprintBounds(
+  points,
+  tangentX,
+  tangentZ
+) {
+  if (!points || !Number.isInteger(points.length) || points.length < 2 ||
+    points.length % 2 !== 0 ||
+    ![tangentX, tangentZ].every(Number.isFinite)) {
+    throw new RangeError('Los vértices del obstáculo y la tangente deben ser válidos.');
+  }
+  const tangentLength = Math.hypot(tangentX, tangentZ);
+  if (tangentLength <= 1e-8) {
+    throw new RangeError('La tangente de la ruta debe tener una longitud válida.');
+  }
+
+  const normalizedTangentX = tangentX / tangentLength;
+  const normalizedTangentZ = tangentZ / tangentLength;
+  const normalX = -normalizedTangentZ;
+  const normalZ = normalizedTangentX;
+  let minAlongMeters = Infinity;
+  let maxAlongMeters = -Infinity;
+  let minLateralMeters = Infinity;
+  let maxLateralMeters = -Infinity;
+
+  for (let index = 0; index < points.length; index += 2) {
+    const x = points[index];
+    const z = points[index + 1];
+    if (!Number.isFinite(x) || !Number.isFinite(z)) {
+      throw new RangeError('Las coordenadas de los vértices del obstáculo deben ser finitas.');
+    }
+    const along = x * normalizedTangentX + z * normalizedTangentZ;
+    const lateral = x * normalX + z * normalZ;
+    minAlongMeters = Math.min(minAlongMeters, along);
+    maxAlongMeters = Math.max(maxAlongMeters, along);
+    minLateralMeters = Math.min(minLateralMeters, lateral);
+    maxLateralMeters = Math.max(maxLateralMeters, lateral);
+  }
+
+  return {
+    centerAlongMeters: (minAlongMeters + maxAlongMeters) / 2,
+    centerLateralMeters: (minLateralMeters + maxLateralMeters) / 2,
+    halfAlongMeters: (maxAlongMeters - minAlongMeters) / 2,
+    halfLateralMeters: (maxLateralMeters - minLateralMeters) / 2
+  };
+}
+
 export function approachTrafficSpeed(
   currentSpeedMps,
   targetSpeedMps,
@@ -2008,12 +2155,115 @@ export function approachTrafficSpeed(
   );
 }
 
+export function initialTrafficSpeedMps(simulationMode, kinematicSpeedMps) {
+  if (!['kinematic', 'assisted', 'dynamic', 'steered', 'normative',
+    'manual-maneuver', 'follow-axis'].includes(simulationMode) ||
+    !Number.isFinite(kinematicSpeedMps) || kinematicSpeedMps < 0) {
+    throw new RangeError('El modelo y la velocidad inicial del tráfico deben ser válidos.');
+  }
+  return simulationMode === 'kinematic' ? kinematicSpeedMps : 0;
+}
+
 export function brakingSpeedLimit(targetSpeedMps, distanceMeters, decelerationMps2) {
   if (![targetSpeedMps, distanceMeters, decelerationMps2].every(Number.isFinite) ||
     targetSpeedMps < 0 || distanceMeters < 0 || decelerationMps2 < 0) {
     throw new RangeError('La distancia y los parámetros de frenado deben ser finitos y no negativos.');
   }
   return Math.sqrt(targetSpeedMps ** 2 + 2 * decelerationMps2 * distanceMeters);
+}
+
+export function obstacleApproachSpeedLimit(
+  targetSpeedMps,
+  currentSpeedMps,
+  distanceToCenterMeters,
+  vehicleLengthMeters,
+  obstacleLengthMeters,
+  reactionTimeSeconds,
+  safetyMarginMeters,
+  decelerationMps2
+) {
+  if (![targetSpeedMps, currentSpeedMps, distanceToCenterMeters,
+    vehicleLengthMeters, obstacleLengthMeters, reactionTimeSeconds,
+    safetyMarginMeters, decelerationMps2].every(Number.isFinite) ||
+    targetSpeedMps < 0 || currentSpeedMps < 0 ||
+    distanceToCenterMeters < 0 || vehicleLengthMeters <= 0 ||
+    obstacleLengthMeters < 0 || reactionTimeSeconds < 0 ||
+    safetyMarginMeters < 0 || decelerationMps2 <= 0) {
+    throw new RangeError('Los datos de frenado ante obstáculos deben ser válidos.');
+  }
+  const distanceToObstacleFace = distanceToCenterMeters -
+    (vehicleLengthMeters + obstacleLengthMeters) / 2;
+  const availableBrakingDistance = Math.max(
+    0,
+    distanceToObstacleFace -
+      currentSpeedMps * reactionTimeSeconds -
+      safetyMarginMeters
+  );
+  return brakingSpeedLimit(
+    targetSpeedMps,
+    availableBrakingDistance,
+    decelerationMps2
+  );
+}
+
+export function lateralEdgeApproachSpeedLimit(
+  currentSpeedMps,
+  edgeClearanceMeters,
+  lateralSpeedTowardEdgeMps,
+  decelerationMps2,
+  reactionTimeSeconds,
+  safetyMarginMeters
+) {
+  if (![currentSpeedMps, edgeClearanceMeters, lateralSpeedTowardEdgeMps,
+    decelerationMps2, reactionTimeSeconds, safetyMarginMeters]
+    .every(Number.isFinite) ||
+    currentSpeedMps < 0 ||
+    lateralSpeedTowardEdgeMps < 0 || decelerationMps2 <= 0 ||
+    reactionTimeSeconds < 0 || safetyMarginMeters < 0) {
+    throw new RangeError('Los datos de frenado ante el borde deben ser válidos.');
+  }
+  if (edgeClearanceMeters <= safetyMarginMeters) return 0;
+  if (lateralSpeedTowardEdgeMps <= 1e-6) return Infinity;
+  const timeToEdgeSeconds =
+    (edgeClearanceMeters - safetyMarginMeters) /
+    lateralSpeedTowardEdgeMps;
+  const availableBrakingDistance = currentSpeedMps *
+    Math.max(0, timeToEdgeSeconds - reactionTimeSeconds);
+  return brakingSpeedLimit(0, availableBrakingDistance, decelerationMps2);
+}
+
+export function normativeSteeringLookAheadMeters(
+  baseDistanceMeters,
+  curvaturePerMeter,
+  lateralTrackingErrorMeters
+) {
+  if (![baseDistanceMeters, curvaturePerMeter, lateralTrackingErrorMeters]
+    .every(Number.isFinite) || baseDistanceMeters <= 0) {
+    throw new RangeError('Los datos del seguimiento lateral deben ser finitos y válidos.');
+  }
+  const curvatureDemand = Math.abs(curvaturePerMeter) *
+    baseDistanceMeters * 1.5;
+  const lateralErrorDemand = Math.abs(lateralTrackingErrorMeters) * 0.8;
+  return Math.max(
+    Math.min(6, baseDistanceMeters),
+    baseDistanceMeters / (1 + curvatureDemand + lateralErrorDemand)
+  );
+}
+
+export function isTrafficObstacleCorridorComponent(key, label) {
+  const componentKey = typeof key === 'string' ? key.trim() : '';
+  const componentLabel = typeof label === 'string' ? label.trim() : '';
+  if (/^wall[\s_-]*fill$/i.test(componentKey) ||
+    /relleno[\s_-]*muro/i.test(componentLabel)) {
+    return false;
+  }
+  return /wall|muro|sardin|curb|bordillo|guardrail|barrera|rompe|resalto|lomo|bump|hump|obst[aá]culo|parapet/i
+    .test(`${componentKey} ${componentLabel}`);
+}
+
+export function isTrafficSpeedBumpName(name) {
+  return typeof name === 'string' &&
+    /rompe[\s_-]*muell|speed[\s_-]*(?:bump|hump)|lomo[\s_-]*de[\s_-]*toro|resalto(?:[\s_-]*(?:f[ií]sico|de[\s_-]*velocidad))?/i.test(name);
 }
 
 export function curveEntryBrakingSpeedLimit(
@@ -2188,6 +2438,52 @@ export function trafficRightmostLaneCenterOffsetMeters(roadWidthMeters, laneCoun
   return roadWidthMeters * (laneCount - 1) / (2 * laneCount);
 }
 
+export function trafficAssignedLaneOffsetMeters(
+  pavementMinMeters,
+  pavementMaxMeters,
+  laneCount,
+  direction
+) {
+  if (![pavementMinMeters, pavementMaxMeters, direction].every(Number.isFinite) ||
+    pavementMaxMeters <= pavementMinMeters ||
+    !Number.isInteger(laneCount) || laneCount < 1 || laneCount > 8 ||
+    (laneCount > 1 && laneCount % 2 !== 0) ||
+    Math.abs(direction) !== 1) {
+    throw new RangeError('Los límites del pavimento, el número de carriles y el sentido deben ser válidos.');
+  }
+  const roadWidthMeters = pavementMaxMeters - pavementMinMeters;
+  const pavementCenterMeters = (pavementMinMeters + pavementMaxMeters) / 2;
+  const rightmostLaneCenterMeters = trafficRightmostLaneCenterOffsetMeters(
+    roadWidthMeters,
+    laneCount
+  );
+  return direction * pavementCenterMeters - rightmostLaneCenterMeters;
+}
+
+export function resolveTrafficLaneCount(
+  configuredLayout,
+  detectedLaneCount,
+  laneCountsVary = false
+) {
+  const validConfiguredLayout = configuredLayout === 'auto' ||
+    configuredLayout === '1' || configuredLayout === '2' ||
+    configuredLayout === '4' || configuredLayout === '6' ||
+    configuredLayout === '8';
+  if (!validConfiguredLayout || typeof laneCountsVary !== 'boolean') {
+    throw new RangeError('La configuración de carriles debe ser válida.');
+  }
+  if (configuredLayout !== 'auto') return Number(configuredLayout);
+  const validDetectedCount = detectedLaneCount === 1 ||
+    (Number.isInteger(detectedLaneCount) &&
+      detectedLaneCount >= 2 && detectedLaneCount <= 8 &&
+      detectedLaneCount % 2 === 0);
+  if (laneCountsVary ||
+    !validDetectedCount) {
+    return null;
+  }
+  return detectedLaneCount;
+}
+
 export function trafficLaneOffsetFromAxisMeters(
   axisOffsetMeters,
   pavementCenterOffsetMeters,
@@ -2199,6 +2495,40 @@ export function trafficLaneOffsetFromAxisMeters(
     throw new RangeError('Los desplazamientos desde el eje y el sentido deben ser válidos.');
   }
   return axisOffsetMeters - pavementCenterOffsetMeters * normalSign / direction;
+}
+
+export function trafficLateralOffsetForMode(mode, offsetMeters) {
+  return mode === 'steered' || mode === 'normative' ? 0 : offsetMeters;
+}
+
+export function signedRouteLateralOffsetMeters(
+  pointX,
+  pointZ,
+  routeX,
+  routeZ,
+  tangentX,
+  tangentZ,
+  normalSign = 1
+) {
+  const values = [
+    pointX,
+    pointZ,
+    routeX,
+    routeZ,
+    tangentX,
+    tangentZ,
+    normalSign
+  ];
+  const tangentLength = Math.hypot(tangentX, tangentZ);
+  if (!values.every(Number.isFinite) || tangentLength <= 1e-8) {
+    throw new RangeError('La posición y tangente de la ruta deben ser válidas.');
+  }
+  const normalX = -tangentZ / tangentLength;
+  const normalZ = tangentX / tangentLength;
+  return (
+    (pointX - routeX) * normalX +
+    (pointZ - routeZ) * normalZ
+  ) * normalSign;
 }
 
 export function analyzeTrafficRoadSections(crossSections) {

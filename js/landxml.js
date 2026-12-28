@@ -2275,7 +2275,11 @@ function createComponentMesh(geometry, style, trackLabel, alignment, asphaltMap,
   else if (surfaceMap) mesh.userData.materialDescription = `${componentTextureFamily(style)} procedural (aproximación visual)`;
   if (isWallFill) mesh.userData.materialDescription = 'Relleno contextual transparente para distinguir materiales internos';
   if (isWater) mesh.userData.materialDescription = 'Agua Water2 con reflejo, refracción, doble normal animado y gradiente por profundidad';
-  if (!isWater) mesh.castShadow = true;
+  const shadowlessStyles = new Set([
+    'cut-slope', 'fill-slope', 'ground-removed', 'ground-fill',
+    'own-material', 'borrow-material', 'subgrade', 'wall-fill'
+  ]);
+  if (!isWater && !shadowlessStyles.has(style.key)) mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
 }
@@ -4670,28 +4674,96 @@ function codedRoadMarkingPointAtSection(alignment, section, code) {
   return points.size === 1 ? points.values().next().value : null;
 }
 
-export function roadSurfaceElevationAt(alignment, station, offset) {
+const ROAD_SURFACE_STRICT_PATTERN = /asfalto|asphalt|pavimento|concreto.?pavimento/i;
+const ROAD_SURFACE_BROAD_PATTERN = /asfalto|asphalt|pavimento|concreto.?pavimento|corredor.?general|^top$/i;
+
+function topEnvelopeGroups(points) {
+  if (!points.length) return [];
+  points.sort((a, b) => a.offset - b.offset);
+  const groups = [];
+  points.forEach(point => {
+    const last = groups[groups.length - 1];
+    if (!last || Math.abs(last.offset - point.offset) > 1e-4) {
+      groups.push({ offset: point.offset, elevation: point.elevation });
+    } else {
+      last.elevation = Math.max(last.elevation, point.elevation);
+    }
+  });
+  return groups;
+}
+
+const roadSurfaceSamplerCache = new WeakMap();
+
+function roadSurfaceSamplerSections(alignment) {
+  const profile = designProfile(alignment);
+  const cached = roadSurfaceSamplerCache.get(alignment);
+  if (cached && cached.profile === profile) return cached.sections;
   const sections = (alignment?.crossSections || [])
-    .slice()
     .filter(section => Number.isFinite(section.station))
-    .sort((a, b) => a.station - b.station);
+    .sort((a, b) => a.station - b.station)
+    .map(section => {
+      const profileElevation = sampleProfileAtStation(profile, section.station) ?? 0;
+      const strictPoints = [];
+      const broadPoints = [];
+      (section.surfaces || []).forEach(surface => {
+        const isStrict = ROAD_SURFACE_STRICT_PATTERN.test(surface.name);
+        if (!isStrict && !ROAD_SURFACE_BROAD_PATTERN.test(surface.name)) return;
+        const elevationOffset = surface.relative ? profileElevation : 0;
+        (surface.points || []).forEach(point => {
+          if (isStrict) {
+            strictPoints.push({ offset: point.offset, elevation: point.elevation + elevationOffset });
+          }
+          broadPoints.push({ offset: point.offset, elevation: point.elevation + elevationOffset });
+        });
+      });
+      return {
+        station: section.station,
+        strictGroups: topEnvelopeGroups(strictPoints),
+        broadGroups: topEnvelopeGroups(broadPoints)
+      };
+    });
+  roadSurfaceSamplerCache.set(alignment, { profile, sections });
+  return sections;
+}
+
+export function roadSurfaceElevationAt(alignment, station, offset, surfaceTier = 'broad', clampOffsetToRange = false) {
+  const sections = roadSurfaceSamplerSections(alignment);
   if (!sections.length) return null;
+  const groupsKey = surfaceTier === 'strict' ? 'strictGroups' : 'broadGroups';
 
   const elevationAtSection = section => {
-    const profileElevation = profileElevationAt(alignment, section.station);
-    const points = section.surfaces
-      .filter(surface => /asfalto|asphalt|pavimento|concreto.?pavimento|corredor.?general|^top$/i.test(surface.name))
-      .flatMap(surface => surface.points.map(point => ({
-        offset: point.offset,
-        elevation: point.elevation + (surface.relative ? profileElevation : 0)
-      })));
-    return points.length ? topElevationAt(points, offset) : null;
+    const groups = section[groupsKey];
+    if (!groups.length) return null;
+    let sampleOffset = offset;
+    if (sampleOffset < groups[0].offset - 1e-4 ||
+      sampleOffset > groups[groups.length - 1].offset + 1e-4) {
+      if (!clampOffsetToRange) return null;
+      sampleOffset = THREE.MathUtils.clamp(
+        sampleOffset,
+        groups[0].offset,
+        groups[groups.length - 1].offset
+      );
+    }
+    let next = groups.findIndex(point => point.offset >= sampleOffset);
+    if (next < 0) next = groups.length - 1;
+    const a = groups[Math.max(0, next - 1)];
+    const b = groups[next];
+    const span = b.offset - a.offset;
+    const t = span > 0 ? THREE.MathUtils.clamp((sampleOffset - a.offset) / span, 0, 1) : 0;
+    return THREE.MathUtils.lerp(a.elevation, b.elevation, t);
   };
 
   if (station <= sections[0].station) return elevationAtSection(sections[0]);
   if (station >= sections[sections.length - 1].station) return elevationAtSection(sections[sections.length - 1]);
 
-  let next = sections.findIndex(section => section.station >= station);
+  let low = 0;
+  let high = sections.length - 1;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (sections[middle].station < station) low = middle + 1;
+    else high = middle;
+  }
+  let next = low;
   if (next < 1) next = 1;
   const before = sections[next - 1];
   const after = sections[next];

@@ -4,14 +4,19 @@ import { Group, Quaternion, Vector3 } from 'three';
 import { applyWheelRoll } from '../js/vehicle-wheels.js';
 import {
   curvatureLimitedSpeed,
+  designLimitedSpeedMps,
   getTrafficCameraAdjustment,
   getFollowedVehicleState,
   inferWheelAxleDirection,
+  lateralGripLimitMps2,
   rearAxleProgressOnPath,
   shiftSteeredVehicleStateLaterally,
   smoothTrafficAttitude,
   signedCurvatureFromPoints,
   speedWithDesignAndCurveLimit,
+  vehicleExceedsLateralGrip,
+  trafficAssignedLaneOffsetBounds,
+  vehicleCrossesAssignedLaneBoundary,
   vehicleCenterFromRearAxle
 } from '../js/traffic-geometry.js';
 
@@ -65,6 +70,44 @@ test('uses custom speed limits above design speed while retaining curve limits',
   assert.equal(speedWithDesignAndCurveLimit(20, 30, 0, 2), 30);
   assert.equal(speedWithDesignAndCurveLimit(20, 30, 0.05, 2), Math.sqrt(40));
   assert.ok(Math.abs(speedWithDesignAndCurveLimit(20, 10, 0.05, 2) - Math.sqrt(40)) < 1e-10);
+});
+
+test('caps normative travel speed at the alignment design speed', () => {
+  assert.equal(designLimitedSpeedMps(50 / 3.6, 30 / 3.6), 30 / 3.6);
+  assert.equal(designLimitedSpeedMps(25 / 3.6, 30 / 3.6), 25 / 3.6);
+  assert.equal(designLimitedSpeedMps(50 / 3.6, null), 50 / 3.6);
+});
+
+test('braking consumes lateral tire grip and excessive curve demand is detectable', () => {
+  const gripWithoutBraking = lateralGripLimitMps2(0.8);
+  const gripWhileBraking = lateralGripLimitMps2(0.8, 3);
+
+  assert.ok(gripWhileBraking < gripWithoutBraking);
+  assert.equal(
+    vehicleExceedsLateralGrip(50 / 3.6, 1 / 10, gripWhileBraking),
+    true
+  );
+  assert.equal(
+    vehicleExceedsLateralGrip(30 / 3.6, 1 / 50, gripWithoutBraking),
+    false
+  );
+  assert.throws(() => lateralGripLimitMps2(0.8, -1), RangeError);
+});
+
+test('keeps the complete vehicle envelope inside its assigned lane', () => {
+  assert.deepEqual(
+    trafficAssignedLaneOffsetBounds(-3, 3, 1, 1.1),
+    { min: 1.1, max: 3 }
+  );
+  assert.deepEqual(
+    trafficAssignedLaneOffsetBounds(-3, 3, -1, 1.1),
+    { min: -3, max: -1.1 }
+  );
+  assert.equal(trafficAssignedLaneOffsetBounds(-1, 1, 1, 1.1), null);
+  assert.equal(vehicleCrossesAssignedLaneBoundary(1, 0, 1, 1.1), true);
+  assert.equal(vehicleCrossesAssignedLaneBoundary(1.2, 0, 1, 1.1), false);
+  assert.equal(vehicleCrossesAssignedLaneBoundary(-1, 0, -1, 1.1), true);
+  assert.equal(vehicleCrossesAssignedLaneBoundary(-1.2, 0, -1, 1.1), false);
 });
 
 test('smooths vehicle attitude over time without moving it at zero delta', () => {

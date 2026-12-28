@@ -19,7 +19,13 @@ import {
   automaticManeuverAllowsClearanceRecovery,
   automaticManeuverReverseSpeedLimit,
   approachTrafficSpeed,
+  initialTrafficSpeedMps,
   brakingSpeedLimit,
+  obstacleApproachSpeedLimit,
+  lateralEdgeApproachSpeedLimit,
+  normativeSteeringLookAheadMeters,
+  isTrafficObstacleCorridorComponent,
+  isTrafficSpeedBumpName,
   chooseReverseSteeringSign,
   planGeneralTrafficManeuver,
   counterSteeringSign,
@@ -59,7 +65,11 @@ import {
   hasSafeLateralSeparation,
   trafficLaneCenterOffsetMeters,
   trafficRightmostLaneCenterOffsetMeters,
+  trafficAssignedLaneOffsetMeters,
+  resolveTrafficLaneCount,
   trafficLaneOffsetFromAxisMeters,
+  trafficLateralOffsetForMode,
+  signedRouteLateralOffsetMeters,
   trafficManeuverLaneOffsetMeters,
   trafficCurvePhaseLaneOffsetMeters,
   trafficLaneOffsetBounds,
@@ -68,7 +78,8 @@ import {
   isTrafficPavementSurfaceName,
   vehiclePavementClearanceMeters,
   wheelContactPavementClearanceMeters,
-  vehicleSweptHalfEnvelopeMeters
+  vehicleSweptHalfEnvelopeMeters,
+  projectedObstacleFootprintBounds
 } from '../js/traffic-geometry.js';
 import {
   dg2018DesignVehicleById,
@@ -259,6 +270,36 @@ test('places traffic at the rightmost lane center for up to eight total lanes', 
   assert.throws(() => trafficRightmostLaneCenterOffsetMeters(0, 2), RangeError);
 });
 
+test('assigns vehicles to the rightmost lane using the measured pavement bounds', () => {
+  assert.equal(trafficAssignedLaneOffsetMeters(-3, 3, 2, 1), -1.5);
+  assert.equal(trafficAssignedLaneOffsetMeters(-3, 3, 2, -1), -1.5);
+  assert.equal(trafficAssignedLaneOffsetMeters(-2, 4, 2, 1), -0.5);
+  assert.equal(trafficAssignedLaneOffsetMeters(-2, 4, 2, -1), -2.5);
+  assert.equal(trafficAssignedLaneOffsetMeters(-2, 4, 1, 1), 1);
+  assert.equal(trafficAssignedLaneOffsetMeters(-2, 4, 1, -1), -1);
+  assert.throws(
+    () => trafficAssignedLaneOffsetMeters(-2, 4, 3, 1),
+    RangeError
+  );
+  assert.throws(
+    () => trafficAssignedLaneOffsetMeters(-2, 4, 2, 0),
+    RangeError
+  );
+});
+
+test('manual lane count overrides automatic evidence and ambiguous evidence falls back', () => {
+  const detectedLaneCount = inferLaneCountFromIntervals([
+    [-3.6, 0],
+    [0, 3.6]
+  ]);
+  assert.equal(resolveTrafficLaneCount('2', 4, true), 2);
+  assert.equal(resolveTrafficLaneCount('auto', detectedLaneCount), 2);
+  assert.equal(resolveTrafficLaneCount('auto', 2, true), null);
+  assert.equal(resolveTrafficLaneCount('auto', 3), null);
+  assert.equal(resolveTrafficLaneCount('auto', null), null);
+  assert.throws(() => resolveTrafficLaneCount('3', 2), RangeError);
+});
+
 test('converts an absolute axis offset to a travel-relative lane offset', () => {
   assert.equal(trafficLaneOffsetFromAxisMeters(0.5, 1, 1, 1), -0.5);
   assert.equal(trafficLaneOffsetFromAxisMeters(0.5, 1, -1, 1), 1.5);
@@ -266,6 +307,24 @@ test('converts an absolute axis offset to a travel-relative lane offset', () => 
   assert.throws(
     () => trafficLaneOffsetFromAxisMeters(0.5, 1, 0, 1),
     RangeError
+  );
+});
+
+test('keeps steered traffic on the route axis while preserving other modes', () => {
+  assert.equal(trafficLateralOffsetForMode('steered', 3.5), 0);
+  assert.equal(trafficLateralOffsetForMode('normative', 3.5), 0);
+  assert.equal(trafficLateralOffsetForMode('kinematic', 3.5), 3.5);
+  assert.equal(trafficLateralOffsetForMode('follow-axis', 3.5), 3.5);
+});
+
+test('measures signed horizontal offset from the route axis', () => {
+  assert.equal(
+    signedRouteLateralOffsetMeters(2, 3, 0, 0, 2, 0),
+    3
+  );
+  assert.equal(
+    signedRouteLateralOffsetMeters(2, 3, 0, 0, 2, 0, -1),
+    -3
   );
 });
 
@@ -785,6 +844,102 @@ test('ramps speed up and down within acceleration and braking limits', () => {
   assert.equal(approachTrafficSpeed(1, 0, 1, 1.5, 2.5), 0);
 });
 
+test('normative and follow-axis traffic start stopped and accelerate from rest', () => {
+  const speedLimitMps = 30 / 3.6;
+  const initialSpeedMps = initialTrafficSpeedMps('normative', speedLimitMps);
+  const initialFollowAxisSpeedMps =
+    initialTrafficSpeedMps('follow-axis', speedLimitMps);
+
+  assert.equal(initialSpeedMps, 0);
+  assert.equal(initialFollowAxisSpeedMps, 0);
+  assert.equal(
+    approachTrafficSpeed(initialSpeedMps, speedLimitMps, 0.5, 1.8, 3),
+    0.9
+  );
+  assert.equal(
+    approachTrafficSpeed(initialFollowAxisSpeedMps, speedLimitMps, 0.5, 1.8, 3),
+    0.9
+  );
+  assert.equal(initialTrafficSpeedMps('kinematic', 4), 4);
+});
+
+test('brakes before a solid obstacle and limits speed over a speed bump', () => {
+  const stopSpeed = obstacleApproachSpeedLimit(
+    0,
+    10,
+    20,
+    4,
+    2,
+    0.75,
+    1,
+    3
+  );
+  assert.equal(stopSpeed, Math.sqrt(51));
+  assert.equal(
+    obstacleApproachSpeedLimit(0, 10, 3, 4, 2, 0.75, 1, 3),
+    0
+  );
+  assert.ok(
+    obstacleApproachSpeedLimit(10 / 3.6, 10, 20, 4, 2, 0.75, 1, 3) <
+      10
+  );
+});
+
+test('projects obstacle vertices instead of inflating its lateral span with a world-axis box', () => {
+  const diagonal = Math.SQRT1_2;
+  const tangent = { x: diagonal, z: diagonal };
+  const normal = { x: -diagonal, z: diagonal };
+  const points = [];
+
+  for (const along of [-10, 10]) {
+    for (const lateral of [-0.1, 0.1]) {
+      points.push(
+        along * tangent.x + lateral * normal.x,
+        along * tangent.z + lateral * normal.z
+      );
+    }
+  }
+
+  const bounds = projectedObstacleFootprintBounds(
+    points,
+    tangent.x,
+    tangent.z
+  );
+  assert.equal(bounds.centerAlongMeters, 0);
+  assert.equal(bounds.centerLateralMeters, 0);
+  assert.equal(bounds.halfAlongMeters, 10);
+  assert.ok(Math.abs(bounds.halfLateralMeters - 0.1) < 1e-12);
+});
+
+test('brakes before a pavement edge when lateral motion approaches it', () => {
+  const safeSpeed = lateralEdgeApproachSpeedLimit(8, 1, 0.8, 3, 0.5, 0.25);
+  assert.equal(safeSpeed, Math.sqrt(21));
+  assert.equal(
+    lateralEdgeApproachSpeedLimit(8, 0.2, 0, 3, 0.5, 0.25),
+    0
+  );
+  assert.equal(
+    lateralEdgeApproachSpeedLimit(8, -0.1, 0, 3, 0.5, 0.25),
+    0
+  );
+  assert.equal(
+    lateralEdgeApproachSpeedLimit(8, 1, 0, 3, 0.5, 0.25),
+    Infinity
+  );
+});
+
+test('recognizes speed-bump model names without matching unrelated obstacles', () => {
+  assert.equal(isTrafficSpeedBumpName('Rompemuelle 1'), true);
+  assert.equal(isTrafficSpeedBumpName('speed_bump.glb'), true);
+  assert.equal(isTrafficSpeedBumpName('Muro de contención'), false);
+});
+
+test('excludes wall-fill corridor material without excluding wall obstacles', () => {
+  assert.equal(isTrafficObstacleCorridorComponent('wall-fill', 'Relleno de muro'), false);
+  assert.equal(isTrafficObstacleCorridorComponent('wall', 'Muro'), true);
+  assert.equal(isTrafficObstacleCorridorComponent('guardrail', 'Barrera lateral'), true);
+});
+
 test('bicycle dynamics keep a stationary vehicle settled on a curve', () => {
   const state = stepVehicleBicycleDynamics(
     createVehicleDynamicsState(),
@@ -911,6 +1066,146 @@ test('rigid vehicle trajectory uses every wheel and turns within the steering li
   assert.ok(state.steeringAngleRadians <= parameters.maximumSteeringAngleRadians);
   assert.ok(Number.isFinite(state.lateralVelocityMps));
   assert.ok(Number.isFinite(state.yawRateRadiansPerSecond));
+});
+
+test('normative tangent tracking damps small lateral oscillations', () => {
+  const wheels = [
+    { lateralMeters: -0.8, longitudinalMeters: 1.25, localOffsetXMeters: 0.8, steerable: true },
+    { lateralMeters: 0.8, longitudinalMeters: 1.25, localOffsetXMeters: -0.8, steerable: true },
+    { lateralMeters: -0.8, longitudinalMeters: 0, localOffsetXMeters: 0.8, steerable: false },
+    { lateralMeters: 0.8, longitudinalMeters: 0, localOffsetXMeters: -0.8, steerable: false },
+    { lateralMeters: -0.8, longitudinalMeters: -1.25, localOffsetXMeters: 0.8, steerable: false },
+    { lateralMeters: 0.8, longitudinalMeters: -1.25, localOffsetXMeters: -0.8, steerable: false }
+  ];
+  const simulateLateralError = lateralVelocityPreviewGain => {
+    let state = {
+      ...createSteeredVehicleState(0.1, 0, 0.01),
+      lateralVelocityMps: 0.7
+    };
+    const lateralErrors = [];
+    for (let frame = 0; frame < 60 * 5; frame++) {
+      state = stepRigidVehicleTrajectory(
+        state,
+        0,
+        state.z + 16,
+        8,
+        1 / 60,
+        {
+          wheelbaseMeters: 2.8,
+          maximumSteeringAngleRadians: 0.55,
+          steeringResponse: 3,
+          maximumSteeringRateRadiansPerSecond: 0.4,
+          lateralVelocityPreviewGain,
+          massKg: 1500,
+          yawInertiaKgM2: 2600,
+          frictionCoefficient: 0.8,
+          wheels
+        }
+      );
+      lateralErrors.push(state.x);
+    }
+    return {
+      rootMeanSquare: Math.sqrt(
+        lateralErrors.reduce((sum, error) => sum + error ** 2, 0) /
+          lateralErrors.length
+      ),
+      peak: Math.max(...lateralErrors.map(Math.abs))
+    };
+  };
+
+  const baselineError = simulateLateralError(0);
+  const dampedError = simulateLateralError(2);
+  assert.ok(dampedError.rootMeanSquare < baselineError.rootMeanSquare * 0.8);
+  assert.ok(dampedError.peak < baselineError.peak * 0.9);
+});
+
+test('normative steering shortens its preview to reduce lateral curve drift', () => {
+  const wheels = [
+    { lateralMeters: -0.8, longitudinalMeters: 1.25, localOffsetXMeters: 0.8, steerable: true },
+    { lateralMeters: 0.8, longitudinalMeters: 1.25, localOffsetXMeters: -0.8, steerable: true },
+    { lateralMeters: -0.8, longitudinalMeters: -1.25, localOffsetXMeters: 0.8, steerable: false },
+    { lateralMeters: 0.8, longitudinalMeters: -1.25, localOffsetXMeters: -0.8, steerable: false }
+  ];
+  const simulateMaximumLateralDeviation = adaptive => {
+    const radius = 30;
+    let state = createSteeredVehicleState(0, 0, 0);
+    let maximumDeviation = 0;
+    const parameters = {
+      wheelbaseMeters: 2.4,
+      maximumSteeringAngleRadians: 0.61,
+      steeringResponse: 4,
+      maximumSteeringRateRadiansPerSecond: 0.55,
+      massKg: 1500,
+      yawInertiaKgM2: 2800,
+      frictionCoefficient: 0.8,
+      wheels
+    };
+    for (let frame = 0; frame < 600; frame++) {
+      const angle = Math.atan2(state.z, radius - state.x);
+      const progress = Math.max(0, angle * radius);
+      const routeX = radius * (1 - Math.cos(angle));
+      const routeZ = radius * Math.sin(angle);
+      const lateralError =
+        (state.x - routeX) * -Math.cos(angle) +
+        (state.z - routeZ) * Math.sin(angle);
+      const lookAhead = adaptive
+        ? normativeSteeringLookAheadMeters(
+          15,
+          1 / radius,
+          lateralError
+        )
+        : 15;
+      const targetAngle = (progress + lookAhead) / radius;
+      state = stepRigidVehicleTrajectory(
+        state,
+        radius * (1 - Math.cos(targetAngle)),
+        radius * Math.sin(targetAngle),
+        8.33,
+        1 / 60,
+        parameters
+      );
+      const nextAngle = Math.atan2(state.z, radius - state.x);
+      const nextRouteX = radius * (1 - Math.cos(nextAngle));
+      const nextRouteZ = radius * Math.sin(nextAngle);
+      const nextLateralError =
+        (state.x - nextRouteX) * -Math.cos(nextAngle) +
+        (state.z - nextRouteZ) * Math.sin(nextAngle);
+      maximumDeviation = Math.max(
+        maximumDeviation,
+        Math.abs(nextLateralError)
+      );
+    }
+    return maximumDeviation;
+  };
+
+  const fixedPreviewDeviation = simulateMaximumLateralDeviation(false);
+  const adaptivePreviewDeviation = simulateMaximumLateralDeviation(true);
+  assert.ok(adaptivePreviewDeviation < fixedPreviewDeviation * 0.75);
+  assert.ok(adaptivePreviewDeviation < 0.5);
+});
+
+test('rigid vehicle steering rate can be limited to prevent abrupt corrections', () => {
+  const maximumSteeringRateRadiansPerSecond = 0.55;
+  const deltaSeconds = 0.1;
+  const state = stepRigidVehicleTrajectory(
+    createSteeredVehicleState(0, 0, 0),
+    20,
+    10,
+    5,
+    deltaSeconds,
+    {
+      wheelbaseMeters: 2.7,
+      maximumSteeringAngleRadians: Math.PI / 6,
+      maximumSteeringRateRadiansPerSecond,
+      massKg: 1500,
+      yawInertiaKgM2: 2800
+    }
+  );
+
+  assert.ok(
+    Math.abs(state.steeringAngleRadians) <=
+      maximumSteeringRateRadiansPerSecond * deltaSeconds + 1e-12
+  );
 });
 
 test('rigid vehicle trajectory backs through a turn using its wheel contacts', () => {
