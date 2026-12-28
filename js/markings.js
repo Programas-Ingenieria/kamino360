@@ -1135,7 +1135,7 @@ function roadMarkingFrameInPath(points, station) {
   return {
     position,
     forward,
-    right: new THREE.Vector3(forward.z, 0, forward.x === 0 ? 0 : -forward.x)
+    right: new THREE.Vector3(forward.z, 0, -forward.x)
   };
 }
 

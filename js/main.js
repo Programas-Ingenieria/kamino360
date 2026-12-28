@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { adaptiveOrbitZoomSpeed } from './camera-zoom.js?v=20261228-adaptive-zoom-1';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { clone as cloneWithSkeletons } from 'three/addons/utils/SkeletonUtils.js';
 import { Line2 } from 'three/addons/lines/Line2.js';
@@ -14,7 +15,7 @@ import {
   corridorSlopeStyleKey,
   corridorMaterialPresets, applyCorridorMaterialPreset, resetCorridorComponentMaterial,
   resampleCrossSectionsAtInterval
-} from './landxml.js?v=20261225-point-code-normative-style-1';
+} from './landxml.js?v=20261226-normative-1';
 import {
   addMarkingRibbons, averageRoadMarkingPaths, buildManualRoadMarkingShapes,
   DEFAULT_EDGE_INSET, MARKING_COLORS,
@@ -89,19 +90,33 @@ import {
   inferLaneCountFromIntervals,
   inferWheelbaseMetersFromAxles,
   hasCurvePassingPriority,
-  effectiveTrafficLaneOffsetMeters,
   signedCurvatureFromPoints,
   speedWithDesignAndCurveLimit,
+  designLimitedSpeedMps,
+  lateralGripLimitMps2,
+  vehicleExceedsLateralGrip,
+  trafficAssignedLaneOffsetBounds,
+  vehicleCrossesAssignedLaneBoundary,
   trafficCurvatureProbeDistanceMeters,
   curveEntryBrakingSpeedLimit,
   approachTrafficSpeed,
+  initialTrafficSpeedMps,
   brakingSpeedLimit,
+  obstacleApproachSpeedLimit,
+  lateralEdgeApproachSpeedLimit,
+  normativeSteeringLookAheadMeters,
+  isTrafficObstacleCorridorComponent,
+  isTrafficSpeedBumpName,
   followingSpeedLimit,
   followingTravelDistanceLimit,
   opposingTrafficSpeedLimit,
   opposingTrafficWithinLookahead,
   hasSafeLateralSeparation,
   trafficLaneOffsetFromAxisMeters,
+  trafficLateralOffsetForMode,
+  signedRouteLateralOffsetMeters,
+  trafficAssignedLaneOffsetMeters,
+  resolveTrafficLaneCount,
   trafficManeuverLaneOffsetMeters,
   trafficLaneOffsetBounds,
   analyzeTrafficRoadSections,
@@ -119,8 +134,9 @@ import {
   projectPointToPathDistance,
   vehiclePavementClearanceMeters,
   wheelContactPavementClearanceMeters,
-  vehicleSweptHalfEnvelopeMeters
-} from './traffic-geometry.js?v=20261225-traffic-reverse-4';
+  vehicleSweptHalfEnvelopeMeters,
+  projectedObstacleFootprintBounds
+} from './traffic-geometry.js?v=20261228-follow-axis-gradual-start-1';
 import {
   ROAD_DESIGN_STANDARDS
 } from './traffic-standards.js?v=20261218-3';
@@ -129,12 +145,15 @@ import {
   createTopPlanAlignmentPath
 } from './top-plan-alignment.mjs?v=20261217-1';
 import {
+  boxBeamCenterOffset,
+  guardrailRoadFacingSign,
   guardrailLateralOffset,
+  jerseyExpansionStations as calculateJerseyExpansionStations,
   roadSideSign,
   roadsideLightModelYaw,
   roadsideLateralOffset
-} from './roadside-placement.js?v=20261225-roadside-facing-1';
-import { DriveController } from './drive.js?v=20261216-2';
+} from './roadside-placement.js?v=20261228-guardrail-feedback';
+import { DriveController } from './drive.js?v=20261226-professional-panorama';
 import { RouteSectionView } from './route-section-view.js?v=20261217-21';
 import { createWorldImagery } from './satellite.js?v=20261217-2';
 import { parseSurveyPointText } from './survey-points.js?v=20261216-2';
@@ -178,7 +197,8 @@ function moveToolControlsToWorkspace() {
   [
     ['trafficDetails', 'vegetationDetails', 'toolTrafficCard'],
     ['vegetationDetails', 'guardrailDetails', 'toolVegetationCard'],
-    ['guardrailDetails', 'roadsideAssetDetails', 'toolGuardrailCard'],
+    ['guardrailDetails', 'barandaDetails', 'toolGuardrailCard'],
+    ['barandaDetails', 'roadsideAssetDetails', 'toolBarandaCard'],
     ['roadsideAssetDetails', 'toolShowAlignmentControl', 'toolRoadsideCard'],
     ['toolShowAlignmentControl', 'satelliteImageryDetails', 'toolVisibilityCard'],
     ['satelliteImageryDetails', 'toolWorkTypeControl', 'toolSatelliteCard'],
@@ -213,6 +233,8 @@ let corridorBaselines = [];
 let activeElementBaselineKey = null;
 let savedActiveElementBaselineKey = null;
 const corridorElementConfigurations = new Map();
+const trafficLaneLayoutOptions = new Set(['auto', '1', '2', '4', '6', '8']);
+const trafficSectionEvidenceCache = new WeakMap();
 const corridorFrequencyProposals = new Map();
 const corridorReferenceProfileOverrides = new Map();
 const corridorFrequencyRenderCache = new WeakMap();
@@ -225,8 +247,14 @@ let nextSceneModelId = 1;
 const trafficRoadBoundsCache = new WeakMap();
 const trafficPassingBayCache = new WeakMap();
 const pathSamplingCache = new WeakMap();
+let normativeTrafficObstacleMeshCache = {
+  updatedAt: -Infinity,
+  items: []
+};
 let activeSurfaceData = null;
 let activePath = [];
+let selectedTrafficRouteId = 'active-path';
+let selectedTrafficRoutePath = null;
 let activeTopPlanCommand = null;
 let topPlanDraftPoints = [];
 let topPlanPointIdentities = new Set();
@@ -238,6 +266,10 @@ const importedAlignmentLines = [];
 const importedFeatureLines = [];
 const importedSolids = [];
 const importedPipeNetworks = [];
+function getTrafficRoutePath() {
+  return selectedTrafficRoutePath || activePath;
+}
+
 let alignmentLabelRoot = null;
 const alignmentStyleSettings = new Map();
 const alignmentLabelSettings = new Map();
@@ -382,6 +414,8 @@ function addImportedAlignmentLine(points, name) {
   const line = createAlignmentLineObject(points, style);
   line.name = `Alineamiento - ${name}`;
   line.userData.source = 'Imported Alignment';
+  line.userData.trafficRoutePoints = points.map(point => point.clone());
+  line.userData.trafficRouteId = line.uuid;
   line.userData.properties = entityProperties({
     Nombre: name,
     'Puntos de geometría': points.length,
@@ -392,6 +426,7 @@ function addImportedAlignmentLine(points, name) {
   scene.add(line);
   importedAlignmentLines.push(line);
   updateAlignmentPlanVisibility();
+  refreshTrafficRouteOptions();
 }
 
 let currentProfile = null;
@@ -633,25 +668,59 @@ function copyElementConfigs(configs) {
     : [];
 }
 
+function splitBarandaElementConfigs(guardrails, barandas) {
+  const savedGuardrails = copyElementConfigs(guardrails);
+  const hasDedicatedBarandas = Array.isArray(barandas);
+  const savedBarandas = hasDedicatedBarandas ? copyElementConfigs(barandas) : [];
+  const guardrailConfigs = [];
+  savedGuardrails.forEach(config => {
+    if (config.type === 'cable') return;
+    if (config.type === 'jersey') config.fill = 'concrete';
+    if (config.type === 'bridge-rail') {
+      if (!hasDedicatedBarandas) savedBarandas.push(config);
+      return;
+    }
+    config.verticalReference = 'auto';
+    guardrailConfigs.push(config);
+  });
+  return {
+    guardrailConfigs,
+    barandaConfigs: savedBarandas
+  };
+}
+
 function saveActiveElementConfiguration() {
   const key = activeElementBaselineKey;
   if (!key) return;
   corridorElementConfigurations.set(key, {
     trafficConfigs: copyElementConfigs(trafficConfigs),
     guardrailConfigs: copyElementConfigs(guardrailConfigs),
+    barandaConfigs: copyElementConfigs(barandaConfigs),
     roadsideAssetConfigs: copyElementConfigs(roadsideAssetConfigs),
-    treeSpecies: roadsideTreeSpecies
+    treeSpecies: roadsideTreeSpecies,
+    trafficLaneLayout
   });
 }
 
 function loadElementConfiguration(record) {
   const configuration = corridorElementConfigurations.get(record.key);
   trafficConfigs = copyElementConfigs(configuration?.trafficConfigs);
-  guardrailConfigs = copyElementConfigs(configuration?.guardrailConfigs);
+  const elementConfigs = splitBarandaElementConfigs(
+    configuration?.guardrailConfigs,
+    configuration?.barandaConfigs
+  );
+  guardrailConfigs = elementConfigs.guardrailConfigs;
+  barandaConfigs = elementConfigs.barandaConfigs;
   roadsideAssetConfigs = copyElementConfigs(configuration?.roadsideAssetConfigs);
   roadsideTreeSpecies = typeof configuration?.treeSpecies === 'string'
     ? configuration.treeSpecies
     : null;
+  trafficLaneLayout = trafficLaneLayoutOptions.has(configuration?.trafficLaneLayout)
+    ? configuration.trafficLaneLayout
+    : 'auto';
+  const laneLayoutSelect = $('trafficLaneLayout');
+  laneLayoutSelect.value = trafficLaneLayout;
+  laneLayoutSelect.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 function selectCorridorBaseline(record, { announce = true, force = false } = {}) {
@@ -664,15 +733,36 @@ function selectCorridorBaseline(record, { announce = true, force = false } = {})
   }
   if (!force && activeElementBaselineKey === record.key &&
       activeAlignment === record.alignment) {
+    populateBarandaAlignmentReferences();
     renderToolspace();
     return true;
   }
 
+  const rebuildPointCodeMarkings = $('markingSourceMode')?.value === 'point-code';
   saveActiveElementConfiguration();
   clearRoadsideTrees();
   const origin = modelOrigin || record.origin || alignmentModelOrigin(record.alignment);
   activeAlignment = record.alignment;
+  activeElementBaselineKey = record.key;
   activePath = alignmentToPoints(record.alignment, CONFIG.vertExag, origin);
+  syncRoadMarkingCodeControls();
+  if (rebuildPointCodeMarkings) scheduleRoadMarkingRebuild();
+  populateBarandaAlignmentReferences();
+  ['guardrailStart', 'guardrailEnd'].forEach(id => {
+    const input = $(id);
+    if (input) delete input.dataset.userSet;
+  });
+  const guardrailStationRange = getPathStationRange(activePath);
+  if (guardrailStationRange && $('guardrailStart') && $('guardrailEnd')) {
+    if ($('guardrailStart').dataset.userSet !== 'true') {
+      $('guardrailStart').value = guardrailStationRange.startStation.toFixed(2);
+    }
+    if ($('guardrailEnd').dataset.userSet !== 'true') {
+      $('guardrailEnd').value = guardrailStationRange.endStation.toFixed(2);
+    }
+  }
+  populateGuardrailProfileReferences();
+  refreshTrafficRouteOptions();
   const alignmentProfile = record.alignment.corridorReferenceProfile ||
     record.alignment.externalProfile ||
     selectDesignProfile(record.alignment.profiles || [], record.alignment);
@@ -682,7 +772,6 @@ function selectCorridorBaseline(record, { announce = true, force = false } = {})
     currentProfile = null;
     drawProfile([]);
   }
-  activeElementBaselineKey = record.key;
   loadElementConfiguration(record);
   trafficBuildDiagnostic = '';
   if (selectedObject?.userData?.roadsideAssetId !== undefined) clearSelection();
@@ -692,8 +781,6 @@ function selectCorridorBaseline(record, { announce = true, force = false } = {})
   [
     'vehicleStation',
     'roadsideAssetStation',
-    'guardrailStart',
-    'guardrailEnd',
     'sceneModelStation'
   ].forEach(id => {
     const input = $(id);
@@ -704,12 +791,13 @@ function selectCorridorBaseline(record, { announce = true, force = false } = {})
   renderTrafficConfigList();
   renderGuardrailConfigList();
   renderRoadsideAssetConfigList();
-  createTraffic(activePath).catch(error => {
+  createTraffic(getTrafficRoutePath()).catch(error => {
     trafficBuildDiagnostic = `No se pudo crear el vehículo: ${error.message || error}`;
     renderTrafficConfigList();
     setStatus(trafficBuildDiagnostic);
   });
   rebuildGuardrails(activePath);
+  rebuildBarandas(activePath);
   rebuildRoadsideAssets(activePath);
   if (roadsideTreeSpecies) {
     addRoadsideTrees(activePath, roadsideTreeSpecies).catch(error => {
@@ -935,6 +1023,7 @@ const retainedTerrainGrids = new Set();
 const terrainSamplers = new WeakMap();
 const surfaceMaterialStyleBaselines = new WeakMap();
 const surfaceMeshQualityBaselines = new WeakMap();
+const driveViewShadowBaselines = new WeakMap();
 let activeSurfaceStyle = 'realistic';
 let surfaceDetailLevel = 'auto';
 let surfaceContourInterval = 1;
@@ -1121,7 +1210,7 @@ function applySurfaceRenderingSettings() {
   dirLight.shadow.map?.dispose();
   dirLight.shadow.map = null;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.shadowMap.autoUpdate = true;
+  renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.needsUpdate = true;
   renderer.setPixelRatio(Math.max(
     0.75,
@@ -1204,6 +1293,30 @@ function applySurfaceRenderingSettings() {
       material.needsUpdate = true;
     });
   });
+
+  const fluidView = effectiveDetail === 'fluid';
+  const applyDriveViewShadow = object => {
+    if (!object) return;
+    if (object.isMesh || object.isInstancedMesh || object.isLineSegments || object.isLine2) {
+      if (!driveViewShadowBaselines.has(object)) {
+        driveViewShadowBaselines.set(object, {
+          castShadow: object.castShadow,
+          receiveShadow: object.receiveShadow
+        });
+      }
+      const baseline = driveViewShadowBaselines.get(object);
+      object.castShadow = fluidView ? false : baseline.castShadow;
+      object.receiveShadow = fluidView ? false : baseline.receiveShadow;
+      return;
+    }
+    object.traverse?.(child => {
+      if (child.isMesh || child.isInstancedMesh) applyDriveViewShadow(child);
+    });
+  };
+  corridorComponents.forEach(component => applyDriveViewShadow(component.mesh));
+  applyDriveViewShadow(corridorMesh);
+  applyDriveViewShadow(markingMesh);
+  placedSceneModels.forEach(({ object }) => applyDriveViewShadow(object));
 
   return effectiveDetail;
 }
@@ -1673,17 +1786,24 @@ function updateSurveyPointZoomScale() {
     const shrinkFactor = style.shrinkOnZoom
       ? THREE.MathUtils.clamp(distance / 100, 0.25, 1)
       : 1;
-    group.object.material.size = 5 * shrinkFactor;
-    group.object.material.needsUpdate = true;
+    const size = 5 * shrinkFactor;
+    if (group.object.material.size !== size) {
+      group.object.material.size = size;
+      group.object.material.needsUpdate = true;
+    }
   });
+  const applyVisibility = (object, key) => {
+    const visible = !isToolspaceEntryHidden(key);
+    if (object.visible !== visible) object.visible = visible;
+  };
   importedFeatureLines.forEach(line => {
-    line.visible = !isToolspaceEntryHidden(line.userData.toolspaceKey);
+    applyVisibility(line, line.userData.toolspaceKey);
   });
   importedSolids.forEach(mesh => {
-    mesh.visible = !isToolspaceEntryHidden(mesh.userData.toolspaceKey);
+    applyVisibility(mesh, mesh.userData.toolspaceKey);
   });
   importedPipeNetworks.forEach(network => {
-    network.visible = !isToolspaceEntryHidden(network.userData.toolspaceKey);
+    applyVisibility(network, network.userData.toolspaceKey);
   });
 }
 
@@ -3629,6 +3749,8 @@ function loadLandXMLFeatureLines(featureLines, origin) {
     const line = new THREE.Line(geometry, material);
     line.name = feature.name || `Feature Line ${index + 1}`;
     line.userData.source = 'LandXML Feature Line';
+    line.userData.trafficRoutePoints = points.map(point => point.clone());
+    line.userData.trafficRouteId = line.uuid;
     line.userData.toolspaceKey = `feature-line:${index + 1}:${toolspaceToken(line.name)}`;
     line.userData.properties = entityProperties({
       Nombre: feature.name,
@@ -3641,6 +3763,7 @@ function loadLandXMLFeatureLines(featureLines, origin) {
     importedFeatureLines.push(line);
     loaded.push(line);
   });
+  refreshTrafficRouteOptions();
   return loaded;
 }
 
@@ -3815,11 +3938,23 @@ let trafficCameraMode = 'none';
 let trafficCameraTargetId = '';
 const trafficMeshShadowBaselines = new WeakMap();
 let trafficConfigs = [];
+let trafficLaneLayout = 'auto';
 let vehiclePlacementDrafts = [];
 let trafficBuildDiagnostic = '';
 let automaticManeuverReports = [];
 let trafficPaused = true;
 let trafficSimulationMode = 'steered';
+const steeredTrafficSimulationModes = new Set(['steered']);
+function trafficUsesSteeredTrajectory() {
+  return steeredTrafficSimulationModes.has(trafficSimulationMode);
+}
+function trafficUsesSteeredVehicleState() {
+  return trafficUsesSteeredTrajectory() || trafficSimulationMode === 'manual-maneuver';
+}
+function trafficRetreatCapableMode() {
+  return ['kinematic', 'assisted', 'steered', 'normative']
+    .includes(trafficSimulationMode);
+}
 const vehicleMonitorToken = new URLSearchParams(window.location.search).get('vehicleMonitor');
 const vehicleMonitorMode = Boolean(vehicleMonitorToken && 'BroadcastChannel' in window);
 const vehicleMonitorChannel = vehicleMonitorMode
@@ -3844,6 +3979,8 @@ const carPaintOriginalMaterials = new WeakMap();
 const vehiclePaintMaterials = new WeakMap();
 let guardrailConfigs = [];
 let guardrailGroups = [];
+let barandaConfigs = [];
+let barandaGroups = [];
 let roadsideAssetConfigs = [];
 let roadsideAssetGroups = [];
 let nextRoadsideAssetId = 1;
@@ -4260,27 +4397,242 @@ const guardrailSteelMaterial = new THREE.MeshStandardMaterial({
   metalness: 0.72,
   side: THREE.DoubleSide
 });
-const guardrailPostGeometry = new THREE.BoxGeometry(0.12, 0.9, 0.16);
-const guardrailReflectorBackingGeometry = new THREE.BoxGeometry(0.06, 0.17, 0.11);
-const guardrailReflectorBackingMaterial = new THREE.MeshStandardMaterial({
-  color: 0x263238,
-  roughness: 0.42,
-  metalness: 0.58
+const guardrailSpliceMaterial = new THREE.MeshStandardMaterial({
+  color: 0x9ba5a9,
+  roughness: 0.34,
+  metalness: 0.78,
+  side: THREE.DoubleSide
 });
-const guardrailReflectorGeometry = new THREE.BoxGeometry(0.012, 0.13, 0.075);
-const guardrailReflectorMaterial = new THREE.MeshPhysicalMaterial({
-  color: 0xffc64a,
-  emissive: 0x382000,
-  emissiveIntensity: 0.08,
-  roughness: 0.14,
+const guardrailFastenerMaterial = new THREE.MeshStandardMaterial({
+  color: 0x374147,
+  roughness: 0.38,
+  metalness: 0.76
+});
+const guardrailYellowMarkingMaterial = new THREE.MeshStandardMaterial({
+  color: 0xffd21f,
+  emissive: 0x332100,
+  emissiveIntensity: 0.3,
+  roughness: 0.58,
+  metalness: 0,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -1,
+  side: THREE.DoubleSide
+});
+const guardrailBlackMarkingMaterial = new THREE.MeshStandardMaterial({
+  color: 0x111416,
+  roughness: 0.62,
+  metalness: 0,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -1,
+  side: THREE.DoubleSide
+});
+const guardrailPhotoRedMaterial = new THREE.MeshPhysicalMaterial({
+  color: 0xd53a38,
+  emissive: 0x4a0808,
+  emissiveIntensity: 0.22,
+  roughness: 0.12,
   metalness: 0,
   clearcoat: 1,
+  clearcoatRoughness: 0.04,
+  side: THREE.DoubleSide
+});
+const bridgeRailPaintMaterial = new THREE.MeshPhysicalMaterial({
+  color: 0xf1f2ef,
+  roughness: 0.27,
+  metalness: 0.18,
+  clearcoat: 0.25,
+  clearcoatRoughness: 0.32,
+  side: THREE.DoubleSide
+});
+const bridgeRailInsideMaterial = new THREE.MeshStandardMaterial({
+  color: 0x8f9698,
+  roughness: 0.48,
+  metalness: 0.38,
+  side: THREE.DoubleSide
+});
+const bridgeRailJointMaterial = new THREE.MeshStandardMaterial({
+  color: 0xb9c0c2,
+  roughness: 0.32,
+  metalness: 0.74
+});
+const bridgeRailSeamMaterial = new THREE.MeshStandardMaterial({
+  color: 0x626a6d,
+  roughness: 0.42,
+  metalness: 0.66
+});
+const guardrailConcreteMaterial = new THREE.MeshStandardMaterial({
+  color: 0xb8b8b2,
+  roughness: 0.78,
+  metalness: 0,
+  side: THREE.DoubleSide
+});
+const guardrailConcreteJointMaterial = new THREE.MeshStandardMaterial({
+  color: 0x9ea09a,
+  roughness: 0.92,
+  metalness: 0,
+  side: THREE.DoubleSide
+});
+const guardrailPostGeometry = new THREE.BoxGeometry(0.12, 0.9, 0.16);
+const guardrailReflectorWhiteMaterial = new THREE.MeshPhysicalMaterial({
+  color: 0xf2f2ea,
+  emissive: 0x36362f,
+  emissiveIntensity: 0.16,
+  roughness: 0.12,
+  metalness: 0,
+  clearcoat: 0.9,
   clearcoatRoughness: 0.05,
   side: THREE.DoubleSide
 });
-guardrailReflectorMaterial.name = 'guardrail-retroreflective-lens';
-guardrailReflectorMaterial.userData.dayNightEmitter = true;
-guardrailReflectorMaterial.userData.nightEmissiveIntensity = 1.4;
+const guardrailReflectorRedMaterial = new THREE.MeshPhysicalMaterial({
+  color: 0xd53a38,
+  emissive: 0x4a0808,
+  emissiveIntensity: 0.24,
+  roughness: 0.12,
+  metalness: 0,
+  clearcoat: 0.9,
+  clearcoatRoughness: 0.04,
+  side: THREE.DoubleSide
+});
+for (const material of [guardrailReflectorWhiteMaterial, guardrailReflectorRedMaterial]) {
+  material.name = 'guardrail-retroreflective-lens';
+  material.userData.dayNightEmitter = true;
+  material.userData.nightEmissiveIntensity = 1.4;
+}
+const guardrailCatalog = Object.freeze({
+  'w-beam': {
+    label: 'Doble onda metálica (W-beam)',
+    postSpacing: 2,
+    sectionWidth: 0.36,
+    fill: null,
+    description: 'Perfil metálico corrugado en contacto con los postes, con empalmes apernados y marcadores retroreflectantes blanco/rojo para ida y vuelta. Verificar con la lámina específica.',
+    profile: [[-0.06, -0.17], [0.02, -0.12], [0.02, -0.055], [-0.06, 0], [0.02, 0.055], [0.02, 0.12], [-0.06, 0.17]]
+  },
+  'thrie-beam': {
+    label: 'Triple onda metálica (Thrie-beam)',
+    postSpacing: 2,
+    sectionWidth: 0.44,
+    fill: null,
+    description: 'Perfil metálico de triple onda con acabado, montaje, empalmes y reflectores equivalentes a la doble onda; conserva sus tres corrugaciones. Dimensiones reales sujetas a lámina.',
+    profile: [[-0.09, -0.22], [0.025, -0.16], [0.025, -0.105], [-0.09, -0.055], [0.025, 0], [-0.09, 0.055], [0.025, 0.105], [0.025, 0.16], [-0.09, 0.22]]
+  },
+  'box-beam': {
+    label: 'Barra caja metálica',
+    postSpacing: 2,
+    sectionWidth: 0.16,
+    fill: null,
+    description: 'Viga caja rectangular galvanizada con postes, placas de unión apernadas y reflectores retroreflectantes para ambos sentidos.',
+    profile: [[-0.08, -0.11], [-0.08, 0.11], [0.08, 0.11], [0.08, -0.11]]
+  },
+  jersey: {
+    label: 'Barrera New Jersey concreta',
+    postSpacing: 0,
+    sectionWidth: 0.65,
+    fill: 'concrete',
+    description: 'Barrera New Jersey maciza y modular; permite ajustar anchos de corona, quiebres, base y alturas.',
+    profile: [[-0.325, -0.5], [-0.30, -0.40], [-0.10, -0.10], [-0.10, 0.5], [0.10, 0.5], [0.10, -0.10], [0.30, -0.40], [0.325, -0.5]]
+  },
+  'photo-guardrail': {
+    label: 'Guardavía vial de carril (similar a la foto)',
+    postSpacing: 2,
+    sectionWidth: 0.36,
+    fill: null,
+    description: 'Guardavía metálica vial inspirada en la fotografía: doble perfil ondulado, empalmes apernados y marcadores retroreflectantes blanco/rojo para ambos sentidos. Aproximación visual no normativa.',
+    profile: [[-0.06, -0.17], [0.02, -0.12], [0.02, -0.055], [-0.06, 0], [0.02, 0.055], [0.02, 0.12], [-0.06, 0.17]]
+  },
+  'bridge-rail': {
+    label: 'Baranda tubular de puente (similar a la foto)',
+    postSpacing: 2,
+    sectionWidth: 0.10,
+    fill: null,
+    description: 'Baranda tubular modular de puente con dos tubos, empalmes periódicos, placas base y anclajes visibles. Aproximación paramétrica, no certificación normativa.',
+    profile: [[-0.05, -0.10], [0.05, -0.10], [0.05, 0.10], [-0.05, 0.10]]
+  }
+});
+const DEFAULT_JERSEY_PROFILE = Object.freeze({
+  topWidth: 0.20,
+  midWidth: 0.20,
+  midHeight: 0.40,
+  breakHeight: 0.10,
+  breakWidth: 0.60,
+  expansionSpacing: 6,
+  expansionWidth: 0.02
+});
+
+function jerseyProfileForConfig(config) {
+  return {
+    topWidth: Number.isFinite(config.jerseyTopWidth)
+      ? config.jerseyTopWidth
+      : DEFAULT_JERSEY_PROFILE.topWidth,
+    midWidth: Number.isFinite(config.jerseyMidWidth)
+      ? config.jerseyMidWidth
+      : DEFAULT_JERSEY_PROFILE.midWidth,
+    midHeight: Number.isFinite(config.jerseyMidHeight)
+      ? config.jerseyMidHeight
+      : DEFAULT_JERSEY_PROFILE.midHeight,
+    breakHeight: Number.isFinite(config.jerseyBreakHeight)
+      ? config.jerseyBreakHeight
+      : DEFAULT_JERSEY_PROFILE.breakHeight,
+    breakWidth: Number.isFinite(config.jerseyBreakWidth)
+      ? config.jerseyBreakWidth
+      : DEFAULT_JERSEY_PROFILE.breakWidth,
+    expansionSpacing: Number.isFinite(config.jerseyExpansionSpacing)
+      && config.jerseyExpansionSpacing >= 2 &&
+      config.jerseyExpansionSpacing <= 50
+      ? config.jerseyExpansionSpacing
+      : DEFAULT_JERSEY_PROFILE.expansionSpacing,
+    expansionWidth: Number.isFinite(config.jerseyExpansionWidth)
+      && config.jerseyExpansionWidth >= 0.01 &&
+      config.jerseyExpansionWidth <= 0.10
+      ? config.jerseyExpansionWidth
+      : DEFAULT_JERSEY_PROFILE.expansionWidth
+  };
+}
+
+function isValidJerseyProfile(profile, baseWidth, totalHeight) {
+  return Number.isFinite(profile.topWidth) &&
+    Number.isFinite(profile.midWidth) &&
+    Number.isFinite(profile.midHeight) &&
+    Number.isFinite(profile.breakHeight) &&
+    Number.isFinite(profile.breakWidth) &&
+    profile.topWidth >= 0.05 &&
+    profile.topWidth <= 2 &&
+    profile.topWidth <= profile.midWidth &&
+    profile.midWidth <= 2 &&
+    profile.midWidth <= profile.breakWidth &&
+    profile.breakWidth <= baseWidth &&
+    profile.breakWidth <= 2 &&
+    profile.breakHeight > 0 &&
+    profile.breakHeight < profile.midHeight &&
+    profile.midHeight < totalHeight &&
+    profile.expansionSpacing >= 2 &&
+    profile.expansionSpacing <= 50 &&
+    profile.expansionWidth >= 0.01 &&
+    profile.expansionWidth <= 0.10;
+}
+
+function jerseyExpansionStations(config) {
+  const profile = jerseyProfileForConfig(config);
+  return calculateJerseyExpansionStations(
+    config.startStation,
+    config.endStation,
+    profile.expansionSpacing,
+    profile.expansionWidth
+  );
+}
+
+function jerseyExpansionSummary(config) {
+  const profile = jerseyProfileForConfig(config);
+  const stations = jerseyExpansionStations(config);
+  const locations = stations.length
+    ? stations.map(station => station.toFixed(2)).join(', ')
+    : 'ninguna dentro del tramo';
+  return `${stations.length} junta(s) de dilatación cada ${profile.expansionSpacing.toFixed(2)} m; ` +
+    `ancho ${profile.expansionWidth.toFixed(3)} m; progresivas: ${locations}. ` +
+    'Las líneas finas a 3 m solo marcan uniones entre módulos.';
+}
+
 const MIN_ROADSIDE_SIGN_SCALE = 0.5;
 const MAX_ROADSIDE_SIGN_SCALE = 3;
 const MAX_DYNAMIC_INFORMATION_BOARD_SCALE = 1.35;
@@ -7136,9 +7488,22 @@ function restoreRoadsideTreeState(trees) {
   roadsideTrees.forEach(addRoadsideTreeToScene);
 }
 
+let treeVisibilityFrame = 0;
+let lastTreeCullX = NaN;
+let lastTreeCullY = NaN;
+let lastTreeCullZ = NaN;
 function updateRoadsideTreeVisibility() {
+  treeVisibilityFrame++;
   const shouldCullDistantTrees =
     (drive.follow || trafficCameraMode !== 'none') && !orbitControls.enabled;
+  const cameraMoved = !Number.isFinite(lastTreeCullX) ||
+    (camera.position.x - lastTreeCullX) ** 2 +
+    (camera.position.y - lastTreeCullY) ** 2 +
+    (camera.position.z - lastTreeCullZ) ** 2 > 4;
+  if ((treeVisibilityFrame % 3 !== 0) && !cameraMoved) return;
+  lastTreeCullX = camera.position.x;
+  lastTreeCullY = camera.position.y;
+  lastTreeCullZ = camera.position.z;
   if (shouldCullDistantTrees) camera.updateMatrixWorld(true);
   if (isDriveViewRendering !== shouldCullDistantTrees) {
     isDriveViewRendering = shouldCullDistantTrees;
@@ -7293,6 +7658,9 @@ function configuredTrafficSpeedKmh(config, vehicleIndex, designSpeedKmh) {
   if (config.speedMode === 'custom' && Number.isFinite(config.speedKmh)) {
     return Math.min(180, config.speedKmh);
   }
+  if (config.speedMode === 'normative' && Number.isFinite(config.speedKmh)) {
+    return Math.min(180, config.speedKmh);
+  }
   return Math.min(180, designSpeedKmh);
 }
 
@@ -7399,7 +7767,8 @@ function trafficRigidBodyWheels(group) {
 }
 
 function steeredWheelPavementAssessment(group, state, centerProgress) {
-  const pathData = pathSamplingCache.get(activePath);
+  const path = getTrafficRoutePath();
+  const pathData = pathSamplingCache.get(path);
   if (!pathData || pathData.total <= 0) return null;
   const wheels = trafficRigidBodyWheels(group);
   if (!wheels.length) return null;
@@ -7428,7 +7797,7 @@ function steeredWheelPavementAssessment(group, state, centerProgress) {
     const approximateDistance = rearDistance +
       movementDirection * wheel.longitudinalMeters;
     const wheelPathDistance = projectPointToPathDistance(
-      activePath,
+      path,
       pathData.cumulative,
       wheelX,
       wheelZ,
@@ -7439,7 +7808,7 @@ function steeredWheelPavementAssessment(group, state, centerProgress) {
     if (!Number.isFinite(wheelPathDistance)) return;
     const wheelProgress = wheelPathDistance / pathData.total;
     const wheelRouteSample = getPathSample(
-      activePath,
+      path,
       wheelProgress,
       group.userData.curvatureProbeDistance
     );
@@ -7448,7 +7817,7 @@ function steeredWheelPavementAssessment(group, state, centerProgress) {
       : null;
     if (!wheelRouteSample || !wheelRoadBounds) return;
     const referenceStation = getPathSample(
-      activePath,
+      path,
       centerProgress,
       group.userData.curvatureProbeDistance
     )?.station;
@@ -7634,6 +8003,107 @@ function trafficSpeedWithCurveBraking(group, path, progress, currentSpeedMps) {
   return targetSpeed;
 }
 
+function normativeTrafficSpeedAtProgress(group, path, progress) {
+  const sample = getPathSample(
+    path,
+    progress,
+    group.userData.curvatureProbeDistance
+  );
+  if (!sample) return group.userData.speedLimitMps || 0;
+  const groupSpeedMode = trafficConfigs[group.userData.trafficConfigIndex]?.speedMode;
+  const stationDesignKmh = Number.isFinite(sample.station)
+    ? alignmentDesignSpeedAtStation(sample.station)
+    : null;
+  const configuredMps = Number.isFinite(group.userData.speedLimitMps)
+    ? group.userData.speedLimitMps
+    : group.userData.designSpeedMps;
+  if (!Number.isFinite(configuredMps) || configuredMps <= 0) return 0;
+  const designSpeedMps = Number.isFinite(stationDesignKmh)
+    ? stationDesignKmh / 3.6
+    : null;
+  const requestedSpeedMps = groupSpeedMode === 'design' &&
+    Number.isFinite(designSpeedMps)
+    ? designSpeedMps
+    : configuredMps;
+  const baseMps = designLimitedSpeedMps(
+    requestedSpeedMps,
+    designSpeedMps
+  );
+  const baseProbe = Number.isFinite(group.userData.curvatureProbeDistance)
+    ? THREE.MathUtils.clamp(group.userData.curvatureProbeDistance, 2, 5)
+    : 3;
+  let curvature = 0;
+  [baseProbe * 0.5, baseProbe, baseProbe * 2, baseProbe * 4].forEach(probe => {
+    const probeSample = getPathSample(path, progress, probe);
+    if (probeSample && Math.abs(probeSample.curvature) > Math.abs(curvature)) {
+      curvature = probeSample.curvature;
+    }
+  });
+  if (Math.abs(curvature) <= 1e-6) return baseMps;
+  const lateralAcceleration = Number.isFinite(group.userData.maximumLateralAcceleration)
+    ? group.userData.maximumLateralAcceleration
+    : 1.5;
+  return speedWithDesignAndCurveLimit(
+    baseMps,
+    baseMps,
+    curvature,
+    lateralAcceleration
+  );
+}
+
+function normativeTrafficSpeedWithCurveBraking(group, path, progress, currentSpeedMps) {
+  const pathLength = group.userData.pathLength;
+  if (!Number.isFinite(pathLength) || pathLength <= 0) return 0;
+  const deceleration = Number.isFinite(group.userData.normativeDecelerationMps2)
+    ? group.userData.normativeDecelerationMps2
+    : group.userData.comfortableDecelerationMps2 || 2.5;
+  let targetSpeed = normativeTrafficSpeedAtProgress(group, path, progress);
+  const direction = trafficMovementDirection(group);
+  const lookAheadDistance = THREE.MathUtils.clamp(
+    currentSpeedMps * 8 + 80,
+    120,
+    500
+  );
+  const vehicleLengthMeters = group.userData.dimensions?.length || 4;
+  const sampleIntervalMeters = Math.min(
+    4,
+    Math.max(2, (group.userData.curvatureProbeDistance || 3) * 1.25)
+  );
+
+  for (let distance = sampleIntervalMeters;
+    distance <= lookAheadDistance;
+    distance += sampleIntervalMeters) {
+    let futureProgress = progress + direction * distance / pathLength;
+    if (group.userData.loop && direction > 0 && futureProgress > 1) {
+      const loopLength = 1 - group.userData.configuredProgress;
+      if (loopLength <= 0) break;
+      futureProgress = group.userData.configuredProgress +
+        ((futureProgress - 1) % loopLength);
+    } else if (futureProgress < 0 || futureProgress > 1) {
+      break;
+    }
+    const futureSpeed = normativeTrafficSpeedAtProgress(group, path, futureProgress);
+    targetSpeed = Math.min(
+      targetSpeed,
+      curveEntryBrakingSpeedLimit(
+        futureSpeed,
+        distance,
+        vehicleLengthMeters,
+        deceleration
+      )
+    );
+  }
+
+  if (!group.userData.loop) {
+    const distanceToEnd = (direction > 0 ? 1 - progress : progress) * pathLength;
+    targetSpeed = Math.min(
+      targetSpeed,
+      brakingSpeedLimit(0, Math.max(0, distanceToEnd), deceleration)
+    );
+  }
+  return targetSpeed;
+}
+
 function trafficLeaderFor(group, snapshots) {
   const direction = trafficMovementDirection(group);
   const pathLength = group.userData.pathLength;
@@ -7648,10 +8118,10 @@ function trafficLeaderFor(group, snapshots) {
       Number.isFinite(snapshot.station)) {
       const meetingStation = (ownSnapshot.station + snapshot.station) / 2;
       const roadBounds = getTrafficRoadBoundsAtStation(meetingStation);
-      const ownLaneOffset = trafficSimulationMode === 'steered'
+      const ownLaneOffset = trafficUsesSteeredTrajectory()
         ? trafficOccupiedLaneOffset(group, roadBounds)
         : trafficLaneOffsetFor(group, roadBounds);
-      const otherLaneOffset = trafficSimulationMode === 'steered'
+      const otherLaneOffset = trafficUsesSteeredTrajectory()
         ? trafficOccupiedLaneOffset(other, roadBounds)
         : trafficLaneOffsetFor(other, roadBounds);
       const lateralSeparation = Math.abs(
@@ -7713,10 +8183,10 @@ function trafficOncomingConflictFor(group, snapshots) {
     const roadBounds = Number.isFinite(meetingStation)
       ? getTrafficRoadBoundsAtStation(meetingStation)
       : null;
-    const ownLaneOffset = trafficSimulationMode === 'steered'
+    const ownLaneOffset = trafficUsesSteeredTrajectory()
       ? trafficOccupiedLaneOffset(group, roadBounds)
       : trafficEffectiveLaneOffset(group, roadBounds);
-    const otherLaneOffset = trafficSimulationMode === 'steered'
+    const otherLaneOffset = trafficUsesSteeredTrajectory()
       ? trafficOccupiedLaneOffset(other, roadBounds)
       : trafficEffectiveLaneOffset(other, roadBounds);
     const lateralSeparation = Math.abs(
@@ -7750,8 +8220,482 @@ function trafficOncomingConflictFor(group, snapshots) {
   return nearest;
 }
 
-function getTrafficRoadBoundsAtStation(station) {
-  if (!activeAlignment || !Number.isFinite(station)) return null;
+function normativeTrafficObstacleMeshes() {
+  const now = Date.now();
+  if (now - normativeTrafficObstacleMeshCache.updatedAt < 500) {
+    return normativeTrafficObstacleMeshCache.items;
+  }
+
+  const sources = [
+    ...importedSolids.map(object => ({ object, label: object.name })),
+    ...importedPipeNetworks.map(object => ({ object, label: object.name })),
+    ...placedSceneModels.map(item => ({
+      object: item.object,
+      label: item.asset?.label || item.asset?.name || item.object?.name
+    })),
+    ...guardrailGroups.map(object => ({ object, label: object.name })),
+    ...barandaGroups.map(object => ({ object, label: object.name })),
+    ...roadsideAssetGroups.map(object => ({ object, label: object.name })),
+    ...roadsideTrees.map(object => ({ object, label: object.name })),
+    ...corridorComponents
+      .filter(component => isTrafficObstacleCorridorComponent(
+        component.key,
+        component.label
+      ))
+      .map(component => ({
+        object: component.mesh,
+        label: `${component.key || ''} ${component.label || ''}`
+      }))
+  ];
+  const seenMeshes = new Set();
+  const items = [];
+  sources.forEach(({ object: root, label: rootLabel }) => {
+    if (!root?.traverse || !isEffectivelyVisible(root) ||
+      isTrafficPavementSurfaceName(rootLabel || '')) return;
+    root.traverse(mesh => {
+      if (!mesh.isMesh || !mesh.geometry || seenMeshes.has(mesh) ||
+        !isEffectivelyVisible(mesh) || trafficVehicleSelectionFor(mesh) ||
+        mesh.userData?.trafficObstacle === false) return;
+      const label = `${rootLabel || ''} ${mesh.name || ''}`.trim();
+      if (isTrafficPavementSurfaceName(label)) return;
+      const bounds = new THREE.Box3().setFromObject(mesh);
+      if (bounds.isEmpty()) return;
+      const size = bounds.getSize(new THREE.Vector3());
+      if (Math.max(size.x, size.z) > 80 ||
+        (size.x < 0.02 && size.y < 0.02 && size.z < 0.02)) return;
+      seenMeshes.add(mesh);
+      items.push({
+        mesh,
+        label: label || 'Obstáculo',
+        bounds,
+        size,
+        worldFootprintPoints: null,
+        projectedFootprints: new Map()
+      });
+    });
+  });
+  normativeTrafficObstacleMeshCache = { updatedAt: now, items };
+  return items;
+}
+
+function normativeTrafficCenterLateralOffset(group, path, progress, state, pathData) {
+  if (!state || !Number.isFinite(state.x) || !Number.isFinite(state.z) ||
+    !Number.isFinite(state.headingRadians)) {
+    return null;
+  }
+  const centerPosition = vehicleCenterFromRearAxle(
+    state.x,
+    state.z,
+    state.headingRadians,
+    group.userData.rearAxleOffset?.x || 0,
+    group.userData.rearAxleOffset?.z || 0
+  );
+  const expectedDistance = progress * pathData.total;
+  const projectedDistance = projectPointToPathDistance(
+    path,
+    pathData.cumulative,
+    centerPosition.x,
+    centerPosition.z,
+    expectedDistance,
+    Math.max(6, (group.userData.dimensions?.length || 0) / 2 + 2),
+    false
+  );
+  if (!Number.isFinite(projectedDistance)) return null;
+  const sample = getPathSample(
+    path,
+    projectedDistance / pathData.total,
+    group.userData.curvatureProbeDistance
+  );
+  if (!sample) return null;
+  const normal = new THREE.Vector3(
+    -sample.tangent.z,
+    0,
+    sample.tangent.x
+  );
+  return (
+    (centerPosition.x - sample.position.x) * normal.x +
+    (centerPosition.z - sample.position.z) * normal.z
+  ) * trafficRoadOffsetToNormalSign();
+}
+
+function normativePavementEdgeSpeedLimit(
+  group,
+  path,
+  progress,
+  currentSpeedMps,
+  decelerationMps2
+) {
+  const pathData = pathSamplingCache.get(path);
+  const state = group.userData.steeredVehicleState;
+  const dimensions = group.userData.dimensions || {};
+  if (!pathData || !state || !Number.isFinite(state.headingRadians) ||
+    !Number.isFinite(dimensions.length) || !Number.isFinite(dimensions.width)) {
+    return null;
+  }
+
+  const direction = trafficMovementDirection(group);
+  const normalSign = trafficRoadOffsetToNormalSign();
+  const clearanceMarginMeters = 0.35;
+  const reactionTimeSeconds = 0.7;
+  const centerOffset = normativeTrafficCenterLateralOffset(
+    group,
+    path,
+    progress,
+    state,
+    pathData
+  );
+  if (!Number.isFinite(centerOffset)) return null;
+
+  const currentSample = getPathSample(
+    path,
+    progress,
+    group.userData.curvatureProbeDistance
+  );
+  const currentBounds = Number.isFinite(currentSample?.station)
+    ? getTrafficRoadBoundsAtStation(currentSample.station)
+    : null;
+  if (!currentBounds) return null;
+  const currentPlannedOffset = trafficLaneOffsetFor(group, currentBounds) *
+    direction * normalSign;
+  const lateralDeviation = centerOffset - currentPlannedOffset;
+  const currentEnvelope = vehicleSweptHalfEnvelopeMeters(
+    dimensions.length,
+    dimensions.width,
+    state.headingErrorRadians || 0
+  );
+  const lowerClearance = centerOffset - currentEnvelope - currentBounds.min;
+  const upperClearance = currentBounds.max - centerOffset - currentEnvelope;
+  const velocity = new THREE.Vector3(
+    currentSpeedMps * Math.sin(state.headingRadians) +
+      (state.lateralVelocityMps || 0) * Math.cos(state.headingRadians),
+    0,
+    currentSpeedMps * Math.cos(state.headingRadians) -
+      (state.lateralVelocityMps || 0) * Math.sin(state.headingRadians)
+  );
+  const routeNormal = new THREE.Vector3(
+    -currentSample.tangent.z,
+    0,
+    currentSample.tangent.x
+  ).multiplyScalar(normalSign);
+  const lateralVelocityTowardLowerEdge = Math.max(
+    0,
+    -velocity.dot(routeNormal)
+  );
+  const lateralVelocityTowardUpperEdge = Math.max(
+    0,
+    velocity.dot(routeNormal)
+  );
+  let speedLimitMps = Math.min(
+    lateralEdgeApproachSpeedLimit(
+      currentSpeedMps,
+      lowerClearance,
+      lateralVelocityTowardLowerEdge,
+      decelerationMps2,
+      reactionTimeSeconds,
+      clearanceMarginMeters
+    ),
+    lateralEdgeApproachSpeedLimit(
+      currentSpeedMps,
+      upperClearance,
+      lateralVelocityTowardUpperEdge,
+      decelerationMps2,
+      reactionTimeSeconds,
+      clearanceMarginMeters
+    )
+  );
+  let criticalStationMeters = currentSample.station;
+  let criticalClearanceMeters = Math.min(lowerClearance, upperClearance);
+
+  const lookaheadMeters = Math.max(
+    12,
+    currentSpeedMps * reactionTimeSeconds +
+      currentSpeedMps ** 2 / (2 * decelerationMps2) +
+      dimensions.length
+  );
+  const sampleStepMeters = Math.max(
+    1.5,
+    Math.min(3, dimensions.length / 5)
+  );
+  for (let distanceAhead = 0;
+    distanceAhead <= lookaheadMeters;
+    distanceAhead += sampleStepMeters) {
+    const centerProgress = trafficProgressAhead(
+      group,
+      progress,
+      distanceAhead
+    );
+    const centerSample = getPathSample(
+      path,
+      centerProgress,
+      group.userData.curvatureProbeDistance
+    );
+    const centerBounds = Number.isFinite(centerSample?.station)
+      ? getTrafficRoadBoundsAtStation(centerSample.station)
+      : null;
+    if (!centerSample || !centerBounds) continue;
+    const laneOffset = trafficLaneOffsetFor(group, centerBounds) *
+      direction * normalSign + lateralDeviation;
+    const footprint = sweptVehicleFootprintSamples(
+      dimensions.length,
+      dimensions.width,
+      centerSample.curvature * normalSign,
+      direction,
+      laneOffset,
+      Math.max(0.75, Math.min(1.5, dimensions.length / 8))
+    );
+    for (const point of footprint) {
+      let sectionProgress = centerProgress +
+        point.stationOffsetMeters / pathData.total;
+      if (group.userData.loop) {
+        sectionProgress = ((sectionProgress % 1) + 1) % 1;
+      }
+      const sectionSample = sectionProgress >= 0 && sectionProgress <= 1
+        ? getPathSample(
+          path,
+          sectionProgress,
+          group.userData.curvatureProbeDistance
+        )
+        : null;
+      const sectionBounds = Number.isFinite(sectionSample?.station)
+        ? getTrafficRoadBoundsAtStation(sectionSample.station)
+        : null;
+      if (!sectionBounds) continue;
+      const clearance = Math.min(
+        point.lateralOffsetMeters - sectionBounds.min,
+        sectionBounds.max - point.lateralOffsetMeters
+      );
+      if (clearance >= clearanceMarginMeters) continue;
+      const futureLimit = clearance <= 0
+        ? 0
+        : brakingSpeedLimit(
+          0,
+          Math.max(
+            0,
+            distanceAhead -
+              currentSpeedMps * reactionTimeSeconds -
+              clearanceMarginMeters
+          ),
+          decelerationMps2
+        );
+      if (futureLimit < speedLimitMps) {
+        speedLimitMps = futureLimit;
+        criticalStationMeters = sectionSample.station;
+        criticalClearanceMeters = clearance;
+      }
+    }
+  }
+
+  return Number.isFinite(speedLimitMps)
+    ? {
+      speedLimitMps,
+      stationMeters: criticalStationMeters,
+      clearanceMeters: criticalClearanceMeters
+    }
+    : null;
+}
+
+function normativeStaticObstacleSpeedLimit(
+  group,
+  path,
+  progress,
+  currentSpeedMps,
+  decelerationMps2
+) {
+  if ((group.userData.trafficTravelSign || 1) < 0) return null;
+  const pathData = pathSamplingCache.get(path);
+  const state = group.userData.steeredVehicleState;
+  const dimensions = group.userData.dimensions || {};
+  if (!pathData || !state || !Number.isFinite(state.x) ||
+    !Number.isFinite(state.z) || !Number.isFinite(dimensions.length) ||
+    !Number.isFinite(dimensions.width)) return null;
+
+  const direction = trafficMovementDirection(group);
+  const currentDistance = progress * pathData.total;
+  const centerPosition = vehicleCenterFromRearAxle(
+    state.x,
+    state.z,
+    state.headingRadians,
+    group.userData.rearAxleOffset?.x || 0,
+    group.userData.rearAxleOffset?.z || 0
+  );
+  const lookaheadMeters = Math.max(
+    20,
+    currentSpeedMps * 1.2 +
+      currentSpeedMps ** 2 / (2 * decelerationMps2) +
+      dimensions.length + 5
+  );
+  const lateralOffset = normativeTrafficCenterLateralOffset(
+    group,
+    path,
+    progress,
+    state,
+    pathData
+  );
+  if (!Number.isFinite(lateralOffset)) return null;
+  const currentSample = getPathSample(
+    path,
+    progress,
+    group.userData.curvatureProbeDistance
+  );
+  const currentBounds = Number.isFinite(currentSample?.station)
+    ? getTrafficRoadBoundsAtStation(currentSample.station)
+    : null;
+  const currentPlannedOffset = currentBounds
+    ? trafficLaneOffsetFor(group, currentBounds) * direction *
+      trafficRoadOffsetToNormalSign()
+    : lateralOffset;
+  const lateralDeviation = lateralOffset - currentPlannedOffset;
+  const vehicleHalfWidth = vehicleSweptHalfEnvelopeMeters(
+    dimensions.length,
+    dimensions.width,
+    state.headingErrorRadians || 0
+  );
+  let nearest = null;
+
+  normativeTrafficObstacleMeshes().forEach(obstacle => {
+    const center = obstacle.bounds.getCenter(new THREE.Vector3());
+    const maximumHorizontalRadius = Math.hypot(
+      obstacle.size.x / 2,
+      obstacle.size.z / 2
+    );
+    if (maximumHorizontalRadius > lookaheadMeters + dimensions.length + 5) return;
+    const deltaX = center.x - centerPosition.x;
+    const deltaZ = center.z - centerPosition.z;
+    if (deltaX ** 2 + deltaZ ** 2 >
+      (lookaheadMeters + maximumHorizontalRadius) ** 2) return;
+    const projectedDistance = projectPointToPathDistance(
+      path,
+      pathData.cumulative,
+      center.x,
+      center.z,
+      currentDistance,
+      lookaheadMeters + maximumHorizontalRadius,
+      false
+    );
+    if (!Number.isFinite(projectedDistance)) return;
+    let distanceAhead = (projectedDistance - currentDistance) * direction;
+    const obstacleHalfAlongFallback = maximumHorizontalRadius;
+    if (group.userData.loop && distanceAhead < -pathData.total / 2) {
+      distanceAhead += pathData.total;
+    }
+    if (distanceAhead < -obstacleHalfAlongFallback - dimensions.length / 2 ||
+      distanceAhead > lookaheadMeters + obstacleHalfAlongFallback) return;
+
+    const obstacleSample = getPathSample(
+      path,
+      projectedDistance / pathData.total,
+      group.userData.curvatureProbeDistance
+    );
+    if (!obstacleSample) return;
+    const tangent = obstacleSample.tangent;
+    const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
+    const normalSign = trafficRoadOffsetToNormalSign();
+    const headingBucket = Math.round(
+      Math.atan2(tangent.z, tangent.x) * 1800 / Math.PI
+    );
+    let footprint = obstacle.projectedFootprints.get(headingBucket);
+    if (!footprint) {
+      if (!obstacle.worldFootprintPoints) {
+        const mesh = obstacle.mesh;
+        const positions = mesh.geometry?.attributes?.position;
+        if (positions?.count > 0 && !mesh.isInstancedMesh) {
+          mesh.updateWorldMatrix(true, false);
+          obstacle.worldFootprintPoints =
+            new Float64Array(positions.count * 2);
+          const vertex = new THREE.Vector3();
+          for (let index = 0; index < positions.count; index++) {
+            vertex.fromBufferAttribute(positions, index)
+              .applyMatrix4(mesh.matrixWorld);
+            obstacle.worldFootprintPoints[index * 2] = vertex.x;
+            obstacle.worldFootprintPoints[index * 2 + 1] = vertex.z;
+          }
+        } else {
+          obstacle.worldFootprintPoints = new Float64Array(16);
+          let pointIndex = 0;
+          for (const x of [obstacle.bounds.min.x, obstacle.bounds.max.x]) {
+            for (const z of [obstacle.bounds.min.z, obstacle.bounds.max.z]) {
+              obstacle.worldFootprintPoints[pointIndex++] = x;
+              obstacle.worldFootprintPoints[pointIndex++] = z;
+            }
+          }
+        }
+      }
+      footprint = projectedObstacleFootprintBounds(
+        obstacle.worldFootprintPoints,
+        tangent.x,
+        tangent.z
+      );
+      if (obstacle.projectedFootprints.size >= 32) {
+        obstacle.projectedFootprints.clear();
+      }
+      obstacle.projectedFootprints.set(headingBucket, footprint);
+    }
+    const sampleAlong = obstacleSample.position.x * tangent.x +
+      obstacleSample.position.z * tangent.z;
+    const sampleLateral = obstacleSample.position.x * normal.x +
+      obstacleSample.position.z * normal.z;
+    const centerOffset =
+      (footprint.centerLateralMeters - sampleLateral) * normalSign;
+    distanceAhead +=
+      (footprint.centerAlongMeters - sampleAlong) * direction;
+    const obstacleBounds = Number.isFinite(obstacleSample.station)
+      ? getTrafficRoadBoundsAtStation(obstacleSample.station)
+      : null;
+    const predictedVehicleOffset = obstacleBounds
+      ? trafficLaneOffsetFor(group, obstacleBounds) * direction *
+        normalSign + lateralDeviation
+      : lateralOffset;
+    const halfAlong = footprint.halfAlongMeters;
+    const halfLateral = footprint.halfLateralMeters;
+    if (Math.abs(centerOffset - predictedVehicleOffset) >
+      halfLateral + vehicleHalfWidth + 0.35) return;
+    const roadY = obstacleSample.position.y;
+    if (obstacle.bounds.max.y < roadY + 0.05 ||
+      obstacle.bounds.min.y > roadY + (dimensions.height || 3)) return;
+
+    const obstacleName = obstacle.label;
+    const speedBump = isTrafficSpeedBumpName(obstacleName);
+    const gapToObstacle = distanceAhead - halfAlong -
+      dimensions.length / 2;
+    if (!speedBump && gapToObstacle < -0.5) {
+      nearest = {
+        speedLimitMps: 0,
+        obstacle,
+        distanceAhead: Math.max(0, distanceAhead),
+        speedBump: false
+      };
+      return;
+    }
+    const speedLimitMps = obstacleApproachSpeedLimit(
+      speedBump ? 10 / 3.6 : 0,
+      currentSpeedMps,
+      Math.max(0, distanceAhead),
+      dimensions.length,
+      halfAlong * 2,
+      0.7,
+      0.5,
+      decelerationMps2
+    );
+    if (!nearest || speedLimitMps < nearest.speedLimitMps) {
+      nearest = {
+        speedLimitMps,
+        obstacle,
+        distanceAhead: Math.max(0, distanceAhead),
+        speedBump
+      };
+    }
+  });
+  return nearest;
+}
+
+function getAlignmentRoadBoundsAtStation(station) {
+  if (!Number.isFinite(station)) return null;
+  const generatedRoadWidth = Number(corridorMesh?.userData?.markingData?.width);
+  if (!activeAlignment) {
+    return Number.isFinite(generatedRoadWidth) && generatedRoadWidth > 0
+      ? { station, min: -generatedRoadWidth / 2, max: generatedRoadWidth / 2 }
+      : null;
+  }
   let roadSections = trafficRoadBoundsCache.get(activeAlignment);
   if (!roadSections) {
     roadSections = analyzeTrafficRoadSections(
@@ -7760,7 +8704,6 @@ function getTrafficRoadBoundsAtStation(station) {
     trafficRoadBoundsCache.set(activeAlignment, roadSections);
   }
   if (!roadSections.length) {
-    const generatedRoadWidth = Number(corridorMesh?.userData?.markingData?.width);
     return Number.isFinite(generatedRoadWidth) && generatedRoadWidth > 0
       ? { station, min: -generatedRoadWidth / 2, max: generatedRoadWidth / 2 }
       : null;
@@ -7773,16 +8716,256 @@ function getTrafficRoadBoundsAtStation(station) {
     else high = middle;
   }
   const nextIndex = low;
-  if (nextIndex >= roadSections.length) return roadSections[roadSections.length - 1];
+  if (nextIndex >= roadSections.length) {
+    return roadSections[roadSections.length - 1];
+  }
   if (nextIndex === 0) return roadSections[0];
   const before = roadSections[nextIndex - 1];
   const after = roadSections[nextIndex];
   const span = after.station - before.station;
   const t = span > 0 ? THREE.MathUtils.clamp((station - before.station) / span, 0, 1) : 0;
   return {
+    station,
     min: THREE.MathUtils.lerp(before.min, after.min, t),
     max: THREE.MathUtils.lerp(before.max, after.max, t)
   };
+}
+
+function trafficRouteLateralOffsetAtStation(station) {
+  if (!selectedTrafficRoutePath || selectedTrafficRouteId === 'active-path') {
+    return 0;
+  }
+  const baseProgress = pathProgressAtStation(activePath, station);
+  const routeProgress = pathProgressAtStation(
+    selectedTrafficRoutePath,
+    station
+  );
+  if (!baseProgress || !routeProgress) return null;
+  const baseSample = getPathSample(activePath, baseProgress.progress, 2);
+  const routeSample = getPathSample(
+    selectedTrafficRoutePath,
+    routeProgress.progress,
+    2
+  );
+  if (!baseSample || !routeSample) return null;
+  const normal = new THREE.Vector3(
+    -baseSample.tangent.z,
+    0,
+    baseSample.tangent.x
+  );
+  return (
+    (routeSample.position.x - baseSample.position.x) * normal.x +
+    (routeSample.position.z - baseSample.position.z) * normal.z
+  ) * trafficRoadOffsetToNormalSign();
+}
+
+function getTrafficRoadBoundsAtStation(station) {
+  const bounds = getAlignmentRoadBoundsAtStation(station);
+  if (!bounds) return null;
+  const routeOffset = trafficRouteLateralOffsetAtStation(station);
+  if (!Number.isFinite(routeOffset)) return null;
+  return {
+    ...bounds,
+    min: bounds.min - routeOffset,
+    max: bounds.max - routeOffset
+  };
+}
+
+function trafficRouteLineCandidates() {
+  return [...importedAlignmentLines, ...importedFeatureLines]
+    .filter(line => Array.isArray(line.userData.trafficRoutePoints) &&
+      line.userData.trafficRoutePoints.length >= 2)
+    .map(line => ({
+      id: line.userData.trafficRouteId,
+      label: line.name,
+      points: line.userData.trafficRoutePoints
+    }));
+}
+
+function mapTrafficRoutePointsToAlignment(points) {
+  if (!Array.isArray(points) || points.length < 2) {
+    throw new RangeError('La ruta seleccionada necesita al menos dos vértices.');
+  }
+  const cleanPoints = points
+    .filter(point => Number.isFinite(point?.x) &&
+      Number.isFinite(point?.y) &&
+      Number.isFinite(point?.z))
+    .map(point => point.clone());
+  if (cleanPoints.length < 2) {
+    throw new RangeError('La ruta seleccionada no contiene coordenadas válidas.');
+  }
+
+  if (activePath.length < 2) {
+    let distance = 0;
+    return cleanPoints.map((point, index) => {
+      if (index > 0) distance += point.distanceTo(cleanPoints[index - 1]);
+      point.station = distance;
+      return point;
+    });
+  }
+
+  getPathSample(activePath, 0, 1);
+  const pathData = pathSamplingCache.get(activePath);
+  if (!pathData || pathData.total <= 0) {
+    throw new RangeError('No se pudo calcular la longitud del alineamiento activo.');
+  }
+  const routeDistances = [0];
+  for (let index = 1; index < cleanPoints.length; index++) {
+    routeDistances.push(
+      routeDistances[index - 1] + Math.hypot(
+        cleanPoints[index].x - cleanPoints[index - 1].x,
+        cleanPoints[index].z - cleanPoints[index - 1].z
+      )
+    );
+  }
+  const routeLength = routeDistances.at(-1);
+  if (!Number.isFinite(routeLength) || routeLength <= 0) {
+    throw new RangeError('La ruta seleccionada no tiene longitud horizontal válida.');
+  }
+  const firstProjection = projectPointToPathDistance(
+    activePath,
+    pathData.cumulative,
+    cleanPoints[0].x,
+    cleanPoints[0].z,
+    0,
+    pathData.total,
+    true
+  );
+  const lastProjection = projectPointToPathDistance(
+    activePath,
+    pathData.cumulative,
+    cleanPoints.at(-1).x,
+    cleanPoints.at(-1).z,
+    pathData.total,
+    pathData.total,
+    true
+  );
+  const followsAlignmentDirection = firstProjection <= lastProjection;
+  const mappedPoints = cleanPoints.map((point, index) => {
+    const routeFraction = routeDistances[index] / routeLength;
+    const approximateDistance = pathData.total *
+      (followsAlignmentDirection ? routeFraction : 1 - routeFraction);
+    const projectedDistance = projectPointToPathDistance(
+      activePath,
+      pathData.cumulative,
+      point.x,
+      point.z,
+      approximateDistance,
+      Math.max(10, pathData.total * 0.1),
+      true
+    );
+    const alignmentPosition = getPathPositionAtDistance(
+      activePath,
+      pathData,
+      projectedDistance
+    );
+    const station = Number.isFinite(alignmentPosition.station)
+      ? alignmentPosition.station
+      : projectedDistance;
+    point.station = station;
+    return point;
+  });
+
+  const stationDirection = Math.sign(
+    mappedPoints.at(-1).station - mappedPoints[0].station
+  );
+  if (stationDirection < 0) mappedPoints.reverse();
+  for (let index = 1; index < mappedPoints.length; index++) {
+    if (mappedPoints[index].station <= mappedPoints[index - 1].station) {
+      throw new RangeError(
+        'La ruta debe seguir el alineamiento en una sola dirección sin retrocesos.'
+      );
+    }
+  }
+  return mappedPoints;
+}
+
+function refreshTrafficRouteOptions() {
+  const selector = $('trafficRouteSelect');
+  if (!selector) return;
+  const candidates = trafficRouteLineCandidates();
+  const availableIds = new Set([
+    'active-path',
+    ...candidates.map(candidate => candidate.id)
+  ]);
+  if (!availableIds.has(selectedTrafficRouteId)) {
+    selectedTrafficRouteId = 'active-path';
+    selectedTrafficRoutePath = null;
+  } else if (selectedTrafficRouteId !== 'active-path') {
+    const candidate = candidates.find(item =>
+      item.id === selectedTrafficRouteId
+    );
+    try {
+      selectedTrafficRoutePath = mapTrafficRoutePointsToAlignment(
+        candidate.points
+      );
+    } catch (error) {
+      selectedTrafficRouteId = 'active-path';
+      selectedTrafficRoutePath = null;
+      setStatus(`No se pudo conservar la ruta de vehículos: ${error.message}`);
+    }
+  } else {
+    selectedTrafficRoutePath = null;
+  }
+
+  selector.replaceChildren();
+  const activeOption = document.createElement('option');
+  activeOption.value = 'active-path';
+  activeOption.textContent = activeAlignment?.name ||
+    'Alineamiento activo';
+  selector.append(activeOption);
+  candidates.forEach(candidate => {
+    const option = document.createElement('option');
+    option.value = candidate.id;
+    option.textContent = candidate.label;
+    selector.append(option);
+  });
+  selector.value = selectedTrafficRouteId;
+}
+
+function selectTrafficRoute(routeId) {
+  const selector = $('trafficRouteSelect');
+  if (!trafficPaused) {
+    selector.value = selectedTrafficRouteId;
+    setStatus('Pausa el tráfico antes de cambiar su ruta.');
+    return;
+  }
+  if (routeId === 'active-path') {
+    selectedTrafficRouteId = routeId;
+    selectedTrafficRoutePath = null;
+  } else {
+    const candidate = trafficRouteLineCandidates().find(item =>
+      item.id === routeId
+    );
+    if (!candidate) {
+      selector.value = selectedTrafficRouteId;
+      setStatus('La ruta seleccionada ya no está disponible.');
+      return;
+    }
+    try {
+      selectedTrafficRoutePath = mapTrafficRoutePointsToAlignment(
+        candidate.points
+      );
+      selectedTrafficRouteId = routeId;
+    } catch (error) {
+      selector.value = selectedTrafficRouteId;
+      setStatus(`No se pudo usar esa ruta: ${error.message}`);
+      return;
+    }
+  }
+  selector.value = selectedTrafficRouteId;
+  updateVehiclePlacementControls();
+  updateTrafficNormativeSummary(getTrafficRoutePath());
+  updateTrafficPassingBayHint();
+  if (trafficConfigs.length) {
+    createTraffic(getTrafficRoutePath()).catch(error => {
+      trafficBuildDiagnostic = `No se pudo crear el vehículo: ${error.message || error}`;
+      renderTrafficConfigList();
+      setStatus(trafficBuildDiagnostic);
+    });
+  }
+  const routeLabel = selector.selectedOptions[0]?.textContent || 'ruta';
+  setStatus(`Ruta de vehículos seleccionada: ${routeLabel}.`);
 }
 
 function updateTrafficPassingBayHint() {
@@ -7791,7 +8974,7 @@ function updateTrafficPassingBayHint() {
     delete group.userData.noPassingBayReportedPair;
   });
   let detectionStatus = 'Carga un alineamiento y agrega vehículos para analizar las zonas de cruce.';
-  if (activePath.length >= 2 && trafficVehicles.length) {
+  if (getTrafficRoutePath().length >= 2 && trafficVehicles.length) {
     const roadSections = activeAlignment
       ? trafficRoadBoundsCache.get(activeAlignment) || []
       : [];
@@ -7824,7 +9007,7 @@ function updateTrafficPassingBayHint() {
         }
       });
       detectionStatus = uniqueCenters.length
-        ? `Zonas candidatas verificadas: ${uniqueCenters.length} (según el vehículo más grande).`
+        ? `Zonas candidatas detectadas: ${uniqueCenters.length} (según el vehículo más grande).`
         : 'No se detectaron zonas aptas; revisa que las secciones transversales cubran el tramo.';
     }
   }
@@ -7886,7 +9069,7 @@ function trafficPassingBaySegmentsFor(group, other) {
 
 function retreatPathHasClearance(group, other, candidate, snapshots) {
   const currentSample = getPathSample(
-    activePath,
+    getTrafficRoutePath(),
     group.userData.progress,
     group.userData.curvatureProbeDistance
   );
@@ -7925,7 +9108,10 @@ function nearestTrafficPassingBayBehind(
         direction;
       if (reverseDistance < minimumReverseDistance ||
         reverseDistance > 100) return null;
-      const target = pathProgressAtStation(activePath, segment.centerStation);
+      const target = pathProgressAtStation(
+        getTrafficRoutePath(),
+        segment.centerStation
+      );
       if (group.userData.loop &&
         target?.progress < group.userData.configuredProgress - 1e-6) {
         return null;
@@ -7989,7 +9175,7 @@ function trafficHasNearbyOpposingVehicle(group) {
   const direction = trafficMovementDirection(group) *
     (group.userData.trafficTravelSign || 1);
   const ownSample = getPathSample(
-    activePath,
+    getTrafficRoutePath(),
     ownProgress,
     group.userData.curvatureProbeDistance
   );
@@ -8009,7 +9195,7 @@ function trafficHasNearbyOpposingVehicle(group) {
     const otherProgress = other.userData.progress;
     if (!Number.isFinite(otherProgress)) return false;
     const otherSample = getPathSample(
-      activePath,
+      getTrafficRoutePath(),
       otherProgress,
       other.userData.curvatureProbeDistance
     );
@@ -8035,38 +9221,42 @@ function trafficHasNearbyOpposingVehicle(group) {
 }
 
 function trafficLaneOffsetFor(group, roadBounds) {
-  const manualOffset = Number.isFinite(group.userData.lane)
-    ? group.userData.lane
-    : null;
-  const bounds = roadBounds
-    ? trafficLaneOffsetBounds(
-      roadBounds.min,
-      roadBounds.max,
-      (roadBounds.min + roadBounds.max) / 2,
-      group.userData.direction || 1,
-      trafficRoadOffsetToNormalSign(),
-      (Number.isFinite(group.userData.roadHalfWidth)
-        ? group.userData.roadHalfWidth
-        : (group.userData.dimensions?.width || 2) / 2) + 0.12
-    )
-    : null;
-  if (!roadBounds) return manualOffset ?? 0;
-  const roadWidth = roadBounds.max - roadBounds.min;
-  if (!Number.isFinite(roadWidth) || roadWidth <= 0) return manualOffset ?? 0;
   const direction = group.userData.direction || 1;
-  const normalSign = trafficRoadOffsetToNormalSign();
-  const requestedOffset = manualOffset === null
-    ? 0
-    : trafficLaneOffsetFromAxisMeters(
-      manualOffset,
-      (roadBounds.min + roadBounds.max) / 2,
-      direction,
-      normalSign
+  const hasRoadBounds = Boolean(
+    roadBounds &&
+    Number.isFinite(roadBounds.min) &&
+    Number.isFinite(roadBounds.max) &&
+    roadBounds.max > roadBounds.min
+  );
+  group.userData.assignedLaneAvailable = hasRoadBounds;
+  let axisOffset = Number.isFinite(group.userData.lane)
+    ? group.userData.lane
+    : 0;
+  if (!Number.isFinite(group.userData.lane) &&
+    hasRoadBounds) {
+    const evidence = trafficSectionEvidence();
+    const configuredLaneCount = resolveTrafficLaneCount(
+      trafficLaneLayout,
+      evidence.explicitLaneCount,
+      evidence.laneCountChanges
     );
-  return THREE.MathUtils.clamp(
-    requestedOffset,
-    bounds.min,
-    bounds.max
+    if (Number.isInteger(configuredLaneCount)) {
+      axisOffset = trafficAssignedLaneOffsetMeters(
+        roadBounds.min,
+        roadBounds.max,
+        configuredLaneCount,
+        direction
+      );
+    }
+  }
+  return trafficLateralOffsetForMode(
+    trafficSimulationMode,
+    trafficLaneOffsetFromAxisMeters(
+      axisOffset,
+      0,
+      direction,
+      trafficRoadOffsetToNormalSign()
+    )
   );
 }
 
@@ -8106,7 +9296,7 @@ function analyzeTrafficVehicleTurnFeasibility(path, group) {
       : null;
     const laneOffsetInTravelFrame = centerBounds
       ? trafficLaneOffsetFor(group, centerBounds)
-      : (group.userData.lane || 0);
+      : 0;
     const normalSign = trafficRoadOffsetToNormalSign();
     const laneOffsetMeters =
       laneOffsetInTravelFrame * direction * normalSign;
@@ -8178,17 +9368,7 @@ function analyzeTrafficVehicleTurnFeasibility(path, group) {
 }
 
 function trafficEffectiveLaneOffset(group, roadBounds) {
-  if (Number.isFinite(group.userData.retreatBayOffsetMeters)) {
-    return group.userData.retreatBayOffsetMeters;
-  }
-  const dynamicsLateralOffset = trafficSimulationMode === 'dynamic'
-    ? group.userData.vehicleDynamics?.lateralOffsetMeters || 0
-    : 0;
-  return effectiveTrafficLaneOffsetMeters(
-    trafficLaneOffsetFor(group, roadBounds),
-    group.userData.curveLaneOffsetMeters || 0,
-    dynamicsLateralOffset
-  );
+  return trafficLaneOffsetFor(group, roadBounds);
 }
 
 function updateTrafficVehicleLaneOffset(
@@ -8204,13 +9384,13 @@ function updateTrafficVehicleLaneOffset(
     !Number.isFinite(previousEffectiveOffsetOverride)) {
     return true;
   }
-  if (!['steered', 'manual-maneuver'].includes(trafficSimulationMode)) {
+  if (!trafficUsesSteeredVehicleState()) {
     group.userData.lane = laneOffsetMeters;
     return true;
   }
 
   const sample = getPathSample(
-    activePath,
+    getTrafficRoutePath(),
     group.userData.progress,
     group.userData.curvatureProbeDistance
   );
@@ -8244,7 +9424,7 @@ function updateTrafficVehicleLaneOffset(
 
 function trafficOccupiedLaneOffset(group, roadBounds) {
   const measuredOffset = group.userData.steeredVehicleState?.lateralOffsetMeters;
-  return ['steered', 'manual-maneuver'].includes(trafficSimulationMode) &&
+  return trafficUsesSteeredVehicleState() &&
     Number.isFinite(measuredOffset)
     ? measuredOffset
     : trafficEffectiveLaneOffset(group, roadBounds);
@@ -8252,35 +9432,55 @@ function trafficOccupiedLaneOffset(group, roadBounds) {
 
 function trafficRouteTargetAtProgress(group, progress) {
   const sample = getPathSample(
-    activePath,
+    getTrafficRoutePath(),
     progress,
     group.userData.curvatureProbeDistance
   );
   if (!sample) return null;
   const roadBounds = getTrafficRoadBoundsAtStation(sample.station);
-  let roadOffset = 0;
-  if (roadBounds) {
-    const vehicleHalfWidth = group.userData.roadHalfWidth + 0.12;
-    const minimumCenter = roadBounds.min + vehicleHalfWidth;
-    const maximumCenter = roadBounds.max - vehicleHalfWidth;
-    const asphaltCenter = (roadBounds.min + roadBounds.max) / 2;
-    roadOffset = minimumCenter <= maximumCenter
-      ? THREE.MathUtils.clamp(asphaltCenter, minimumCenter, maximumCenter)
-      : asphaltCenter;
-  }
   const routeNormal = new THREE.Vector3(
     -sample.tangent.z,
     0,
     sample.tangent.x
   ).normalize();
-  const normalOffset = roadOffset * trafficRoadOffsetToNormalSign() +
-    trafficMovementDirection(group) * trafficEffectiveLaneOffset(group, roadBounds);
+  const normalOffset = trafficMovementDirection(group) *
+    trafficEffectiveLaneOffset(group, roadBounds);
   return {
     sample,
     roadBounds,
     x: sample.position.x + routeNormal.x * normalOffset,
     z: sample.position.z + routeNormal.z * normalOffset
   };
+}
+
+function normativeTangentHorizon(group, path, progress, lookAheadDistance) {
+  const pathData = pathSamplingCache.get(path);
+  if (!pathData || pathData.total <= 0) return false;
+  const rearAxleDistance = Math.abs(group.userData.rearAxleOffset?.z || 0);
+  const horizonMeters = lookAheadDistance + rearAxleDistance + 4;
+  for (let distance = 0; distance <= horizonMeters; distance += 2) {
+    const sampleProgress = trafficProgressAhead(
+      group,
+      progress,
+      distance
+    );
+    const sample = getPathSample(
+      path,
+      sampleProgress,
+      group.userData.curvatureProbeDistance
+    );
+    if (!sample || Math.abs(sample.curvature) > 0.0015) return false;
+  }
+  return true;
+}
+
+function normativeLocalTangent(group, path, progress) {
+  const sample = getPathSample(
+    path,
+    progress,
+    group.userData.curvatureProbeDistance
+  );
+  return Boolean(sample && Math.abs(sample.curvature) <= 0.0015);
 }
 
 function trafficProgressAhead(group, progress, distanceMeters) {
@@ -8316,7 +9516,8 @@ function trafficRetreatDistanceMeters(group, retreatPlan) {
 }
 
 function trafficProgressAtSteeredPosition(group, state, referenceProgress) {
-  const pathData = pathSamplingCache.get(activePath);
+  const path = getTrafficRoutePath();
+  const pathData = pathSamplingCache.get(path);
   const pathLength = group.userData.pathLength;
   if (!pathData || !Number.isFinite(pathLength) || pathLength <= 0) {
     throw new RangeError('No se pudo proyectar el vehículo sobre el alineamiento activo.');
@@ -8331,7 +9532,7 @@ function trafficProgressAtSteeredPosition(group, state, referenceProgress) {
     (group.userData.dimensions?.length || 4) * 1.5
   );
   const projectionDistance = projectPointToPathDistance(
-    activePath,
+    path,
     pathData.cumulative,
     state.x,
     state.z,
@@ -8341,14 +9542,17 @@ function trafficProgressAtSteeredPosition(group, state, referenceProgress) {
   );
   if (!Number.isFinite(projectionDistance)) return null;
   const projectedPosition = getPathPositionAtDistance(
-    activePath,
+    path,
     pathData,
     projectionDistance
   );
   const maxLateralDistance = Math.max(
     3,
     (group.userData.dimensions?.width || 2) * 1.5
-  );
+  ) + Math.abs(trafficEffectiveLaneOffset(
+    group,
+    getTrafficRoadBoundsAtStation(projectedPosition.station)
+  ));
   if (Math.hypot(
     state.x - projectedPosition.position.x,
     state.z - projectedPosition.position.z
@@ -8436,7 +9640,7 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
     currentState,
     group.userData.progress
   ) ?? group.userData.progress;
-  const lookAheadDistance = retreating
+  let lookAheadDistance = retreating
     ? THREE.MathUtils.clamp(
       Math.max(wheelbaseMeters * 1.35, speedMps * 0.65),
       3,
@@ -8447,6 +9651,52 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
       12,
       32
     );
+  const normativeTangentEligible = trafficSimulationMode === 'normative' &&
+    !retreatPlan &&
+    !group.userData.automaticCurveManeuver &&
+    !retreating;
+  const routePath = getTrafficRoutePath();
+  const tangentLateralDamping = normativeTangentEligible &&
+    normativeLocalTangent(group, routePath, currentProgress);
+  const currentRouteSample = normativeTangentEligible
+    ? getPathSample(
+      routePath,
+      currentProgress,
+      group.userData.curvatureProbeDistance
+    )
+    : null;
+  const currentRoadBounds = Number.isFinite(currentRouteSample?.station)
+    ? getTrafficRoadBoundsAtStation(currentRouteSample.station)
+    : null;
+  const currentLaneOffset = currentRoadBounds
+    ? trafficLaneOffsetFor(group, currentRoadBounds)
+    : 0;
+  const lateralTrackingError = Number.isFinite(
+    currentState.lateralOffsetMeters
+  )
+    ? currentState.lateralOffsetMeters - currentLaneOffset
+    : 0;
+  if (normativeTangentEligible && currentRouteSample) {
+    lookAheadDistance = normativeSteeringLookAheadMeters(
+      lookAheadDistance,
+      currentRouteSample.curvature || 0,
+      lateralTrackingError
+    );
+  }
+  const tangentTracking = normativeTangentEligible &&
+    normativeTangentHorizon(
+      group,
+      routePath,
+      currentProgress,
+      Math.max(16, lookAheadDistance)
+    );
+  if (tangentTracking && Math.abs(lateralTrackingError) < 0.35) {
+    lookAheadDistance = THREE.MathUtils.clamp(
+      Math.max(wheelbaseMeters * 2.2, 18),
+      18,
+      32
+    );
+  }
   const rearAxleProgress = trafficRearAxleProgress(
     group,
     currentProgress
@@ -8460,6 +9710,29 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
     );
   const target = trafficRouteTargetAtProgress(group, targetProgress);
   let trajectoryTarget = target;
+  if (trafficSimulationMode === 'normative' &&
+    !retreating &&
+    !waitingInBay &&
+    trajectoryTarget &&
+    Number.isFinite(currentState.lateralOffsetMeters)) {
+    const routeNormal = new THREE.Vector3(
+      -trajectoryTarget.sample.tangent.z,
+      0,
+      trajectoryTarget.sample.tangent.x
+    ).normalize();
+    const correctionMeters = THREE.MathUtils.clamp(
+      -currentState.lateralOffsetMeters *
+        trafficMovementDirection(group) *
+        0.55,
+      -2.5,
+      2.5
+    );
+    trajectoryTarget = {
+      ...trajectoryTarget,
+      x: trajectoryTarget.x + routeNormal.x * correctionMeters,
+      z: trajectoryTarget.z + routeNormal.z * correctionMeters
+    };
+  }
   let retreatSteeringSign = null;
   if (retreating && trajectoryTarget?.roadBounds) {
     const maneuver = group.userData.automaticCurveManeuver;
@@ -8473,7 +9746,7 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
     const normalSign = trafficRoadOffsetToNormalSign();
     const movementDirection = trafficMovementDirection(group);
     const steeringReferenceSample = getPathSample(
-      activePath,
+      getTrafficRoutePath(),
       currentProgress,
       group.userData.curvatureProbeDistance
     );
@@ -8539,7 +9812,7 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
   }
   if (retreating) {
     const retreatReference = getPathSample(
-      activePath,
+      getTrafficRoutePath(),
       currentProgress,
       group.userData.curvatureProbeDistance
     );
@@ -8581,6 +9854,18 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
       };
     }
   }
+  const frictionCoefficient =
+    group.userData.dynamicsParameters.frictionCoefficient;
+  const lateralGripLimit = trafficSimulationMode === 'normative'
+    ? lateralGripLimitMps2(
+      frictionCoefficient,
+      group.userData.normativeLongitudinalDecelerationMps2 || 0
+    )
+    : null;
+  const effectiveFrictionCoefficient =
+    Number.isFinite(lateralGripLimit)
+      ? Math.max(0.05, lateralGripLimit / 9.81)
+      : frictionCoefficient;
   const nextState = trajectoryTarget
     ? stepRigidVehicleTrajectory(
       currentState,
@@ -8594,15 +9879,29 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
           group.userData.dynamicsParameters.maximumSteeringAngleRadians,
         steeringResponse: retreating
           ? group.userData.dynamicsParameters.steeringResponse
-          : Math.min(4.5, group.userData.dynamicsParameters.steeringResponse),
+          : tangentTracking
+            ? THREE.MathUtils.clamp(
+              group.userData.dynamicsParameters.steeringResponse * 1.35,
+              4.5,
+              6
+            )
+            : Math.min(4.5, group.userData.dynamicsParameters.steeringResponse),
+        ...(trafficSimulationMode === 'normative'
+          ? {
+            maximumSteeringRateRadiansPerSecond:
+              tangentTracking ? 0.65 : 0.55,
+            ...(tangentLateralDamping
+              ? { lateralVelocityPreviewGain: 2 }
+              : {})
+          }
+          : {}),
         massKg: group.userData.dynamicsParameters.massKg,
         yawInertiaKgM2: group.userData.dynamicsParameters.yawInertiaKgM2,
         rearAxleToCenterMeters: Math.abs(
           group.userData.rearAxleOffset?.z ||
           group.userData.dynamicsParameters.wheelbaseMeters * 0.45
         ),
-        frictionCoefficient:
-          group.userData.dynamicsParameters.frictionCoefficient,
+        frictionCoefficient: effectiveFrictionCoefficient,
         wheels: trafficRigidBodyWheels(group),
         ...(retreating && group.userData.automaticCurveManeuver
           ? {
@@ -8622,13 +9921,27 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
     currentProgress
   ) ?? currentProgress;
   const routeSample = getPathSample(
-    activePath,
+    getTrafficRoutePath(),
     nextProgress,
     group.userData.curvatureProbeDistance
   );
   if (!routeSample) {
     delete group.userData.trajectoryBodyEnvelopeDiagnostic;
     return { clearance: null };
+  }
+  const lateralAccelerationDemand = speedMps ** 2 *
+    Math.abs(routeSample.curvature || 0);
+  const normativeControlLoss = false;
+  group.userData.normativeControlLoss = normativeControlLoss;
+  if (normativeControlLoss) {
+    group.userData.normativeControlLossDiagnostic = {
+      stationMeters: routeSample.station,
+      speedKmh: Math.abs(speedMps) * 3.6,
+      lateralAccelerationDemandMps2: lateralAccelerationDemand,
+      lateralGripLimitMps2: lateralGripLimit
+    };
+  } else {
+    delete group.userData.normativeControlLossDiagnostic;
   }
 
   const direction = trafficMovementDirection(group);
@@ -8640,20 +9953,6 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
     Math.sin(nextState.headingRadians - desiredHeading),
     Math.cos(nextState.headingRadians - desiredHeading)
   );
-  const roadBounds = getTrafficRoadBoundsAtStation(routeSample.station);
-  if (!roadBounds) {
-    nextState.lateralOffsetMeters = null;
-    nextState.pavementClearanceMeters = null;
-    group.userData.progress = nextProgress;
-    group.userData.steeredVehicleState = nextState;
-    delete group.userData.trajectoryBodyEnvelopeDiagnostic;
-    delete group.userData.trajectorySafetyDiagnostic;
-    delete group.userData.trajectorySafetyStop;
-    delete group.userData.trajectorySafetyStopNotified;
-    group.userData.trajectoryStatus = 'unverified';
-    return { clearance: null };
-  }
-
   const routeNormal = new THREE.Vector3(
     -routeSample.tangent.z,
     0,
@@ -8666,10 +9965,26 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
     group.userData.rearAxleOffset?.x || 0,
     group.userData.rearAxleOffset?.z || 0
   );
-  const pavementOffset = (
+  const routeLateralOffsetMeters = (
     (bodyCenter.x - routeSample.position.x) * routeNormal.x +
     (bodyCenter.z - routeSample.position.z) * routeNormal.z
-  ) * trafficRoadOffsetToNormalSign();
+  ) / direction;
+  nextState.lateralOffsetMeters = routeLateralOffsetMeters;
+  const roadBounds = getTrafficRoadBoundsAtStation(routeSample.station);
+  if (!roadBounds) {
+    delete group.userData.trajectorySafetyStop;
+    delete group.userData.trajectorySafetyDiagnostic;
+    group.userData.trajectoryStatus = 'unverified';
+    if (trafficSimulationMode !== 'normative') {
+      nextState.lateralOffsetMeters = null;
+    }
+    group.userData.steeredVehicleState = nextState;
+    group.userData.progress = nextProgress;
+    return { clearance: null, blocked: false };
+  }
+
+  const pavementOffset = routeLateralOffsetMeters *
+    direction * trafficRoadOffsetToNormalSign();
   const dimensions = group.userData.dimensions;
   const bodyClearance = vehiclePavementClearanceMeters(
     pavementOffset,
@@ -8690,8 +10005,7 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
     : bodyClearance;
   const normalSign = trafficRoadOffsetToNormalSign();
   const roadCenter = (roadBounds.min + roadBounds.max) / 2;
-  const directionSign = trafficMovementDirection(group) * normalSign;
-  nextState.lateralOffsetMeters = (pavementOffset - roadCenter) / directionSign;
+  const directionSign = direction * normalSign;
   nextState.pavementClearanceMeters = clearance;
   nextState.bodyPavementClearanceMeters = bodyClearance;
   group.userData.trajectoryBodyEnvelopeDiagnostic = {
@@ -8704,13 +10018,16 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
     nextState.headingErrorRadians
   );
   const laneSide = Math.sign(
-    directionSign * trafficLaneOffsetFor(group, roadBounds)
-  );
-  const crossesRoadCenter = laneSide > 0
-    ? pavementOffset - halfEnvelope < roadCenter
-    : laneSide < 0
-      ? pavementOffset + halfEnvelope > roadCenter
-      : false;
+    (group.userData.direction || 1) * normalSign *
+      trafficLaneOffsetFor(group, roadBounds)
+  ) || 1;
+  const crossesRoadCenter = trafficLaneLayout !== '1' &&
+    vehicleCrossesAssignedLaneBoundary(
+      pavementOffset,
+      roadCenter,
+      laneSide,
+      halfEnvelope
+    );
   const pavementWidthMeters = roadBounds.max - roadBounds.min;
   const centerOffsetMeters = pavementOffset - roadCenter;
   const headingErrorDegrees = Math.abs(nextState.headingErrorRadians) * 180 / Math.PI;
@@ -8722,7 +10039,9 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
       currentState.pavementClearanceMeters,
       clearance
     );
-  if (clearance < -0.02 && !recoveringAutomaticReverse) {
+  if (trafficSimulationMode !== 'normative' &&
+    clearance < -0.02 &&
+    !recoveringAutomaticReverse) {
     group.userData.trajectorySafetyStop = true;
     group.userData.trajectorySafetyDiagnostic = {
       stationMeters: wheelAssessment?.criticalStationMeters ??
@@ -8743,10 +10062,11 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
         ? 'de ruedas'
         : 'de carrocería (sin datos de ruedas)';
       setStatus(
-        `${group.userData.trafficModelLabel || 'Vehículo'} se detuvo para no salir del pavimento en ${formatStation(wheelAssessment?.criticalStationMeters ?? routeSample.station)}. ` +
+        `${group.userData.trafficModelLabel || 'Vehículo'} se detuvo para no salir del pavimento en ` +
+        `${formatStation(wheelAssessment?.criticalStationMeters ?? routeSample.station)}. ` +
         `holgura ${clearanceBasis} ${clearance.toFixed(2)} m; holgura de carrocería ${bodyClearance.toFixed(2)} m; ` +
         `límites detectados ${roadBounds.min.toFixed(2)} a ${roadBounds.max.toFixed(2)} m ` +
-        `(ancho ${pavementWidthMeters.toFixed(2)} m); huella lateral ${ (halfEnvelope * 2).toFixed(2)} m; ` +
+        `(ancho ${pavementWidthMeters.toFixed(2)} m); huella lateral ${(halfEnvelope * 2).toFixed(2)} m; ` +
         `centro del vehículo ${centerOffsetMeters.toFixed(2)} m respecto del centro detectado; ` +
         `desvío de rumbo ${headingErrorDegrees.toFixed(1)}°.`
       );
@@ -8757,15 +10077,25 @@ function advanceSteeredVehicleTrajectory(group, speedMps, deltaSeconds) {
     };
     return { clearance, crossesRoadCenter, blocked: true };
   }
-  delete group.userData.trajectorySafetyDiagnostic;
+  const outsidePavement = clearance < -0.02 &&
+    !recoveringAutomaticReverse &&
+    !normativeControlLoss;
+  if (trafficSimulationMode === 'normative') {
+    delete group.userData.trajectorySafetyStop;
+    delete group.userData.trajectorySafetyDiagnostic;
+    delete group.userData.trajectoryBodyEnvelopeDiagnostic;
+    group.userData.trajectoryStatus = 'on-road';
+  } else {
+    delete group.userData.trajectorySafetyDiagnostic;
+    group.userData.trajectoryStatus = crossesRoadCenter
+      ? 'centerline-crossing'
+      : 'on-road';
+  }
   delete group.userData.trajectorySafetyStop;
   delete group.userData.trajectorySafetyStopNotified;
   group.userData.progress = nextProgress;
   group.userData.steeredVehicleState = nextState;
-  group.userData.trajectoryStatus = crossesRoadCenter
-    ? 'centerline-crossing'
-    : 'on-road';
-  return { clearance, crossesRoadCenter };
+  return { clearance, crossesRoadCenter, blocked: false };
 }
 
 function trafficHasCurvePriority(group, ownSnapshot, other, otherSnapshot) {
@@ -8786,7 +10116,7 @@ function trafficHasCurvePriority(group, ownSnapshot, other, otherSnapshot) {
 }
 
 function prepareTrafficRetreatPlans(snapshots) {
-  if (!['kinematic', 'assisted', 'steered'].includes(trafficSimulationMode)) return;
+  if (!trafficRetreatCapableMode()) return;
   const processedPairs = new Set();
   snapshots.forEach(ownSnapshot => {
     const group = ownSnapshot.group;
@@ -8940,7 +10270,7 @@ function updateTrafficRetreatPlanState(group, snapshots) {
       advanceStartProgress: group.userData.progress
     };
     const advanceSample = getPathSample(
-      activePath,
+      getTrafficRoutePath(),
       nextManeuver.advanceStartProgress,
       group.userData.curvatureProbeDistance
     );
@@ -8948,7 +10278,7 @@ function updateTrafficRetreatPlanState(group, snapshots) {
       ? maneuver.blockedStationMeters
       : advanceSample?.station;
     const criticalProgress = Number.isFinite(criticalStation)
-      ? pathProgressAtStation(activePath, criticalStation)?.progress
+        ? pathProgressAtStation(getTrafficRoutePath(), criticalStation)?.progress
       : null;
     const criticalIsAhead = Number.isFinite(criticalProgress) &&
       Number.isFinite(advanceSample?.station) &&
@@ -8972,7 +10302,7 @@ function updateTrafficRetreatPlanState(group, snapshots) {
     let returnSide = attemptNumber % 2 === 1 ? -1 : 1;
     const currentState = group.userData.steeredVehicleState;
     const currentRouteSample = getPathSample(
-      activePath,
+      getTrafficRoutePath(),
       group.userData.progress,
       group.userData.curvatureProbeDistance
     );
@@ -9076,7 +10406,7 @@ function trafficLateralEnvelopeWidth(group) {
   const length = group.userData.dimensions?.length || 4;
   const headingError = trafficSimulationMode === 'dynamic'
     ? group.userData.vehicleDynamics?.headingErrorRadians || 0
-    : trafficSimulationMode === 'steered'
+    : trafficUsesSteeredTrajectory()
       ? group.userData.steeredVehicleState?.headingErrorRadians || 0
       : 0;
   return 2 * vehicleSweptHalfEnvelopeMeters(
@@ -9156,7 +10486,7 @@ function trafficCurvePhaseAtProgress(group, progress, maximumDistanceMeters = 50
       -distance
     );
     const probeSample = getPathSample(
-      activePath,
+      getTrafficRoutePath(),
       probeProgress,
       group.userData.curvatureProbeDistance
     );
@@ -9181,7 +10511,7 @@ function trafficCurvePhaseAtProgress(group, progress, maximumDistanceMeters = 50
       distance
     );
     const probeSample = getPathSample(
-      activePath,
+      getTrafficRoutePath(),
       probeProgress,
       group.userData.curvatureProbeDistance
     );
@@ -9223,7 +10553,7 @@ function trafficCurvePhaseAtProgress(group, progress, maximumDistanceMeters = 50
   }
 
   const currentSample = getPathSample(
-    activePath,
+    getTrafficRoutePath(),
     progress,
     group.userData.curvatureProbeDistance
   );
@@ -9244,9 +10574,14 @@ function trafficCurvePhaseAtProgress(group, progress, maximumDistanceMeters = 50
 }
 
 function trafficCurveLaneCorrection(group, sample, roadBounds, deltaSeconds, snapshots) {
+  if (trafficSimulationMode === 'steered' || trafficSimulationMode === 'normative') {
+    delete group.userData.curveLaneOffsetMeters;
+    group.userData.curvePassingAvailable = false;
+    return 0;
+  }
   const baseLaneOffset = trafficLaneOffsetFor(group, roadBounds);
   let targetCorrection = 0;
-  if (['dynamic', 'steered'].includes(trafficSimulationMode) && roadBounds &&
+  if ((trafficSimulationMode === 'dynamic' || trafficUsesSteeredTrajectory()) && roadBounds &&
     Number.isFinite(sample.curvature)) {
     const wheelbase = Number.isFinite(
       group.userData.dynamicsParameters?.wheelbaseMeters
@@ -9266,7 +10601,7 @@ function trafficCurveLaneCorrection(group, sample, roadBounds, deltaSeconds, sna
       ? group.userData.configuredProgress
       : null;
     const steeringLimitAhead =
-      trafficSimulationMode === 'steered' &&
+      trafficUsesSteeredTrajectory() &&
       feasibility?.steeringLimitProgressIntervals?.some(interval => {
         const insideInterval = progress >= interval.startProgress &&
           progress <= interval.endProgress;
@@ -9289,7 +10624,7 @@ function trafficCurveLaneCorrection(group, sample, roadBounds, deltaSeconds, sna
     )
       ? (feasibility.envelopeLimitStationMeters - sample.station) * direction
       : null;
-    const envelopeLimitAhead = trafficSimulationMode === 'steered' &&
+    const envelopeLimitAhead = trafficUsesSteeredTrajectory() &&
       Number.isFinite(feasibility?.minimumClearanceMeters) &&
       feasibility.minimumClearanceMeters < -0.02 &&
       Number.isFinite(envelopeDistance) &&
@@ -9302,14 +10637,27 @@ function trafficCurveLaneCorrection(group, sample, roadBounds, deltaSeconds, sna
     )
       ? (bodyEnvelopeDiagnostic.stationMeters - sample.station) * direction
       : null;
-    const runtimeEnvelopeNeedsOpening = trafficSimulationMode === 'steered' &&
+    const runtimeEnvelopeNeedsOpening = trafficUsesSteeredTrajectory() &&
       Number.isFinite(bodyEnvelopeDiagnostic?.bodyClearanceMeters) &&
       bodyEnvelopeDiagnostic.bodyClearanceMeters < 0.25 &&
       Number.isFinite(runtimeEnvelopeDistance) &&
       runtimeEnvelopeDistance >= -(group.userData.dimensions?.length || 4) &&
       runtimeEnvelopeDistance <= anticipationDistance;
+    const currentSpeedMps = Number.isFinite(group.userData.simulationSpeedMps)
+      ? group.userData.simulationSpeedMps
+      : Math.max(0, group.userData.realSpeedKmh || 0) / 3.6;
+    const safeCurveSpeedMps = trafficSimulationMode === 'normative'
+      ? normativeTrafficSpeedAtProgress(
+        group,
+        getTrafficRoutePath(),
+        group.userData.progress
+      )
+      : null;
+    const brakingCompleted = trafficSimulationMode !== 'normative' ||
+      currentSpeedMps <= safeCurveSpeedMps + 0.1;
     const openingRequired = Boolean(
-      trafficSimulationMode === 'steered' &&
+      trafficUsesSteeredTrajectory() &&
+      brakingCompleted &&
       (steeringLimitAhead || envelopeLimitAhead ||
         runtimeEnvelopeNeedsOpening)
     );
@@ -9331,7 +10679,7 @@ function trafficCurveLaneCorrection(group, sample, roadBounds, deltaSeconds, sna
           distance
         );
         const futureSample = getPathSample(
-          activePath,
+          getTrafficRoutePath(),
           futureProgress,
           group.userData.curvatureProbeDistance
         );
@@ -9353,7 +10701,7 @@ function trafficCurveLaneCorrection(group, sample, roadBounds, deltaSeconds, sna
         }
       }
     }
-    let requestedOffset = trafficSimulationMode === 'steered'
+    let requestedOffset = trafficUsesSteeredTrajectory()
       ? curveOpeningOffsetMeters(
         wheelbase,
         curveOffsetCurvature,
@@ -9362,7 +10710,7 @@ function trafficCurveLaneCorrection(group, sample, roadBounds, deltaSeconds, sna
         openingRequired
       )
       : curveOutsideOffsetMeters(wheelbase, sample.curvature, direction);
-    if (trafficSimulationMode === 'steered' && openingRequired) {
+    if (trafficUsesSteeredTrajectory() && openingRequired) {
       const curvePhase = trafficCurvePhaseAtProgress(
         group,
         group.userData.progress
@@ -9383,7 +10731,7 @@ function trafficCurveLaneCorrection(group, sample, roadBounds, deltaSeconds, sna
       halfWidth
     );
     const dynamicLateralOffset = group.userData.vehicleDynamics?.lateralOffsetMeters || 0;
-    const steeredOffsetBounds = trafficSimulationMode === 'steered'
+    const steeredOffsetBounds = trafficUsesSteeredTrajectory()
       ? sweptVehicleLaneOffsetBounds(
         roadBounds.min,
         roadBounds.max,
@@ -9396,7 +10744,7 @@ function trafficCurveLaneCorrection(group, sample, roadBounds, deltaSeconds, sna
       )
       : null;
     let targetLaneOffset;
-    if (trafficSimulationMode === 'steered') {
+    if (trafficUsesSteeredTrajectory()) {
       const safeBounds = steeredOffsetBounds || offsetBounds;
       const maneuverLaneOffset =
         group.userData.automaticCurveManeuver?.stage === 'advance' &&
@@ -9418,73 +10766,92 @@ function trafficCurveLaneCorrection(group, sample, roadBounds, deltaSeconds, sna
         offsetBounds.max
       );
     }
-    const entersOpposingLane =
-      Math.sign(targetLaneOffset) !== Math.sign(baseLaneOffset) ||
-      Math.abs(targetLaneOffset) < halfWidth;
-    const source = Array.isArray(snapshots)
-      ? snapshots
-      : trafficVehicles.map(({ group: other }) => {
-        const otherSample = getPathSample(
-          activePath,
-          other.userData.progress,
-          other.userData.curvatureProbeDistance
-        );
-        const curvature = otherSample?.curvature || 0;
-        return {
-          group: other,
-          station: Number.isFinite(otherSample?.station)
-            ? otherSample.station
-            : other.userData.progress * other.userData.pathLength,
-          curvature,
-          inCurve: Math.abs(curvature) > 0.001,
-          priorityOrder: (other.userData.trafficConfigIndex || 0) * 1000000 +
-            (other.userData.trafficVehicleIndex || 0),
-          lateralEnvelopeWidth: trafficLateralEnvelopeWidth(other),
-          movementDirection: trafficMovementDirection(other),
-          speedMps: Math.max(0, other.userData.realSpeedKmh || 0) / 3.6
-        };
-      });
-    const ownSnapshot = source.find(snapshot => snapshot.group === group) || {
-      group,
-      station: sample.station,
-      movementDirection: direction,
-      speedMps: Math.max(0, group.userData.realSpeedKmh || 0) / 3.6
-    };
-    const opposingVehicles = source.filter(snapshot =>
-      snapshot.group !== group &&
-      snapshot.movementDirection !== direction
-    );
-    const hasClearance = opposingVehicles.every(opponent =>
-      trafficCanPassCurveOpponent(
-        group,
-        sample,
-        roadBounds,
-        targetLaneOffset,
-        opponent,
-        ownSnapshot,
-        entersOpposingLane
-      )
-    );
-    group.userData.curvePassingAvailable = hasClearance;
-    if (entersOpposingLane && !hasClearance) {
-      targetLaneOffset = trafficSimulationMode === 'steered'
-        ? baseLaneOffset
-        : Math.sign(baseLaneOffset) * halfWidth;
-    }
-    const effectiveOffsetBounds = trafficSimulationMode === 'steered' &&
+    const effectiveOffsetBounds = trafficUsesSteeredTrajectory() &&
       steeredOffsetBounds
       ? steeredOffsetBounds
       : offsetBounds;
-    targetLaneOffset = THREE.MathUtils.clamp(
-      targetLaneOffset,
-      effectiveOffsetBounds.min,
-      effectiveOffsetBounds.max
-    );
+    if (trafficSimulationMode === 'normative') {
+      group.userData.curvePassingAvailable = false;
+      const assignedLaneBounds = trafficAssignedLaneOffsetBounds(
+        effectiveOffsetBounds.min,
+        effectiveOffsetBounds.max,
+        1,
+        halfWidth
+      );
+      targetLaneOffset = assignedLaneBounds
+        ? THREE.MathUtils.clamp(
+          targetLaneOffset,
+          assignedLaneBounds.min,
+          assignedLaneBounds.max
+        )
+        : baseLaneOffset;
+    } else {
+      const entersOpposingLane =
+        Math.sign(targetLaneOffset) !== Math.sign(baseLaneOffset) ||
+        Math.abs(targetLaneOffset) < halfWidth;
+      const source = Array.isArray(snapshots)
+        ? snapshots
+        : trafficVehicles.map(({ group: other }) => {
+          const otherSample = getPathSample(
+            getTrafficRoutePath(),
+            other.userData.progress,
+            other.userData.curvatureProbeDistance
+          );
+          const curvature = otherSample?.curvature || 0;
+          return {
+            group: other,
+            station: Number.isFinite(otherSample?.station)
+              ? otherSample.station
+              : other.userData.progress * other.userData.pathLength,
+            curvature,
+            inCurve: Math.abs(curvature) > 0.001,
+            priorityOrder: (other.userData.trafficConfigIndex || 0) * 1000000 +
+              (other.userData.trafficVehicleIndex || 0),
+            lateralEnvelopeWidth: trafficLateralEnvelopeWidth(other),
+            movementDirection: trafficMovementDirection(other),
+            speedMps: Math.max(0, other.userData.realSpeedKmh || 0) / 3.6
+          };
+        });
+      const ownSnapshot = source.find(snapshot => snapshot.group === group) || {
+        group,
+        station: sample.station,
+        movementDirection: direction,
+        speedMps: Math.max(0, group.userData.realSpeedKmh || 0) / 3.6
+      };
+      const opposingVehicles = source.filter(snapshot =>
+        snapshot.group !== group &&
+        snapshot.movementDirection !== direction
+      );
+      const hasClearance = opposingVehicles.every(opponent =>
+        trafficCanPassCurveOpponent(
+          group,
+          sample,
+          roadBounds,
+          targetLaneOffset,
+          opponent,
+          ownSnapshot,
+          entersOpposingLane
+        )
+      );
+      group.userData.curvePassingAvailable = hasClearance;
+      if (entersOpposingLane && !hasClearance) {
+        targetLaneOffset = trafficSimulationMode === 'steered'
+          ? baseLaneOffset
+          : Math.sign(baseLaneOffset) * halfWidth;
+      }
+      targetLaneOffset = THREE.MathUtils.clamp(
+        targetLaneOffset,
+        effectiveOffsetBounds.min,
+        effectiveOffsetBounds.max
+      );
+    }
     targetCorrection = tangentSection
       ? 0
       : targetLaneOffset - baseLaneOffset - dynamicLateralOffset;
   } else {
-    group.userData.curvePassingAvailable = trafficSimulationMode !== 'dynamic';
+    group.userData.curvePassingAvailable =
+      trafficSimulationMode !== 'dynamic' &&
+      trafficSimulationMode !== 'normative';
   }
 
   const previousCorrection = Number.isFinite(group.userData.curveLaneOffsetMeters)
@@ -9596,7 +10963,19 @@ function getAlignmentNormativeSamples(path) {
 }
 
 function trafficSectionEvidence() {
-  const sections = (activeAlignment?.crossSections || [])
+  if (!activeAlignment) {
+    return {
+      sections: [],
+      pavementWidthMeters: null,
+      laneWidthMeters: null,
+      explicitLaneCount: null,
+      laneCountChanges: false
+    };
+  }
+  const crossSections = activeAlignment.crossSections || [];
+  const cached = trafficSectionEvidenceCache.get(crossSections);
+  if (cached) return cached;
+  const sections = crossSections
     .map(section => {
       if (!section || !Number.isFinite(section.station)) return null;
       const surfaces = (section.surfaces || []).map(surface => {
@@ -9658,7 +11037,7 @@ function trafficSectionEvidence() {
   });
   const rankedLaneCounts = Array.from(laneCountFrequencies.entries())
     .sort((first, second) => second[1] - first[1]);
-  return {
+  const evidence = {
     sections,
     pavementWidthMeters: median(sections.map(section => section.pavementWidth)),
     laneWidthMeters: median(sections.flatMap(section => section.laneWidths)),
@@ -9669,9 +11048,11 @@ function trafficSectionEvidence() {
       : null,
     laneCountChanges: rankedLaneCounts.length > 1
   };
+  trafficSectionEvidenceCache.set(crossSections, evidence);
+  return evidence;
 }
 
-function updateTrafficNormativeSummary(path = activePath) {
+function updateTrafficNormativeSummary(path = getTrafficRoutePath()) {
   const summary = $('trafficNormativeSummary');
   if (!summary) return;
   summary.dataset.status = 'unverified';
@@ -9719,9 +11100,28 @@ function updateTrafficNormativeSummary(path = activePath) {
   const speedDescription = speeds.length
     ? `Velocidad(es) de diseño leída(s) del alineamiento: ${speeds.map(speed => `${speed} km/h`).join(', ')}.`
     : 'Velocidad de diseño: no identificada en el alineamiento.';
-  const laneCountDescription = evidence.explicitLaneCount
-    ? `Carriles identificados por superficies: ${evidence.explicitLaneCount}${evidence.laneCountChanges ? ' (varían entre secciones)' : ''}.`
-    : 'Número de carriles: no identificable con certeza; las superficies no separan carriles por nombre.';
+  const configuredLaneCount = trafficLaneLayout === 'auto'
+    ? null
+    : Number(trafficLaneLayout);
+  const automaticLaneCount = trafficLaneLayout === 'auto'
+    ? resolveTrafficLaneCount(
+      trafficLaneLayout,
+      evidence.explicitLaneCount,
+      evidence.laneCountChanges
+    )
+    : null;
+  const appliedLaneCount = configuredLaneCount ?? automaticLaneCount;
+  const laneCountDescription = Number.isInteger(configuredLaneCount)
+    ? configuredLaneCount === 1
+      ? 'Configuración indicada por el usuario: 1 carril compartido para ambos sentidos.'
+      : `Configuración indicada por el usuario: ${configuredLaneCount} carriles totales (${configuredLaneCount / 2} por sentido).`
+    : Number.isInteger(automaticLaneCount)
+      ? `Autodetección aplicada: ${automaticLaneCount} carriles totales a partir de superficies nombradas como carril${automaticLaneCount === 1 ? '' : 'es'}.`
+      : evidence.laneCountChanges
+        ? 'Autodetección no concluyente: las superficies nombradas como carril varían entre secciones; se usa el eje de la ruta.'
+        : Number.isInteger(evidence.explicitLaneCount)
+          ? `Se detectaron ${evidence.explicitLaneCount} franjas nombradas como carril, pero no es una configuración compatible; se usa el eje de la ruta.`
+          : 'Autodetección sin evidencia suficiente de superficies de carril; se usa el eje de la ruta.';
   let laneWidthDescription = 'Ancho observado: no medible en secciones con superficies de pavimento identificables.';
   if (evidence.laneWidthMeters) {
     laneWidthDescription = `Ancho medio de superficie nombrada como carril: ${evidence.laneWidthMeters.toFixed(2)} m.`;
@@ -9730,6 +11130,23 @@ function updateTrafficNormativeSummary(path = activePath) {
   }
   if (evidence.pavementWidthMeters && evidence.explicitLaneCount) {
     laneWidthDescription += ` Promedio geométrico por carril: ${(evidence.pavementWidthMeters / evidence.explicitLaneCount).toFixed(2)} m (no separa bermas ni sobreanchos).`;
+  }
+  if (Number.isInteger(appliedLaneCount)) {
+    if (Number.isFinite(evidence.pavementWidthMeters)) {
+      const estimatedLaneWidth = evidence.pavementWidthMeters / appliedLaneCount;
+      laneWidthDescription += ` Con el número de carriles aplicado, el ancho medio estimado es ${estimatedLaneWidth.toFixed(2)} m por carril (reparto uniforme del pavimento; no distingue bermas, separadores ni sobreanchos).`;
+      if (Number.isInteger(configuredLaneCount) &&
+        evidence.explicitLaneCount &&
+        evidence.explicitLaneCount !== configuredLaneCount) {
+        laneWidthDescription += ` Las superficies nombradas como carril indican ${evidence.explicitLaneCount}; revisa la diferencia con la cantidad configurada.`;
+      }
+      if (standard?.id === 'dg-2018-paved' && appliedLaneCount > 1 &&
+        estimatedLaneWidth < Math.min(...standard.laneWidthsMeters) - 0.05) {
+        laneWidthDescription += ' La estimación está por debajo del menor ancho de referencia DG-2018; confirmar categoría y sección.';
+      }
+    } else {
+      laneWidthDescription += ' No hay ancho pavimentado medible para ubicar o verificar los carriles.';
+    }
   }
 
   const lines = [
@@ -9877,19 +11294,22 @@ function renderTrafficConfigList() {
       : config.colorLabel;
     const directionDescription = config.placement === 'end' ? ' hacia el inicio' : '';
     const designSpeed = getAlignmentDesignSpeedKmh();
-    const configuredSpeed = config.speedMode === 'custom' && Number.isFinite(config.speedKmh)
+    const configuredSpeed = (config.speedMode === 'custom' || config.speedMode === 'normative') &&
+      Number.isFinite(config.speedKmh)
       ? Math.min(180, config.speedKmh)
       : designSpeed;
     const designSpeedDescription =
       `${hasAlignmentDesignSpeed() ? 'diseño' : 'base'} ${designSpeed.toFixed(0)} km/h`;
     const speedDescription = config.speedMode === 'custom'
-      ?       `límite ${configuredSpeed.toFixed(0)} km/h (${designSpeedDescription})`
-      : designSpeedDescription;
+      ? `límite ${configuredSpeed.toFixed(0)} km/h (${designSpeedDescription})`
+      : config.speedMode === 'normative'
+        ? `normativa DG-2018 ${configuredSpeed.toFixed(0)} km/h (${designSpeedDescription})`
+        : designSpeedDescription;
     const individualSpeedCount = Object.keys(config.speedOverrides || {}).length;
     const individualSpeedDescription = individualSpeedCount
       ? `; ${individualSpeedCount} velocidad(es) individual(es)`
       : '';
-    description.textContent = `${config.count} × ${config.typeLabel} desde ${config.station.toFixed(2)} m${directionDescription}; separación ${config.spacing.toFixed(1)} m; velocidad ${speedDescription}${individualSpeedDescription}; color ${colorDescription}`;
+    description.textContent = `${config.count} × ${config.typeLabel} desde ${config.station.toFixed(2)} m${directionDescription}; separación eje a eje ${config.spacing.toFixed(1)} m; velocidad ${speedDescription}${individualSpeedDescription}; color ${colorDescription}`;
     const configuredGroups = trafficVehicles
       .filter(({ group }) => group.userData.trafficConfigIndex === index)
       .map(({ group }) => group);
@@ -10055,11 +11475,11 @@ function renderTrafficConfigList() {
       const before = trafficConfigs.map(item => ({ ...item }));
       trafficConfigs.splice(index, 1);
       renderTrafficConfigList();
-      createTraffic(activePath);
+      createTraffic(getTrafficRoutePath());
       pushSnapshotUndo('quitar tráfico', before, trafficConfigs, snapshot => {
         trafficConfigs = snapshot;
         renderTrafficConfigList();
-        createTraffic(activePath);
+        createTraffic(getTrafficRoutePath());
       });
     });
     row.append(description, remove);
@@ -10074,39 +11494,67 @@ function renderTrafficConfigList() {
   }
 }
 
+function trafficVehicleSpeedSettings() {
+  const selectValue = $('vehicleSpeedMode')?.value || 'design';
+  const normativeMatch = /^normative-(\d+(?:\.\d+)?)$/.exec(selectValue);
+  if (normativeMatch) {
+    return {
+      speedMode: 'normative',
+      speedKmh: THREE.MathUtils.clamp(
+        Number.parseFloat(normativeMatch[1]),
+        1,
+        180
+      )
+    };
+  }
+  if (selectValue === 'custom') {
+    return {
+      speedMode: 'custom',
+      speedKmh: Number.parseFloat($('vehicleSpeed')?.value)
+    };
+  }
+  return { speedMode: 'design', speedKmh: null };
+}
+
 function updateTrafficSpeedControls() {
   const designSpeed = getAlignmentDesignSpeedKmh();
   const designSpeedOption = $('vehicleSpeedMode').querySelector('option[value="design"]');
   const speedInput = $('vehicleSpeed');
-  const customMode = $('vehicleSpeedMode').value === 'custom';
+  const speedSettings = trafficVehicleSpeedSettings();
+  const customMode = speedSettings.speedMode === 'custom';
+  const normativeMode = speedSettings.speedMode === 'normative';
   const maxSpeed = 180;
   designSpeedOption.textContent = hasAlignmentDesignSpeed()
     ? `Velocidad de diseño (${designSpeed.toFixed(0)} km/h)`
     : `Base predeterminada (${designSpeed.toFixed(0)} km/h)`;
   speedInput.max = String(maxSpeed);
-  if (!speedInput.dataset.userSet || !Number.isFinite(Number(speedInput.value)) ||
-    Number(speedInput.value) > maxSpeed) {
+  if (customMode && (!speedInput.dataset.userSet ||
+    !Number.isFinite(Number(speedInput.value)) ||
+    Number(speedInput.value) > maxSpeed)) {
     speedInput.value = String(Math.min(maxSpeed, Math.max(1, Math.floor(designSpeed))));
   }
-  $('vehicleSpeedRow').hidden = !customMode;
-  $('vehicleSpeedHint').textContent = hasAlignmentDesignSpeed()
-    ? customMode
-      ? `Límite máximo manual: ${maxSpeed.toFixed(0)} km/h; en curvas y por seguridad puede reducirse.`
-      : `Por defecto usa ${designSpeed.toFixed(0)} km/h de diseño; la velocidad baja automáticamente en curvas.`
-    : customMode
-      ? `Sin velocidad de diseño: base ${designSpeed.toFixed(0)} km/h; límite manual máximo ${maxSpeed.toFixed(0)} km/h, reducible en curvas y por seguridad.`
-      : `Sin velocidad de diseño disponible; se usa una base de ${designSpeed.toFixed(0)} km/h.`;
+  if (normativeMode) speedInput.value = String(speedSettings.speedKmh);
+  $('vehicleSpeedRow').hidden = false;
+  $('vehicleSpeedHint').textContent = normativeMode
+    ? `Velocidad normativa DG-2018: ${speedSettings.speedKmh.toFixed(0)} km/h; en curvas puede reducirse según el radio y la seguridad.`
+    : hasAlignmentDesignSpeed()
+      ? customMode
+        ? `Límite máximo manual: ${maxSpeed.toFixed(0)} km/h; en curvas y por seguridad puede reducirse.`
+        : `Por defecto usa ${designSpeed.toFixed(0)} km/h de diseño; la velocidad baja automáticamente en curvas.`
+      : customMode
+        ? `Sin velocidad de diseño: base ${designSpeed.toFixed(0)} km/h; límite manual máximo ${maxSpeed.toFixed(0)} km/h, reducible en curvas y por seguridad.`
+        : `Sin velocidad de diseño disponible; se usa una base de ${designSpeed.toFixed(0)} km/h.`;
 }
 
 function updateTrafficDrivingMode() {
   const selector = $('trafficDrivingMode');
-  if (!['kinematic', 'assisted', 'dynamic', 'steered', 'manual-maneuver'].includes(selector.value)) {
+  if (!['kinematic', 'assisted', 'dynamic', 'steered', 'manual-maneuver', 'follow-axis'].includes(selector.value)) {
     selector.value = trafficSimulationMode;
     return;
   }
   if (!trafficPaused) {
     selector.value = trafficSimulationMode;
-    setStatus('Pausa el tráfico antes de cambiar el modelo de movimiento.');
+    setStatus('Pausa el tráfico antes de cambiar el modo de recorrido.');
     return;
   }
 
@@ -10120,19 +11568,34 @@ function updateTrafficDrivingMode() {
     delete group.userData.trajectorySafetyStop;
     delete group.userData.trajectorySafetyStopNotified;
     delete group.userData.trajectoryBodyEnvelopeDiagnostic;
+    delete group.userData.normativeControlLoss;
+    delete group.userData.normativeControlLossDiagnostic;
+    delete group.userData.normativeSpeedExceeded;
+    delete group.userData.normativeDesignSpeedKmh;
+    group.userData.normativeLongitudinalDecelerationMps2 = 0;
     group.userData.trafficTravelSign = 1;
     if (trafficSimulationMode === 'dynamic') {
       group.userData.vehicleDynamics = createVehicleDynamicsState();
     }
-    if (trafficSimulationMode === 'steered' || trafficSimulationMode === 'manual-maneuver') {
+    if (trafficUsesSteeredVehicleState()) {
       const rearAxleOffset = group.userData.rearAxleOffset || { x: 0, z: 0 };
-      const rearAxleWorldPosition = new THREE.Vector3(
-        rearAxleOffset.x,
-        0,
-        rearAxleOffset.z
-      )
-        .applyAxisAngle(new THREE.Vector3(0, 1, 0), group.rotation.y)
-        .add(group.position);
+      const rearAxleProgress = trafficRearAxleProgress(
+        group,
+        group.userData.progress
+      );
+      const routeTarget = trafficSimulationMode === 'steered' ||
+        trafficSimulationMode === 'normative'
+        ? trafficRouteTargetAtProgress(group, rearAxleProgress)
+        : null;
+      const rearAxleWorldPosition = routeTarget
+        ? new THREE.Vector3(routeTarget.x, 0, routeTarget.z)
+        : new THREE.Vector3(
+          rearAxleOffset.x,
+          0,
+          rearAxleOffset.z
+        )
+          .applyAxisAngle(new THREE.Vector3(0, 1, 0), group.rotation.y)
+          .add(group.position);
       group.userData.steeredVehicleState = initializeSteeredVehicleWheelAngle(
         group,
         createSteeredVehicleState(
@@ -10146,9 +11609,17 @@ function updateTrafficDrivingMode() {
       delete group.userData.steeredVehicleState;
       delete group.userData.trajectoryStatus;
     }
-    const speedMps = trafficSimulationMode !== 'kinematic'
-      ? 0
-      : trafficSpeedAtProgress(group, activePath, group.userData.progress);
+    const kinematicSpeedMps = ['kinematic', 'follow-axis'].includes(trafficSimulationMode)
+      ? trafficSpeedAtProgress(
+        group,
+        getTrafficRoutePath(),
+        group.userData.progress
+      )
+      : 0;
+    const speedMps = initialTrafficSpeedMps(
+      trafficSimulationMode,
+      kinematicSpeedMps
+    );
     group.userData.simulationSpeedMps = speedMps;
     group.userData.realSpeedKmh = speedMps * 3.6;
     group.userData.speed = group.userData.pathLength > 0
@@ -10162,9 +11633,10 @@ function updateTrafficDrivingMode() {
   if (followedVehicle) updateActiveVehicleInfo(followedVehicle);
   const modeStatus = {
     kinematic: 'Movimiento directo activado con cambios progresivos de velocidad.',
-    assisted: 'Conducción gradual activada; usa zonas de cruce verificadas cuando sea necesario ceder el paso.',
+    'follow-axis': 'Seguir Eje activado: los vehículos arrancarán desde 0 y acelerarán gradualmente sobre la ruta seleccionada.',
+    assisted: 'Conducción gradual activada; busca una zona de cruce apta cuando sea necesario ceder el paso.',
     dynamic: 'Dinámica vehicular experimental activada: respuesta lateral y de guiñada simplificada.',
-    steered: 'Trayectoria por dirección activada; ante un encuentro sin paso, busca una plazoleta verificada para retroceder.',
+    steered: 'Modo de recorrido por el eje activado; ante un encuentro sin paso, busca una plazoleta apta para retroceder.',
     'manual-maneuver': 'Prueba manual activada: W/S avanza o retrocede y A/D controla el giro.'
   };
   document.body.classList.toggle(
@@ -10190,14 +11662,12 @@ function getPathStationRange(path) {
 
 function updateVehiclePlacementControls() {
   const placement = $('vehiclePlacement').value;
-  const range = getPathStationRange(activePath);
+  const range = getPathStationRange(getTrafficRoutePath());
   const stationInput = $('vehicleStation');
   $('vehicleStationRow').hidden = false;
   $('vehicleStationLabel').textContent = placement === 'end'
     ? 'Progresiva inicial (m, desde el final)'
-    : placement === 'start'
-      ? 'Progresiva inicial (m, desde el principio)'
-      : 'Progresiva inicial (m)';
+    : 'Progresiva inicial (m, desde el principio)';
   if (stationInput.dataset.userSet === 'true') return;
   const station = placement === 'end'
     ? range?.endStation
@@ -10235,8 +11705,8 @@ function renderVehiclePlacementOffsetInputs() {
     const row = document.createElement('div');
     row.className = 'vehicle-offset-row';
     [
-      { axis: 'height', label: 'Ajuste vertical (m)', min: -20, max: 20 },
-      { axis: 'lane', label: 'Desplazamiento lateral (m)', min: -50, max: 50 }
+      { axis: 'height', label: 'Ajuste vertical desde la rasante (m)', min: -20, max: 20 },
+      { axis: 'lane', label: 'Desplazamiento horizontal desde el eje (m)', min: -50, max: 50 }
     ].forEach(({ axis, label: labelText, min, max }) => {
       const label = document.createElement('label');
       label.textContent = labelText;
@@ -10246,7 +11716,7 @@ function renderVehiclePlacementOffsetInputs() {
       input.max = String(max);
       input.step = '0.01';
       input.value = vehiclePlacementDrafts[index][axis];
-      if (axis === 'lane') input.placeholder = 'Automático';
+      if (axis === 'lane') input.placeholder = '0 / eje';
       input.dataset.offsetAxis = axis;
       input.setAttribute('aria-label', `${labelText} del vehículo ${index + 1}`);
       label.append(input);
@@ -10261,11 +11731,14 @@ function renderVehiclePlacementOffsetInputs() {
 function addTrafficConfig() {
   const type = $('vehicleType').value;
   const placement = $('vehiclePlacement').value;
-  const speedMode = $('vehicleSpeedMode').value;
+  const speedSettings = trafficVehicleSpeedSettings();
+  const speedMode = speedSettings.speedMode;
   const cockpitSide = $('vehicleCockpitSide')?.value === 'right'
     ? 'right'
     : 'left';
-  const speedKmh = Number.parseFloat($('vehicleSpeed').value);
+  const speedKmh = Number.isFinite(speedSettings.speedKmh)
+    ? speedSettings.speedKmh
+    : null;
   const designSpeedKmh = getAlignmentDesignSpeedKmh();
   const maxConfiguredSpeedKmh = 180;
   const selectedColor = $('vehicleColor').value;
@@ -10283,19 +11756,19 @@ function addTrafficConfig() {
   }));
   const color = selectedColor === 'default' ? null : Number.parseInt(selectedColor.slice(1), 16);
   const spec = trafficVehicleSpecs[type];
-  if (!['design', 'custom'].includes(speedMode)) {
-    setStatus('Selecciona una velocidad de diseño o un límite personalizado válido.');
+  if (!['design', 'custom', 'normative'].includes(speedMode)) {
+    setStatus('Selecciona una velocidad de diseño, normativa o un límite personalizado válido.');
     return;
   }
-  if (speedMode === 'custom' &&
+  if ((speedMode === 'custom' || speedMode === 'normative') &&
     (!Number.isFinite(speedKmh) || speedKmh < 1 || speedKmh > maxConfiguredSpeedKmh)) {
-    setStatus(`El límite manual debe estar entre 1 y ${maxConfiguredSpeedKmh.toFixed(0)} km/h.`);
+    setStatus(`La velocidad configurada debe estar entre 1 y ${maxConfiguredSpeedKmh.toFixed(0)} km/h.`);
     return;
   }
   if (!spec || !selectedColorLabel ||
     (selectedColor !== 'default' && !/^#[0-9a-f]{6}$/i.test(selectedColor)) ||
     !Number.isInteger(count) || count < 1 || count > 30 ||
-    !['custom', 'start', 'end'].includes(placement) ||
+    !['start', 'end'].includes(placement) ||
     !Number.isFinite(requestedStation) ||
     !Number.isFinite(spacing) || spacing < 1 || spacing > 500) {
     setStatus('Indica un tipo y color válidos, una progresiva, una separación entre 1 y 500 m y una cantidad entre 1 y 30.');
@@ -10310,10 +11783,10 @@ function addTrafficConfig() {
     (offset.lane !== null &&
       (!Number.isFinite(offset.lane) || offset.lane < -50 || offset.lane > 50))
   )) {
-    setStatus('Define para cada vehículo una altura entre -20 y 20 m y, si lo deseas, un desplazamiento lateral absoluto entre -50 y 50 m.');
+    setStatus('Define para cada vehículo una altura entre -20 y 20 m y, si lo deseas, un desplazamiento lateral desde el eje seleccionado entre -50 y 50 m.');
     return;
   }
-  const stationRange = getPathStationRange(activePath);
+  const stationRange = getPathStationRange(getTrafficRoutePath());
   if (!stationRange) {
     setStatus('Carga un alineamiento válido antes de distribuir vehículos.');
     return;
@@ -10333,7 +11806,7 @@ function addTrafficConfig() {
     setStatus('No hay longitud suficiente en el alineamiento para ubicar todos los vehículos desde el final.');
     return;
   }
-  const start = pathProgressAtStation(activePath, station);
+  const start = pathProgressAtStation(getTrafficRoutePath(), station);
   if (!start) {
     setStatus('La progresiva debe estar dentro del rango del alineamiento cargado.');
     return;
@@ -10360,7 +11833,7 @@ function addTrafficConfig() {
     station,
     spacing,
     speedMode,
-    speedKmh: speedMode === 'custom' ? speedKmh : null,
+    speedKmh: speedMode === 'design' ? null : speedKmh,
     color,
     colorLabel: selectedColorLabel,
     heightOffsets,
@@ -10369,7 +11842,7 @@ function addTrafficConfig() {
     speedOverrides: {}
   });
   renderTrafficConfigList();
-  createTraffic(activePath).catch(error => {
+  createTraffic(getTrafficRoutePath()).catch(error => {
     trafficBuildDiagnostic = `No se pudo crear el vehículo: ${error.message || error}`;
     renderTrafficConfigList();
     setStatus(trafficBuildDiagnostic);
@@ -10377,7 +11850,7 @@ function addTrafficConfig() {
   pushSnapshotUndo('agregar tráfico', before, trafficConfigs, snapshot => {
     trafficConfigs = snapshot;
     renderTrafficConfigList();
-    createTraffic(activePath);
+    createTraffic(getTrafficRoutePath());
   });
 }
 
@@ -10656,11 +12129,16 @@ async function createTraffic(path) {
       group.userData.maximumAccelerationMps2 =
         spec.dimensions.length >= 8 ? 0.9 : 1.8;
       group.userData.comfortableDecelerationMps2 = 2.5;
+      group.userData.normativeDecelerationMps2 =
+        spec.dimensions.length >= 8 ? 2.0 : 3.0;
       group.userData.trafficTravelSign = 1;
-      group.userData.simulationSpeedMps =
-        trafficSimulationMode !== 'kinematic'
-          ? 0
-          : trafficSpeedAtProgress(group, path, progress.progress);
+      const kinematicSpeedMps = ['kinematic', 'follow-axis'].includes(trafficSimulationMode)
+        ? trafficSpeedAtProgress(group, path, progress.progress)
+        : 0;
+      group.userData.simulationSpeedMps = initialTrafficSpeedMps(
+        trafficSimulationMode,
+        kinematicSpeedMps
+      );
       group.userData.speed = routeLength > 0
         ? group.userData.simulationSpeedMps / routeLength * direction
         : 0;
@@ -10744,12 +12222,225 @@ function getRoadSurfaceHeight(x, z, fallbackY) {
   return Number.isFinite(corridorHeight) ? corridorHeight : fallbackY;
 }
 
+function sampleAnalyticRoadHeight(x, z) {
+  const alignment = activeAlignment;
+  if (!alignment?.crossSections?.length || !activePath || activePath.length < 2) {
+    return null;
+  }
+  let pathData = pathSamplingCache.get(activePath);
+  if (!pathData) {
+    getPathSample(activePath, 0, 1);
+    pathData = pathSamplingCache.get(activePath);
+  }
+  if (!pathData || pathData.total <= 0) return null;
+  let distance;
+  try {
+    distance = projectPointToPathDistance(
+      activePath,
+      pathData.cumulative,
+      x,
+      z,
+      0,
+      pathData.total
+    );
+  } catch {
+    return null;
+  }
+  const sample = getPathPositionAtDistance(activePath, pathData, distance);
+  if (!sample || !Number.isFinite(sample.station)) return null;
+  const tangent = sample.tangent;
+  const horizontalLength = Math.hypot(tangent.x, tangent.z);
+  if (horizontalLength <= 1e-9) return null;
+  const rightX = -tangent.z / horizontalLength;
+  const rightZ = tangent.x / horizontalLength;
+  const offset = (x - sample.position.x) * rightX + (z - sample.position.z) * rightZ;
+  const origin = modelOrigin || alignmentModelOrigin(alignment);
+  const designElevation = roadSurfaceElevationAt(alignment, sample.station, offset, 'strict') ??
+    roadSurfaceElevationAt(alignment, sample.station, offset, 'strict', true) ??
+    roadSurfaceElevationAt(alignment, sample.station, offset, 'broad');
+  if (!Number.isFinite(designElevation)) return null;
+  return (designElevation - origin.elevation) * CONFIG.vertExag;
+}
+
+function getVehicleRoadSurfaceHeight(x, z, fallbackY) {
+  const analyticHeight = sampleAnalyticRoadHeight(x, z);
+  return Number.isFinite(analyticHeight)
+    ? analyticHeight
+    : getRoadSurfaceHeight(x, z, fallbackY);
+}
+
+function getGuardrailBaseHeight(x, z, fallbackY, reference = 'auto') {
+  if (reference === 'corridor') {
+    return getRoadSurfaceHeight(x, z, fallbackY);
+  }
+  if (reference === 'profile') {
+    if (!activeAlignment || !activePath?.length) return fallbackY;
+    const hasProfile = activeAlignment.corridorReferenceProfile?.points?.length ||
+      activeAlignment.externalProfile?.points?.length ||
+      activeAlignment.profiles?.some(profile => profile?.points?.length);
+    if (!hasProfile) return fallbackY;
+    let pathData = pathSamplingCache.get(activePath);
+    if (!pathData) {
+      getPathSample(activePath, 0, 1);
+      pathData = pathSamplingCache.get(activePath);
+    }
+    if (!pathData || pathData.total <= 0) return fallbackY;
+    let distance;
+    try {
+      distance = projectPointToPathDistance(
+        activePath,
+        pathData.cumulative,
+        x,
+        z,
+        0,
+        pathData.total
+      );
+    } catch {
+      return fallbackY;
+    }
+    const sample = getPathPositionAtDistance(activePath, pathData, distance);
+    if (!sample || !Number.isFinite(sample.station)) return fallbackY;
+    const profileHeight = guardrailProfileSceneHeightAtStation(sample.station);
+    return Number.isFinite(profileHeight) ? profileHeight : fallbackY;
+  }
+  const analyticHeight = sampleAnalyticRoadHeight(x, z);
+  if (Number.isFinite(analyticHeight)) return analyticHeight;
+  return getRoadSurfaceHeight(x, z, fallbackY);
+}
+
+function guardrailProfileSceneHeightAtStation(station) {
+  if (!activeAlignment || !Number.isFinite(station)) return null;
+  const elevation = profileElevationAt(activeAlignment, station);
+  if (!Number.isFinite(elevation)) return null;
+  const origin = modelOrigin || alignmentModelOrigin(activeAlignment);
+  return (elevation - origin.elevation) * CONFIG.vertExag;
+}
+
+function populateGuardrailProfileReferences() {
+  const alignment = activeAlignment;
+  const alignmentName = (alignment?.name || '').trim();
+  const profileCandidates = [
+    alignment?.externalProfile,
+    ...(alignment?.profiles || []),
+    ...(importedCorridorProfiles || []).filter(profile => {
+      const name = (profile?.name || '').trim();
+      if (!alignmentName || !name) return false;
+      return name === alignmentName ||
+        name.startsWith(`${alignmentName} - `) ||
+        name.startsWith(`${alignmentName} · `) ||
+        (alignment?.profiles || []).some(candidate =>
+          candidate?.name && name.endsWith(` - ${candidate.name}`)
+        );
+    })
+  ];
+  const profiles = [];
+  const profileNames = new Set();
+  profileCandidates.forEach(profile => {
+    if (!profile?.points?.length || profile.points.length < 2 ||
+      typeof profile.name !== 'string' || !profile.name || profileNames.has(profile.name)) return;
+    profileNames.add(profile.name);
+    profiles.push(profile);
+  });
+  const selectedProfile = alignment?.corridorReferenceProfile?.name ||
+    alignment?.externalProfile?.name ||
+    '';
+  [$('barandaProfileReference'), $('selectedBarandaProfileReference')].forEach(select => {
+    if (!select) return;
+    select.replaceChildren();
+    const automatic = document.createElement('option');
+    automatic.value = '';
+    automatic.textContent = 'Perfil automático';
+    select.append(automatic);
+    profiles.forEach(profile => {
+      const option = document.createElement('option');
+      option.value = profile.name;
+      option.textContent = profile.name;
+      select.append(option);
+    });
+    select.value = profiles.some(profile => profile.name === selectedProfile)
+      ? selectedProfile
+      : '';
+  });
+  const hasProfiles = profiles.length > 0;
+  if ($('barandaProfileRow')) {
+    $('barandaProfileRow').hidden =
+      !hasProfiles || $('barandaVerticalReference')?.value !== 'profile';
+  }
+}
+
+function populateBarandaAlignmentReferences() {
+  const select = $('barandaAlignmentReference');
+  if (!select) return;
+  const current = select.value;
+  select.replaceChildren();
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = 'Seleccione un alineamiento';
+  select.append(placeholder);
+  corridorBaselines.forEach(record => {
+    if (!record?.alignment) return;
+    const option = document.createElement('option');
+    option.value = record.key;
+    option.textContent = record.alignment.name || record.key;
+    select.append(option);
+  });
+  if (activeElementBaselineKey &&
+    corridorBaselines.some(record => record.key === activeElementBaselineKey)) {
+    select.value = activeElementBaselineKey;
+  } else if (corridorBaselines.some(record => record.key === current)) {
+    select.value = current;
+  }
+  populateGuardrailProfileReferences();
+}
+
+function syncBarandaSelectedAlignment() {
+  const select = $('barandaAlignmentReference');
+  if (!select) return;
+  const record = corridorBaselines.find(item => item.key === select.value);
+  if (!record) return;
+  if (record.key !== activeElementBaselineKey || record.alignment !== activeAlignment) {
+    selectCorridorBaseline(record, { announce: false });
+  }
+  const range = getPathStationRange(alignmentToPoints(record.alignment, CONFIG.vertExag,
+    modelOrigin || record.origin || alignmentModelOrigin(record.alignment)));
+  if (range) {
+    if ($('barandaStart').dataset.userSet !== 'true') {
+      $('barandaStart').value = range.startStation.toFixed(2);
+    }
+    if ($('barandaEnd').dataset.userSet !== 'true') {
+      $('barandaEnd').value = range.endStation.toFixed(2);
+    }
+  }
+  populateGuardrailProfileReferences();
+}
+
+function guardrailProfileByName(profileName) {
+  if (!activeAlignment || !profileName) return null;
+  if (activeAlignment.externalProfile?.name === profileName &&
+    activeAlignment.externalProfile.points?.length >= 2) {
+    return activeAlignment.externalProfile;
+  }
+  const alignmentProfile = (activeAlignment.profiles || []).find(profile =>
+    profile.name === profileName && profile.points?.length >= 2
+  );
+  if (alignmentProfile) return alignmentProfile;
+  const alignmentName = (activeAlignment.name || '').trim();
+  return (importedCorridorProfiles || []).find(profile =>
+    profile?.points?.length >= 2 &&
+    profile.name === profileName &&
+    (!alignmentName ||
+      profile.name === alignmentName ||
+      profile.name.startsWith(`${alignmentName} - `) ||
+      profile.name.startsWith(`${alignmentName} · `))
+  ) || null;
+}
+
 function resetManualManeuverVehicle(group) {
   if (!group) return;
   manualThrottleInput = 0;
   manualSteeringInput = 0;
   const start = pathProgressAtStation(
-    activePath,
+    getTrafficRoutePath(),
     group.userData.configuredStation
   );
   if (!start) return;
@@ -10770,10 +12461,11 @@ function resetManualManeuverVehicle(group) {
 }
 
 function updateManualManeuverVehicle(group, deltaSeconds) {
+  const previousProgress = group.userData.progress;
   let state = group.userData.steeredVehicleState;
   if (!state) {
     const sample = getPathSample(
-      activePath,
+      getTrafficRoutePath(),
       group.userData.progress,
       group.userData.curvatureProbeDistance
     );
@@ -10821,33 +12513,33 @@ function updateManualManeuverVehicle(group, deltaSeconds) {
       steeringResponse: dynamics.steeringResponse || 8
     }
   );
-  group.userData.steeredVehicleState = next;
   const manualSpeedMps = throttleInput * 8;
-  group.userData.simulationSpeedMps = Math.abs(manualSpeedMps);
-  group.userData.realSpeedKmh = Math.abs(manualSpeedMps) * 3.6;
-  group.userData.speed = manualSpeedMps /
-    (group.userData.pathLength > 0 ? group.userData.pathLength : 1);
-
-  const nextProgress = trafficProgressAtSteeredPosition(
+  const projectedProgress = trafficProgressAtSteeredPosition(
     group,
     next,
-    group.userData.progress
+    previousProgress
   );
-  if (Number.isFinite(nextProgress)) {
-    group.userData.progress = nextProgress;
-  }
+  const nextProgress = Number.isFinite(projectedProgress)
+    ? projectedProgress
+    : previousProgress;
   const routeSample = getPathSample(
-    activePath,
-    group.userData.progress,
+    getTrafficRoutePath(),
+    nextProgress,
     group.userData.curvatureProbeDistance
   );
   let clearance = null;
   let pavementWidth = null;
   let routeStationMeters = null;
+  let laneBoundaryViolation = false;
+  let laneBoundaryAvailable = false;
+  let centerlineViolation = false;
+  let pavementViolation = false;
   if (routeSample) {
     routeStationMeters = routeSample.station;
     const roadBounds = getTrafficRoadBoundsAtStation(routeSample.station);
+    next.lateralOffsetMeters = trafficEffectiveLaneOffset(group, roadBounds);
     if (roadBounds) {
+      laneBoundaryAvailable = true;
       const routeNormal = new THREE.Vector3(
         -routeSample.tangent.z,
         0,
@@ -10873,6 +12565,24 @@ function updateManualManeuverVehicle(group, deltaSeconds) {
         Math.sin(next.headingRadians - desiredHeading),
         Math.cos(next.headingRadians - desiredHeading)
       );
+      const roadCenter = (roadBounds.min + roadBounds.max) / 2;
+      const normalSign = trafficRoadOffsetToNormalSign();
+      next.lateralOffsetMeters = pavementOffset /
+        (direction * normalSign);
+      const assignedLaneSide = Math.sign(
+        direction * normalSign * trafficLaneOffsetFor(group, roadBounds)
+      ) || 1;
+      centerlineViolation = trafficLaneLayout !== '1' &&
+        vehicleCrossesAssignedLaneBoundary(
+          pavementOffset,
+          roadCenter,
+          assignedLaneSide,
+          vehicleSweptHalfEnvelopeMeters(
+            group.userData.dimensions.length,
+            group.userData.dimensions.width,
+            headingError
+          )
+        );
       clearance = vehiclePavementClearanceMeters(
         pavementOffset,
         headingError,
@@ -10881,8 +12591,36 @@ function updateManualManeuverVehicle(group, deltaSeconds) {
         roadBounds.min,
         roadBounds.max
       );
+      pavementViolation = clearance < -0.02;
+      laneBoundaryViolation = centerlineViolation || pavementViolation;
       pavementWidth = roadBounds.max - roadBounds.min;
     }
+  }
+  group.userData.steeredVehicleState = next;
+  group.userData.progress = nextProgress;
+  group.userData.simulationSpeedMps = Math.abs(manualSpeedMps);
+  group.userData.realSpeedKmh = Math.abs(manualSpeedMps) * 3.6;
+  group.userData.speed = manualSpeedMps /
+    (group.userData.pathLength > 0 ? group.userData.pathLength : 1);
+  if (!laneBoundaryAvailable) {
+    group.userData.trajectoryStatus = 'unverified';
+    delete group.userData.trajectorySafetyDiagnostic;
+    delete group.userData.trajectorySafetyStop;
+  } else if (laneBoundaryViolation) {
+    delete group.userData.trajectorySafetyStop;
+    group.userData.trajectoryStatus = centerlineViolation
+      ? 'centerline-crossing'
+      : 'outside-pavement';
+    group.userData.trajectorySafetyDiagnostic = {
+      stationMeters: routeStationMeters,
+      crossesRoadCenter: centerlineViolation,
+      laneBoundaryUnavailable: !laneBoundaryAvailable
+    };
+  } else {
+    delete group.userData.trajectorySafetyStop;
+    delete group.userData.trajectorySafetyDiagnostic;
+    delete group.userData.trajectorySafetyStopNotified;
+    group.userData.trajectoryStatus = 'on-road';
   }
 
   const stats = group.userData.manualManeuverStats || {
@@ -10915,11 +12653,17 @@ function updateManualManeuverVehicle(group, deltaSeconds) {
 
   const status = $('manualManeuverStatus');
   if (status) {
-    const movement = throttleInput > 0
-      ? 'Avance'
-      : throttleInput < 0
-        ? 'Reversa'
-        : 'Detenido';
+    const movement = laneBoundaryViolation
+      ? laneBoundaryAvailable
+        ? centerlineViolation
+          ? 'Cruza el eje del carril'
+          : 'Fuera del pavimento'
+        : 'Sin límites verificables'
+      : throttleInput > 0
+        ? 'Avance'
+        : throttleInput < 0
+          ? 'Reversa'
+          : 'Detenido';
     const clearanceText = Number.isFinite(clearance)
       ? `${clearance.toFixed(2)} m`
       : 'sin datos';
@@ -10981,7 +12725,7 @@ function startAutomaticCurveBack(group) {
   const blockedStationMeters = Number.isFinite(diagnosticStation)
     ? diagnosticStation
     : getPathSample(
-      activePath,
+      getTrafficRoutePath(),
       group.userData.progress,
       group.userData.curvatureProbeDistance
     )?.station;
@@ -10999,10 +12743,13 @@ function startAutomaticCurveBack(group) {
   const attemptNumber = (maneuver.attempts || 0) + 1;
   const movementDirection = trafficMovementDirection(group);
   const blockedProgress = Number.isFinite(diagnosticStation)
-    ? pathProgressAtStation(activePath, diagnosticStation)?.progress
+    ? pathProgressAtStation(
+      getTrafficRoutePath(),
+      diagnosticStation
+    )?.progress
     : group.userData.progress;
   const blockedSample = getPathSample(
-    activePath,
+    getTrafficRoutePath(),
     blockedProgress ?? group.userData.progress,
     group.userData.curvatureProbeDistance
   );
@@ -11019,7 +12766,7 @@ function startAutomaticCurveBack(group) {
   const reverseMaximumSteeringAngleRadians =
     group.userData.dynamicsParameters?.maximumSteeringAngleRadians || 0.5;
   const openingSample = getPathSample(
-    activePath,
+    getTrafficRoutePath(),
     group.userData.progress,
     group.userData.curvatureProbeDistance
   );
@@ -11090,7 +12837,10 @@ function startAutomaticCurveBack(group) {
       reverseMaximumSteeringAngleRadians
     );
   const criticalProgress = Number.isFinite(blockedStationMeters)
-    ? pathProgressAtStation(activePath, blockedStationMeters)?.progress
+    ? pathProgressAtStation(
+      getTrafficRoutePath(),
+      blockedStationMeters
+    )?.progress
     : null;
   const frontAxleOffsetMeters = trafficRigidBodyWheels(group)
     .filter(wheel => wheel.steerable)
@@ -11177,9 +12927,14 @@ function startAutomaticCurveBack(group) {
   delete group.userData.trajectorySafetyStopNotified;
   delete group.userData.trajectorySafetyDiagnostic;
   delete group.userData.trajectoryBodyEnvelopeDiagnostic;
+  delete group.userData.normativeControlLoss;
+  delete group.userData.normativeControlLossDiagnostic;
+  delete group.userData.normativeSpeedExceeded;
+  delete group.userData.normativeDesignSpeedKmh;
+  group.userData.normativeLongitudinalDecelerationMps2 = 0;
   group.userData.trajectoryStatus = 'pending';
   const sample = getPathSample(
-    activePath,
+    getTrafficRoutePath(),
     targetProgress,
     group.userData.curvatureProbeDistance
   );
@@ -11247,8 +13002,9 @@ function startAutomaticCurveBack(group) {
 
 
 function updateTraffic(delta) {
+  const routePath = getTrafficRoutePath();
   if (trafficSimulationMode === 'manual-maneuver') {
-    if (!trafficVehicles.length || activePath.length < 2) return;
+    if (!trafficVehicles.length || routePath.length < 2) return;
     const followed = getTrafficCameraVehicle();
     const controlled = followed || trafficVehicles[0]?.group;
     if (controlled) {
@@ -11256,15 +13012,15 @@ function updateTraffic(delta) {
     }
     return;
   }
-  if (trafficPaused || !trafficVehicles.length || activePath.length < 2) return;
-  const assistedMode = trafficSimulationMode !== 'kinematic';
+  if (trafficPaused || !trafficVehicles.length || routePath.length < 2) return;
+  const assistedMode = !['kinematic', 'follow-axis'].includes(trafficSimulationMode);
   const dynamicsMode = trafficSimulationMode === 'dynamic';
-  const steeredMode = trafficSimulationMode === 'steered';
-  const retreatCapableMode = ['kinematic', 'assisted', 'steered']
-    .includes(trafficSimulationMode);
+  const normativeMode = trafficSimulationMode === 'normative';
+  const steeredMode = trafficUsesSteeredTrajectory();
+  const retreatCapableMode = trafficRetreatCapableMode();
   const snapshots = trafficVehicles.map(({ group }) => {
     const sample = getPathSample(
-      activePath,
+      routePath,
       group.userData.progress,
       group.userData.curvatureProbeDistance
     );
@@ -11295,7 +13051,7 @@ function updateTraffic(delta) {
       group.userData.pathLength,
       trafficMovementDirection(group),
       group.userData.dimensions?.length || 4,
-      group.userData.trajectorySafetyStop === true,
+      false,
       group.userData.loop === true
     )) {
       if (resetTrafficVehicleToConfiguredPosition(group)) {
@@ -11307,6 +13063,15 @@ function updateTraffic(delta) {
       return;
     }
     const previousProgress = group.userData.progress;
+    const laneCheckSample = getPathSample(
+      routePath,
+      previousProgress,
+      group.userData.curvatureProbeDistance
+    );
+    const laneCheckBounds = Number.isFinite(laneCheckSample?.station)
+      ? getTrafficRoadBoundsAtStation(laneCheckSample.station)
+      : null;
+    trafficLaneOffsetFor(group, laneCheckBounds);
     updateTrafficRetreatPlanState(group, snapshots);
     let retreatPlan = group.userData.retreatPlan;
     const automatic = group.userData.automaticCurveManeuver;
@@ -11345,62 +13110,18 @@ function updateTraffic(delta) {
     const currentSpeed = Number.isFinite(group.userData.simulationSpeedMps)
       ? group.userData.simulationSpeedMps
       : Math.max(0, group.userData.realSpeedKmh || 0) / 3.6;
-    const deceleration = group.userData.comfortableDecelerationMps2 || 2.5;
-    let targetSpeed = assistedMode
-      ? trafficSpeedWithCurveBraking(group, activePath, previousProgress, currentSpeed)
-      : trafficSpeedAtProgress(group, activePath, previousProgress);
-    if (steeredMode && group.userData.trajectorySafetyStop) {
-      const maneuver = group.userData.automaticCurveManeuver;
-      const safetyStopStation =
-        group.userData.trajectorySafetyDiagnostic?.stationMeters;
-      const safetyStopProgress = Number.isFinite(safetyStopStation)
-        ? pathProgressAtStation(activePath, safetyStopStation)?.progress
-        : previousProgress;
-      const safetyStopSample = getPathSample(
-        activePath,
-        safetyStopProgress ?? previousProgress,
-        group.userData.curvatureProbeDistance
-      );
-      const clearanceMeters =
-        group.userData.trajectorySafetyDiagnostic?.clearanceMeters;
-      const generalPlan = planGeneralTrafficManeuver({
-        curvature: safetyStopSample?.curvature || 0,
-        direction: trafficMovementDirection(group),
-        clearanceMeters,
-        attemptedSigns: Array.isArray(maneuver?.attemptedReverseSigns)
-          ? maneuver.attemptedReverseSigns
-          : [],
-        maximumAttempts: maneuver?.maximumAttempts || 20,
-        attemptNumber: (maneuver?.attempts || 0) + 1
-      });
-      group.userData.automaticManeuverCandidatePlan = generalPlan;
-      if (!retreatPlan && Number.isFinite(clearanceMeters) &&
-        clearanceMeters < -0.02 &&
-        (!maneuver ||
-          (maneuver.attempts || 0) < (maneuver.maximumAttempts || 20))) {
-        if (!startAutomaticCurveBack(group)) {
-          setStatus(
-            `${group.userData.trafficModelLabel || 'Vehículo'} no pudo iniciar una maniobra segura; ` +
-            `${group.userData.automaticManeuverStartDiagnostic?.code || 'causa no diagnosticada'}`
-          );
-        }
-        retreatPlan = group.userData.retreatPlan;
-      } else if (!retreatPlan && !Number.isFinite(clearanceMeters) &&
-        !group.userData.automaticManeuverOutOfContextNotified) {
-        group.userData.automaticManeuverOutOfContextNotified = true;
-        setStatus(
-          `${group.userData.trafficModelLabel || 'Vehículo'} se detuvo por seguridad; no hay holgura verificable para planificar una maniobra.`
-        );
-      } else if (maneuver &&
-        (maneuver.attempts || 0) >= (maneuver.maximumAttempts || 20)) {
-        delete group.userData.curveLaneOffsetMeters;
-        group.userData.trajectoryStatus = 'outside-pavement';
-        setStatus(
-          `${group.userData.trafficModelLabel || 'Vehículo'} agotó ${maneuver.maximumAttempts || 20} intentos sin holgura segura; permanece detenido.`
-        );
-      }
-      targetSpeed = 0;
-    }
+    const previousNormativeSpeedExceeded =
+      group.userData.normativeSpeedExceeded === true;
+    const deceleration = normativeMode
+      ? (Number.isFinite(group.userData.normativeDecelerationMps2)
+        ? group.userData.normativeDecelerationMps2
+        : group.userData.comfortableDecelerationMps2 || 2.5)
+      : group.userData.comfortableDecelerationMps2 || 2.5;
+    let targetSpeed = normativeMode
+      ? normativeTrafficSpeedWithCurveBraking(group, routePath, previousProgress, currentSpeed)
+      : assistedMode
+        ? trafficSpeedWithCurveBraking(group, routePath, previousProgress, currentSpeed)
+        : trafficSpeedAtProgress(group, routePath, previousProgress);
     const leader = trafficLeaderFor(group, snapshots);
     if (leader) {
       targetSpeed = Math.min(
@@ -11472,19 +13193,18 @@ function updateTraffic(delta) {
         targetSpeed = 0;
       }
     }
+    delete group.userData.normativeSafetyDiagnostic;
     if (steeredMode && automatic?.stage === 'advance') {
       targetSpeed = automaticManeuverAdvanceSpeedLimit(targetSpeed);
-    }
-    if (steeredMode &&
-      group.userData.trajectoryStatus === 'outside-pavement' &&
-      group.userData.automaticCurveManeuver?.stage !== 'advance') {
-      targetSpeed = 0;
     }
     if (steeredMode && automatic?.stage === 'advance' && !retreatPlan &&
       !leader && !oncomingConflict && !opponentRetreatPlan &&
       !group.userData.trajectorySafetyStop) {
       const criticalProgress = Number.isFinite(automatic.blockedStationMeters)
-        ? pathProgressAtStation(activePath, automatic.blockedStationMeters)?.progress
+        ? pathProgressAtStation(
+          routePath,
+          automatic.blockedStationMeters
+        )?.progress
         : null;
       const distanceToCritical = Number.isFinite(criticalProgress)
         ? distanceToRouteProgressMeters(
@@ -11497,7 +13217,7 @@ function updateTraffic(delta) {
         : null;
       const criticalSample = Number.isFinite(criticalProgress)
         ? getPathSample(
-          activePath,
+          routePath,
           criticalProgress,
           group.userData.curvatureProbeDistance
         )
@@ -11608,6 +13328,25 @@ function updateTraffic(delta) {
         maximumSafeTravelDistance / delta
       );
     }
+    const speedSample = getPathSample(
+      routePath,
+      previousProgress,
+      group.userData.curvatureProbeDistance
+    );
+    const stationDesignSpeedKmh = Number.isFinite(speedSample?.station)
+      ? alignmentDesignSpeedAtStation(speedSample.station)
+      : null;
+    group.userData.normativeDesignSpeedKmh = normativeMode &&
+      Number.isFinite(stationDesignSpeedKmh)
+      ? stationDesignSpeedKmh
+      : null;
+    group.userData.normativeSpeedExceeded = normativeMode &&
+      Number.isFinite(stationDesignSpeedKmh) &&
+      travelSpeed * 3.6 > stationDesignSpeedKmh + 0.1;
+    group.userData.normativeLongitudinalDecelerationMps2 = normativeMode &&
+      delta > 1e-6
+      ? Math.max(0, (currentSpeed - travelSpeed) / delta)
+      : 0;
     group.userData.simulationSpeedMps = travelSpeed;
 
     const movementDirection = trafficMovementDirection(group);
@@ -11664,7 +13403,7 @@ function updateTraffic(delta) {
             Number.isFinite(reverseClearance) &&
             Number.isFinite(maneuver?.blockedStationMeters)) {
             const criticalProgress = pathProgressAtStation(
-              activePath,
+              routePath,
               maneuver.blockedStationMeters
             )?.progress;
             const frontAxleOffsetMeters = trafficRigidBodyWheels(group)
@@ -11757,7 +13496,7 @@ function updateTraffic(delta) {
       group.userData.progress = THREE.MathUtils.clamp(nextProgress, 0, 1);
     }
     const currentPathSample = getPathSample(
-      activePath,
+      routePath,
       group.userData.progress,
       group.userData.curvatureProbeDistance
     );
@@ -11773,7 +13512,8 @@ function updateTraffic(delta) {
     if (steeredMode) {
       const previousTrajectoryStatus = group.userData.trajectoryStatus;
       advanceSteeredVehicleTrajectory(group, travelSpeed, delta);
-      if (group.userData.trajectorySafetyStop) {
+      if (trafficSimulationMode !== 'normative' &&
+        group.userData.trajectorySafetyStop) {
         group.userData.progress = previousProgress;
         group.userData.simulationSpeedMps = 0;
         group.userData.realSpeedKmh = 0;
@@ -11783,7 +13523,8 @@ function updateTraffic(delta) {
           retreatPlan.stage === 'backing') {
           retreatPlan.stage = 'waiting';
           retreatPlan.reverseBlocked = true;
-          const failedSign = group.userData.automaticCurveManeuver?.reverseSteeringSign;
+          const failedSign =
+            group.userData.automaticCurveManeuver?.reverseSteeringSign;
           if (Math.abs(failedSign) === 1) {
             const maneuver = group.userData.automaticCurveManeuver;
             maneuver.failedReverseSigns = [
@@ -11799,16 +13540,38 @@ function updateTraffic(delta) {
         }
       }
       if (previousTrajectoryStatus !== group.userData.trajectoryStatus) {
-        const statusMessages = {
-          'centerline-crossing': 'cruza el eje de calzada',
-          'outside-pavement': 'sale de los límites del pavimento',
-          'on-road': 'vuelve a quedar dentro de la calzada',
-          unverified: 'no tiene límites de pavimento disponibles para verificar'
-        };
+        const statusMessages = trafficSimulationMode === 'normative'
+          ? {
+            'centerline-crossing': 'cruza el eje del carril',
+            'outside-pavement': 'sale de los límites detectados del pavimento',
+            'on-road': 'vuelve a quedar dentro de los límites detectados',
+            'loss-of-control': 'pierde adherencia y control por velocidad excesiva en curva',
+            unverified: 'no tiene límites de pavimento verificables'
+          }
+          : {
+            'centerline-crossing': 'cruza el eje de calzada',
+            'outside-pavement': 'sale de los límites del pavimento',
+            'on-road': 'vuelve a quedar dentro de la calzada',
+            unverified: 'no tiene límites de pavimento disponibles para verificar'
+          };
         const message = statusMessages[group.userData.trajectoryStatus];
         if (message) {
           setStatus(
             `${group.userData.trafficModelLabel || 'Vehículo'} ${message}.`
+          );
+        }
+      }
+      if (trafficSimulationMode === 'normative' &&
+        previousNormativeSpeedExceeded !==
+        group.userData.normativeSpeedExceeded) {
+        const designSpeedKmh = group.userData.normativeDesignSpeedKmh;
+        if (group.userData.normativeSpeedExceeded) {
+          setStatus(
+            `${group.userData.trafficModelLabel || 'Vehículo'} supera la velocidad de diseño de ${designSpeedKmh.toFixed(0)} km/h; frenando.`
+          );
+        } else if (Number.isFinite(designSpeedKmh)) {
+          setStatus(
+            `${group.userData.trafficModelLabel || 'Vehículo'} redujo su velocidad al límite de diseño de ${designSpeedKmh.toFixed(0)} km/h.`
           );
         }
       }
@@ -11924,6 +13687,10 @@ function renderTrafficCameraTargets() {
   modeSelect.disabled = false;
   if (targetSelect.value !== trafficCameraTargetId) trafficCameraInitialized = false;
   trafficCameraTargetId = targetSelect.value;
+  if (trafficCameraMode !== 'none') {
+    trafficCameraInitialized = false;
+    requestAnimationFrame(() => updateTrafficCamera(0));
+  }
 }
 
 function getTrafficCameraTargetId() {
@@ -11992,6 +13759,13 @@ function updateTrafficCamera(deltaSeconds) {
   if (trafficCameraMode === 'chase') {
     localTarget = new THREE.Vector3(0, height * 0.42, 0);
     localPosition = new THREE.Vector3(width * 1.15, height * 1.15, length * 1.55);
+  } else if (trafficCameraMode === 'panorama') {
+    localTarget = new THREE.Vector3(0, height * 0.35, -length * 2.6);
+    localPosition = new THREE.Vector3(
+      0,
+      Math.max(height * 5.2, length * 1.05),
+      length * 2.8
+    );
   } else if (trafficCameraMode === 'side') {
     localTarget = new THREE.Vector3(0, wheelY, 0);
     localPosition = new THREE.Vector3(
@@ -12083,12 +13857,16 @@ function updateTrafficCamera(deltaSeconds) {
         .addScaledVector(cockpitRight, drive.eyeOffsetX);
     }
   }
-  const adjustment = getTrafficCameraAdjustment({
-    eyeHeight: drive.eyeHeight,
-    lookAhead: drive.eyeLookAhead,
-    yaw: drive.eyeYaw,
-    lateralOffset: drive.eyeOffsetX
-  }, length);
+  const adjustment = trafficCameraMode === 'panorama'
+    ? { verticalOffset: 0, leadDistance: 0, yawRadians: 0, lateralOffset: 0 }
+    : getTrafficCameraAdjustment({
+      eyeHeight: Number.isFinite(drive.eyeHeight)
+        ? drive.eyeHeight + (Number.isFinite(drive.eyeElevationOffset) ? drive.eyeElevationOffset : 0)
+        : 1.6,
+      lookAhead: Number.isFinite(drive.eyeLookAhead) ? drive.eyeLookAhead : 40,
+      yaw: Number.isFinite(drive.eyeYaw) ? drive.eyeYaw : 0,
+      lateralOffset: Number.isFinite(drive.eyeOffsetX) ? drive.eyeOffsetX : 0
+    }, length);
   const travelForward = group.getWorldDirection(new THREE.Vector3());
   travelForward.y = 0;
   if (travelForward.lengthSq() < 1e-8) travelForward.set(0, 0, -1);
@@ -12110,10 +13888,13 @@ function updateTrafficCamera(deltaSeconds) {
     camera.position.lerp(desiredPosition, blend);
   }
   camera.up.set(0, 1, 0);
-  if (trafficCameraMode === 'cockpit' && camera.fov !== 70) {
+  if (trafficCameraMode === 'panorama' && camera.fov !== 72) {
+    camera.fov = 72;
+    camera.updateProjectionMatrix();
+  } else if (trafficCameraMode === 'cockpit' && camera.fov !== 70) {
     camera.fov = 70;
     camera.updateProjectionMatrix();
-  } else if (trafficCameraMode !== 'cockpit' && camera.fov !== 55) {
+  } else if (!['cockpit', 'panorama'].includes(trafficCameraMode) && camera.fov !== 55) {
     camera.fov = 55;
     camera.updateProjectionMatrix();
   }
@@ -12123,7 +13904,7 @@ function updateTrafficCamera(deltaSeconds) {
 function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60, snapshots = null) {
   const steeringConfig = trafficModelAssets[group.userData.trafficType];
   const sample = getPathSample(
-    activePath,
+    getTrafficRoutePath(),
     group.userData.progress,
     group.userData.curvatureProbeDistance
   );
@@ -12134,7 +13915,7 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60, snapshots = 
   const dynamicsState = trafficSimulationMode === 'dynamic'
     ? group.userData.vehicleDynamics
     : null;
-  let steeredState = ['steered', 'manual-maneuver'].includes(trafficSimulationMode)
+  let steeredState = trafficUsesSteeredVehicleState()
     ? group.userData.steeredVehicleState
     : null;
   trafficCurveLaneCorrection(
@@ -12154,14 +13935,18 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60, snapshots = 
   const routeNormal = new THREE.Vector3(-sample.tangent.z, 0, sample.tangent.x).normalize();
   const roadBounds = roadBoundsAtSample;
   let roadOffset = 0;
-  if (roadBounds) {
+  if (trafficSimulationMode !== 'normative' && roadBounds) {
     const vehicleHalfWidth = group.userData.roadHalfWidth + 0.12;
     const minimumCenter = roadBounds.min + vehicleHalfWidth;
     const maximumCenter = roadBounds.max - vehicleHalfWidth;
     const asphaltCenter = (roadBounds.min + roadBounds.max) / 2;
-    roadOffset = minimumCenter <= maximumCenter
+    const asphaltOffset = minimumCenter <= maximumCenter
       ? THREE.MathUtils.clamp(asphaltCenter, minimumCenter, maximumCenter)
       : asphaltCenter;
+    roadOffset = trafficLateralOffsetForMode(
+      trafficSimulationMode,
+      asphaltOffset
+    );
   }
   const routePosition = chassisPosition.clone()
     .addScaledVector(routeNormal, roadOffset * trafficRoadOffsetToNormalSign())
@@ -12170,7 +13955,7 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60, snapshots = 
       direction * trafficEffectiveLaneOffset(group, roadBounds)
     );
   group.rotation.order = 'YXZ';
-  if (['steered', 'manual-maneuver'].includes(trafficSimulationMode)) {
+  if (trafficUsesSteeredVehicleState()) {
     if (!steeredState) {
       const rearAxleProgress = trafficRearAxleProgress(
         group,
@@ -12181,7 +13966,7 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60, snapshots = 
         rearAxleProgress
       ) || routePosition;
       const rearAxleSample = getPathSample(
-        activePath,
+        getTrafficRoutePath(),
         rearAxleProgress,
         group.userData.curvatureProbeDistance
       );
@@ -12216,7 +14001,7 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60, snapshots = 
   }
   const horizontalLength = Math.hypot(horizontalTangent.x, horizontalTangent.z);
   if (!wheelContacts.length) {
-    group.position.y = getRoadSurfaceHeight(
+    group.position.y = getVehicleRoadSurfaceHeight(
       group.position.x,
       group.position.z,
       chassisPosition.y
@@ -12238,7 +14023,7 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60, snapshots = 
     const x = group.position.x + rotatedCenter.x;
     const z = group.position.z + rotatedCenter.z;
     const fallbackY = group.position.y + rotatedCenter.y - contact.radius;
-    return { contact, height: getRoadSurfaceHeight(x, z, fallbackY) };
+    return { contact, height: getVehicleRoadSurfaceHeight(x, z, fallbackY) };
   };
   const contactHeights = wheelContacts.map(contact => {
     const { height } = getContactHeight(contact);
@@ -12393,7 +14178,7 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60, snapshots = 
       contact.centerY - contact.radius,
       contact.z
     ).applyEuler(group.rotation);
-    const sampledGroundHeight = getRoadSurfaceHeight(
+    const sampledGroundHeight = getVehicleRoadSurfaceHeight(
       group.position.x + wheelBottomOffset.x,
       group.position.z + wheelBottomOffset.z,
       Number.NaN
@@ -12451,7 +14236,9 @@ function updateTrafficVehiclePosition(group, deltaSeconds = 1 / 60, snapshots = 
       }
     }
   }
-  if (selectedObject === group) updateSelectedVehicleProperties(group);
+  if (trafficVehicleSelectionFor(selectedObject) === group) {
+    updateSelectedVehicleProperties(group);
+  }
   return true;
 }
 
@@ -12468,6 +14255,10 @@ function updateActiveVehicleInfo(group) {
     elevation: localElevation,
     speedKmh: group.userData.realSpeedKmh,
     progress: group.userData.progress,
+    lateralOffsetMeters:
+      Number.isFinite(group.userData.steeredVehicleState?.lateralOffsetMeters)
+        ? group.userData.steeredVehicleState.lateralOffsetMeters
+        : null,
     trafficTravelSign: group.userData.trafficTravelSign,
     trajectoryStatus: group.userData.trajectoryStatus,
     trajectorySafetyStop: group.userData.trajectorySafetyStop === true,
@@ -12513,9 +14304,10 @@ function resetTraffic() {
 }
 
 function resetTrafficVehicleToConfiguredPosition(group) {
+  const routePath = getTrafficRoutePath();
   const start = Number.isFinite(group.userData.configuredProgress)
     ? { progress: THREE.MathUtils.clamp(group.userData.configuredProgress, 0, 1) }
-    : pathProgressAtStation(activePath, group.userData.configuredStation);
+    : pathProgressAtStation(routePath, group.userData.configuredStation);
   if (!start) return false;
   group.userData.progress = start.progress;
   group.userData.trafficTravelSign = 1;
@@ -12535,16 +14327,19 @@ function resetTrafficVehicleToConfiguredPosition(group) {
   delete group.userData.automaticCurveManeuver;
   delete group.userData.trajectoryStatus;
   delete group.userData.manualManeuverStats;
-  if (trafficSimulationMode === 'steered' ||
-    trafficSimulationMode === 'manual-maneuver') {
+  if (trafficUsesSteeredVehicleState()) {
     delete group.userData.steeredVehicleState;
   }
   if (trafficSimulationMode === 'dynamic') {
     group.userData.vehicleDynamics = createVehicleDynamicsState();
   }
-  const speedMps = trafficSimulationMode !== 'kinematic'
-    ? 0
-    : trafficSpeedAtProgress(group, activePath, start.progress);
+  const kinematicSpeedMps = ['kinematic', 'follow-axis'].includes(trafficSimulationMode)
+    ? trafficSpeedAtProgress(group, routePath, start.progress)
+    : 0;
+  const speedMps = initialTrafficSpeedMps(
+    trafficSimulationMode,
+    kinematicSpeedMps
+  );
   group.userData.simulationSpeedMps = speedMps;
   group.userData.realSpeedKmh = speedMps * 3.6;
   group.userData.speed = group.userData.pathLength > 0
@@ -12585,6 +14380,7 @@ function guardrailSampleAtStation(path, station) {
 
 function createGuardrailSide(path, config, side) {
   const sideSign = roadSideSign(side);
+  const roadFacingSign = guardrailRoadFacingSign(side);
   const roadWidth = Number.parseFloat($('corrWidth')?.value || '12');
   const roadHalfWidth = Number.isFinite(roadWidth) ? Math.max(roadWidth, 0) / 2 : 6;
   const lateralOffset = guardrailLateralOffset(
@@ -12594,50 +14390,221 @@ function createGuardrailSide(path, config, side) {
     roadHalfWidth
   );
   const interval = config.endStation - config.startStation;
-  const segmentCount = Math.max(1, Math.ceil(interval / 1.5));
-  const samples = [];
-  for (let index = 0; index <= segmentCount; index++) {
-    const station = THREE.MathUtils.lerp(
+  const guardrailType = guardrailCatalog[config.type] ? config.type : 'w-beam';
+  const isSolidJersey = guardrailType === 'jersey';
+  const segmentCount = Math.max(1, Math.ceil(interval / 0.75));
+  const sampleStations = Array.from({ length: segmentCount + 1 }, (_, index) =>
+    THREE.MathUtils.lerp(
       config.startStation,
       config.endStation,
       index / segmentCount
-    );
-    const sample = guardrailSampleAtStation(path, station);
-    if (sample) samples.push(sample);
+    )
+  );
+  const expansionGaps = [];
+  if (isSolidJersey) {
+    const jerseyProfile = jerseyProfileForConfig(config);
+    jerseyExpansionStations(config).forEach(center => {
+      const gapStart = center - jerseyProfile.expansionWidth * 0.5;
+      const gapEnd = center + jerseyProfile.expansionWidth * 0.5;
+      expansionGaps.push({ start: gapStart, end: gapEnd });
+      sampleStations.push(gapStart, gapEnd);
+    });
   }
+  const orderedSampleStations = Array.from(new Set(sampleStations))
+    .filter(station => !expansionGaps.some(gap =>
+      station > gap.start + 1e-8 && station < gap.end - 1e-8
+    ))
+    .sort((a, b) => a - b);
+  const samples = [];
+  orderedSampleStations.forEach(station => {
+    const sample = guardrailSampleAtStation(path, station);
+    if (sample) {
+      samples.push({
+        ...sample,
+        guardrailStation: station,
+        gapBefore: expansionGaps.some(gap => Math.abs(gap.end - station) < 1e-6)
+      });
+    }
+  });
   if (samples.length < 2) return null;
 
-  const profile = [
-    [-0.06, -0.17], [0.02, -0.12], [0.02, -0.055], [-0.06, 0],
-    [0.02, 0.055], [0.02, 0.12], [-0.06, 0.17]
-  ];
-  const ringSize = profile.length * 2;
+  const catalogEntry = guardrailCatalog[guardrailType];
+  const isCorrugatedGuardrail = ['w-beam', 'thrie-beam', 'photo-guardrail'].includes(guardrailType);
+  const isBoxBeam = guardrailType === 'box-beam';
+  const hasMetalTerminal = isCorrugatedGuardrail || isBoxBeam;
+  const terminalProjection = hasMetalTerminal ? 1 : 0;
+  const terminalEndRoundFactor = 0.78;
+  const terminalFlareDepthScale = 1;
+  const terminalFlareHeightScale = 1;
+  const sampleAtExtendedStation = station => {
+    if (station >= config.startStation && station <= config.endStation) {
+      return guardrailSampleAtStation(path, station);
+    }
+    const endpointStation = station < config.startStation
+      ? config.startStation
+      : config.endStation;
+    const endpoint = guardrailSampleAtStation(path, endpointStation);
+    if (!endpoint) return null;
+    return {
+      position: endpoint.position.clone()
+        .addScaledVector(endpoint.tangent, station - endpointStation),
+      tangent: endpoint.tangent.clone(),
+      station
+    };
+  };
+  const sectionWidth = Number.isFinite(config.sectionWidth)
+    ? config.sectionWidth
+    : catalogEntry.sectionWidth;
+  const beamCenterSideSign = hasMetalTerminal ? roadFacingSign : 0;
+  const depthScale = sectionWidth / Math.max(catalogEntry.sectionWidth, 0.05);
+  let profile = catalogEntry.profile.map(([depth, height]) => [
+    depth * depthScale,
+    height
+  ]);
+  if (guardrailType === 'jersey') {
+    const jerseyHeight = THREE.MathUtils.clamp(config.height, 0.5, 1.5);
+    const jerseyProfile = jerseyProfileForConfig(config);
+    const baseDepth = sectionWidth * 0.5;
+    const lowerBreakY = -jerseyHeight * 0.5 + jerseyProfile.breakHeight;
+    const middleY = -jerseyHeight * 0.5 + jerseyProfile.midHeight;
+    profile = [
+      [-baseDepth, -jerseyHeight * 0.5],
+      [-jerseyProfile.breakWidth * 0.5, lowerBreakY],
+      [-jerseyProfile.midWidth * 0.5, middleY],
+      [-jerseyProfile.topWidth * 0.5, jerseyHeight * 0.5],
+      [jerseyProfile.topWidth * 0.5, jerseyHeight * 0.5],
+      [jerseyProfile.midWidth * 0.5, middleY],
+      [jerseyProfile.breakWidth * 0.5, lowerBreakY],
+      [baseDepth, -jerseyHeight * 0.5]
+    ];
+  }
+  if (isCorrugatedGuardrail) {
+    const profileCurve = new THREE.SplineCurve(
+      profile.map(([depth, height]) => new THREE.Vector2(depth, height))
+    );
+    profile = profileCurve
+      .getPoints((profile.length - 1) * 4)
+      .map(point => [point.x, point.y]);
+  }
+  if (isBoxBeam) {
+    const subdivisionsPerEdge = 6;
+    const rectangularProfile = profile;
+    profile = rectangularProfile.flatMap((start, index) => {
+      const end = rectangularProfile[(index + 1) % rectangularProfile.length];
+      return Array.from({ length: subdivisionsPerEdge }, (_, step) => {
+        const ratio = step / subdivisionsPerEdge;
+        return [
+          THREE.MathUtils.lerp(start[0], end[0], ratio),
+          THREE.MathUtils.lerp(start[1], end[1], ratio)
+        ];
+      });
+    });
+  }
+  const ringSize = profile.length * (isSolidJersey ? 1 : 2);
   const positions = [];
   const indices = [];
   const railCenterHeight = config.height - 0.17;
-
-  samples.forEach(sample => {
-    const tangent = sample.tangent.clone().setY(0).normalize();
-    const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
-    const center = sample.position.clone()
-      .addScaledVector(normal, lateralOffset);
-    const roadHeight = getRoadSurfaceHeight(center.x, center.z, sample.position.y)
-      + config.verticalOffset;
-    center.y = roadHeight + railCenterHeight;
-    profile.forEach(([depth, height]) => {
-      const point = center.clone().addScaledVector(normal, sideSign * depth);
-      point.y += height;
+  const beamBackSurfaceOffset = 0.035;
+  const profileDepthSign = hasMetalTerminal ? roadFacingSign : sideSign;
+  const terminalRingCount = hasMetalTerminal ? 8 : 0;
+  const beamSections = [];
+  if (terminalRingCount) {
+    for (let ring = 0; ring < terminalRingCount; ring++) {
+      beamSections.push({ terminal: 'start', blend: ring / terminalRingCount });
+    }
+  }
+  samples.forEach(sample => beamSections.push({
+    sample,
+    blend: 1,
+    gapBefore: sample.gapBefore
+  }));
+  if (terminalRingCount) {
+    for (let ring = terminalRingCount - 1; ring >= 0; ring--) {
+      beamSections.push({ terminal: 'end', blend: ring / terminalRingCount });
+    }
+  }
+  const profileHalfHeight = Math.max(...profile.map(([, height]) => Math.abs(height)));
+  const profileDepthAtHeight = (height, roadFacing) => {
+    const depths = [];
+    for (let profileIndex = 0; profileIndex < profile.length - 1; profileIndex++) {
+      const first = profile[profileIndex];
+      const second = profile[profileIndex + 1];
+      if (height < Math.min(first[1], second[1]) ||
+        height > Math.max(first[1], second[1])) continue;
+      const ratio = Math.abs(second[1] - first[1]) < 1e-6
+        ? 0.5
+        : (height - first[1]) / (second[1] - first[1]);
+      depths.push(THREE.MathUtils.lerp(first[0], second[0], ratio));
+    }
+    if (depths.length) return roadFacing ? Math.max(...depths) : Math.min(...depths);
+    return profile.reduce((closest, point) =>
+      Math.abs(point[1] - height) < Math.abs(closest[1] - height) ? point : closest
+    )[0];
+  };
+  const beamCenterOffset = isCorrugatedGuardrail
+    ? guardrailPostGeometry.parameters.width * 0.5 -
+      Math.min(...profile.map(([depth]) => depth)) + beamBackSurfaceOffset
+    : isBoxBeam
+      ? boxBeamCenterOffset(
+        sectionWidth,
+        guardrailPostGeometry.parameters.width,
+        beamBackSurfaceOffset
+      )
+      : 0;
+  beamSections.forEach(section => {
+    const terminalBlend = section.terminal ? section.blend : 1;
+    const depthScaleAtStation = 1 + (1 - terminalBlend) * (terminalFlareDepthScale - 1);
+    const heightScaleAtStation = 1 + (1 - terminalBlend) * (terminalFlareHeightScale - 1);
+    const addProfileVertex = (profileDepth, height, backSurface = false) => {
+      const verticalRatio = THREE.MathUtils.clamp(height / profileHalfHeight, -1, 1);
+      const roundedEdge = Math.sqrt(1 - verticalRatio * verticalRatio);
+      const extension = terminalProjection * (
+        terminalEndRoundFactor + (1 - terminalEndRoundFactor) * roundedEdge
+      );
+      const station = section.terminal === 'start'
+        ? config.startStation - extension * (1 - terminalBlend)
+        : section.terminal === 'end'
+          ? config.endStation + extension * (1 - terminalBlend)
+          : section.sample.guardrailStation;
+      const sample = section.sample || sampleAtExtendedStation(station);
+      if (!sample) {
+        throw new Error('No se pudo proyectar el remate curvo de la guardavía.');
+      }
+      const normal = new THREE.Vector3(-sample.tangent.z, 0, sample.tangent.x).normalize();
+      const center = sample.position.clone()
+        .addScaledVector(normal, lateralOffset);
+      if (hasMetalTerminal) {
+        center.addScaledVector(normal, beamCenterSideSign * beamCenterOffset);
+      }
+      const roadHeight = getGuardrailBaseHeight(
+        center.x,
+        center.z,
+        sample.position.y,
+        config.verticalReference
+      ) + config.verticalOffset;
+      center.y = guardrailType === 'jersey'
+        ? roadHeight + config.height * 0.5
+        : roadHeight + railCenterHeight;
+      const point = center.clone().addScaledVector(
+        normal,
+        profileDepthSign * (
+          profileDepth * depthScaleAtStation - (backSurface ? beamBackSurfaceOffset : 0)
+        )
+      );
+      point.y += height * heightScaleAtStation;
       positions.push(point.x, point.y, point.z);
-    });
-    for (let index = profile.length - 1; index >= 0; index--) {
-      const [depth, height] = profile[index];
-      const point = center.clone().addScaledVector(normal, sideSign * (depth - 0.035));
-      point.y += height;
-      positions.push(point.x, point.y, point.z);
+    };
+    profile.forEach(([depth, height]) => addProfileVertex(depth, height));
+    if (!isSolidJersey) {
+      for (let index = profile.length - 1; index >= 0; index--) {
+        const [depth, height] = profile[index];
+        addProfileVertex(depth, height, true);
+      }
     }
   });
 
-  for (let stationIndex = 0; stationIndex < samples.length - 1; stationIndex++) {
+  for (let stationIndex = 0; stationIndex < beamSections.length - 1; stationIndex++) {
+    if (isSolidJersey && beamSections[stationIndex + 1].gapBefore) continue;
     const ringStart = stationIndex * ringSize;
     const nextRingStart = ringStart + ringSize;
     for (let index = 0; index < ringSize; index++) {
@@ -12649,6 +14616,41 @@ function createGuardrailSide(path, config, side) {
       indices.push(a, b, d, b, c, d);
     }
   }
+  if (isSolidJersey) {
+    const solidFaces = THREE.ShapeUtils.triangulateShape(
+      profile.map(([depth, height]) => new THREE.Vector2(depth, height)),
+      []
+    );
+    const capRingIndices = [0, beamSections.length - 1];
+    beamSections.forEach((section, index) => {
+      if (section.gapBefore) capRingIndices.push(index - 1, index);
+    });
+    capRingIndices.forEach(ringIndex => {
+      const ringStart = ringIndex * ringSize;
+      solidFaces.forEach(([a, b, c]) => {
+        indices.push(ringStart + a, ringStart + b, ringStart + c);
+      });
+    });
+  }
+  if (terminalRingCount) {
+    const terminalOutline = profile.map(([depth, height]) =>
+      new THREE.Vector2(depth * terminalFlareDepthScale, height * terminalFlareHeightScale)
+    );
+    for (let index = profile.length - 1; index >= 0; index--) {
+      const [depth, height] = profile[index];
+      terminalOutline.push(new THREE.Vector2(
+        depth * terminalFlareDepthScale - 0.035,
+        height * terminalFlareHeightScale
+      ));
+    }
+    const terminalFaces = THREE.ShapeUtils.triangulateShape(terminalOutline, []);
+    [0, beamSections.length - 1].forEach(ringIndex => {
+      const ringStart = ringIndex * ringSize;
+      terminalFaces.forEach(([a, b, c]) => {
+        indices.push(ringStart + a, ringStart + b, ringStart + c);
+      });
+    });
+  }
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -12657,98 +14659,1040 @@ function createGuardrailSide(path, config, side) {
   geometry.computeBoundingSphere();
 
   const group = new THREE.Group();
-  group.name = `Guardavía metálica ${side === 'right' ? 'derecha' : 'izquierda'}`;
-  const beam = new THREE.Mesh(geometry, guardrailSteelMaterial);
-  beam.castShadow = true;
-  beam.receiveShadow = true;
-  group.add(beam);
-
+  group.name = guardrailType === 'bridge-rail'
+    ? `Baranda metálica ${side === 'right' ? 'derecha' : 'izquierda'}`
+    : `Guardavía metálica ${side === 'right' ? 'derecha' : 'izquierda'}`;
+  group.userData.guardrailConfig = config;
+  group.userData.guardrailSide = side;
+  const jerseyFillMaterial = guardrailConcreteMaterial;
   const postStations = [];
-  for (let station = config.startStation; station < config.endStation; station += 2) {
-    postStations.push(station);
+  const postSpacing = guardrailType === 'jersey'
+    ? 0
+    : (Number.isFinite(config.postSpacing) ? config.postSpacing : catalogEntry.postSpacing);
+  if (postSpacing > 0) {
+    const postEndInset = terminalProjection >= 0.2 && interval > postSpacing
+      ? Math.min(0.6, postSpacing * 0.3)
+      : 0;
+    const firstPostStation = config.startStation + postEndInset;
+    const lastPostStation = config.endStation - postEndInset;
+    for (let station = firstPostStation; station < lastPostStation; station += postSpacing) {
+      postStations.push(station);
+    }
+    postStations.push(lastPostStation);
   }
-  postStations.push(config.endStation);
-  const posts = new THREE.InstancedMesh(
-    guardrailPostGeometry,
-    guardrailSteelMaterial,
-    postStations.length
-  );
-  const postTransform = new THREE.Object3D();
-  postStations.forEach((station, index) => {
-    const sample = guardrailSampleAtStation(path, station);
-    if (!sample) return;
-    const tangent = sample.tangent.clone().setY(0).normalize();
-    const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
-    postTransform.position.copy(sample.position)
-      .addScaledVector(normal, lateralOffset);
-    const postHeight = config.height;
-    const postGroundHeight = getRoadSurfaceHeight(
-      postTransform.position.x,
-      postTransform.position.z,
-      sample.position.y
-    ) + config.verticalOffset;
-    postTransform.position.y = postGroundHeight + postHeight / 2;
-    postTransform.scale.set(1, postHeight / 0.9, 1);
-    postTransform.rotation.set(0, Math.atan2(tangent.x, tangent.z), 0);
-    postTransform.updateMatrix();
-    posts.setMatrixAt(index, postTransform.matrix);
-  });
-  posts.instanceMatrix.needsUpdate = true;
-  posts.computeBoundingSphere();
-  posts.castShadow = true;
-  posts.receiveShadow = true;
-  group.add(posts);
+  if (guardrailType === 'bridge-rail') {
+    const tubeDiameter = THREE.MathUtils.clamp(
+      Number.isFinite(config.tubeDiameter) ? config.tubeDiameter : 0.08,
+      0.03,
+      0.30
+    );
+    const postDiameter = THREE.MathUtils.clamp(
+      Number.isFinite(config.postDiameter) ? config.postDiameter : 0.10,
+      0.03,
+      0.30
+    );
+    const railSpacing = THREE.MathUtils.clamp(
+      Number.isFinite(config.railSpacing) ? config.railSpacing : 0.25,
+      0.10,
+      1
+    );
+    const pointAtStation = station => {
+      const sample = guardrailSampleAtStation(path, station);
+      if (!sample) return null;
+      const tangent = sample.tangent.clone().setY(0).normalize();
+      const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
+      const groundHeight = getGuardrailBaseHeight(
+        sample.position.x,
+        sample.position.z,
+        sample.position.y,
+        config.verticalReference
+      ) + config.verticalOffset;
+      return sample.position.clone()
+        .addScaledVector(normal, lateralOffset)
+        .add(new THREE.Vector3(0, groundHeight - sample.position.y, 0));
+    };
+    for (let railIndex = 0; railIndex < 2; railIndex++) {
+      const railHeight = config.height - railSpacing * railIndex;
+      const postPoints = postStations.map(station => {
+        const point = pointAtStation(station);
+        return point ? point.add(new THREE.Vector3(0, railHeight, 0)) : null;
+      }).filter(Boolean);
+      for (let postIndex = 0; postIndex < postPoints.length - 1; postIndex++) {
+        const fromStation = postStations[postIndex];
+        const toStation = postStations[postIndex + 1];
+        const spanDirection = postPoints[postIndex + 1]
+          .clone()
+          .sub(postPoints[postIndex])
+          .setY(0)
+          .normalize();
+        const startSample = guardrailSampleAtStation(path, fromStation);
+        const endSample = guardrailSampleAtStation(path, toStation);
+        const startTangent = startSample?.tangent.clone().setY(0).normalize();
+        const endTangent = endSample?.tangent.clone().setY(0).normalize();
+        const tubeInset = Math.min(postDiameter * 0.5, tubeDiameter * 0.35);
+        const intervalSamples = samples.filter(sample =>
+          Number.isFinite(sample.station) &&
+          sample.station >= fromStation &&
+          sample.station <= toStation
+        );
+        const railPoints = intervalSamples.length
+          ? intervalSamples.map(sample => {
+            const tangent = sample.tangent.clone().setY(0).normalize();
+            const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
+            const groundHeight = getGuardrailBaseHeight(
+              sample.position.x,
+              sample.position.z,
+              sample.position.y,
+              config.verticalReference
+            ) + config.verticalOffset;
+            return sample.position.clone()
+              .addScaledVector(normal, lateralOffset)
+              .add(new THREE.Vector3(0, groundHeight - sample.position.y + railHeight, 0));
+          })
+          : [postPoints[postIndex], postPoints[postIndex + 1]];
+        railPoints[0] = postPoints[postIndex].clone().addScaledVector(
+          startTangent?.lengthSq() ? startTangent : spanDirection,
+          tubeInset
+        );
+        railPoints[railPoints.length - 1] = postPoints[postIndex + 1].clone().addScaledVector(
+          endTangent?.lengthSq() ? endTangent : spanDirection,
+          -tubeInset
+        );
+        if (railPoints.length < 2) continue;
+        const curve = railPoints.length === 2
+          ? new THREE.LineCurve3(railPoints[0], railPoints[1])
+          : new THREE.CatmullRomCurve3(railPoints, false, 'centripetal', 0.5);
+        const tube = new THREE.Mesh(
+          new THREE.TubeGeometry(curve, Math.max(8, railPoints.length * 4), tubeDiameter / 2, 20, false),
+          bridgeRailPaintMaterial
+        );
+        tube.castShadow = true;
+        tube.receiveShadow = true;
+        group.add(tube);
+      }
+    }
+  } else if (guardrailType === 'photo-guardrail') {
+    const upperBeam = new THREE.Mesh(geometry, guardrailSteelMaterial);
+    upperBeam.castShadow = true;
+    upperBeam.receiveShadow = true;
+    group.add(upperBeam);
+    const lowerBeam = new THREE.Mesh(geometry.clone(), guardrailSteelMaterial);
+    lowerBeam.position.y -= THREE.MathUtils.clamp(
+      Number.isFinite(config.railSpacing) ? config.railSpacing : 0.25,
+      0.18,
+      0.55
+    );
+    lowerBeam.castShadow = true;
+    lowerBeam.receiveShadow = true;
+    group.add(lowerBeam);
+  } else {
+    const beam = new THREE.Mesh(
+      geometry,
+      guardrailType === 'jersey' ? jerseyFillMaterial : guardrailSteelMaterial
+    );
+    beam.castShadow = true;
+    beam.receiveShadow = true;
+    group.add(beam);
+  }
 
-  const reflectorStations = [];
-  for (let station = config.startStation; station < config.endStation; station += 8) {
-    reflectorStations.push(station);
+  if (guardrailType === 'jersey') {
+    const moduleLength = 3;
+    const jerseyHeight = THREE.MathUtils.clamp(config.height, 0.5, 1.5);
+    const jerseyProfile = jerseyProfileForConfig(config);
+    const baseDepth = sectionWidth * 0.5;
+    const lowerBreakHeight = -jerseyHeight * 0.5 + jerseyProfile.breakHeight;
+    const middleHeight = -jerseyHeight * 0.5 + jerseyProfile.midHeight;
+    const sideDepthAtHeight = height => {
+      if (height <= lowerBreakHeight) {
+        return THREE.MathUtils.lerp(
+          baseDepth,
+          jerseyProfile.breakWidth * 0.5,
+          (height + jerseyHeight * 0.5) / jerseyProfile.breakHeight
+        );
+      }
+      if (height <= middleHeight) {
+        return THREE.MathUtils.lerp(
+          jerseyProfile.breakWidth * 0.5,
+          jerseyProfile.midWidth * 0.5,
+          (height - lowerBreakHeight) / (middleHeight - lowerBreakHeight)
+        );
+      }
+      return THREE.MathUtils.lerp(
+        jerseyProfile.midWidth * 0.5,
+        jerseyProfile.topWidth * 0.5,
+        (height - middleHeight) / (jerseyHeight * 0.5 - middleHeight)
+      );
+    };
+    const pointOnJerseyFace = (station, height, faceSign, surfaceOffset = 0) => {
+      const sample = guardrailSampleAtStation(path, station);
+      if (!sample) return null;
+      const normal = new THREE.Vector3(-sample.tangent.z, 0, sample.tangent.x).normalize();
+      const center = sample.position.clone().addScaledVector(normal, lateralOffset);
+      const groundHeight = getGuardrailBaseHeight(
+        center.x,
+        center.z,
+        sample.position.y,
+        config.verticalReference
+      ) + config.verticalOffset;
+      center.y = groundHeight + config.height * 0.5 + height;
+      return center.addScaledVector(
+        normal,
+        profileDepthSign * faceSign * (sideDepthAtHeight(height) + surfaceOffset)
+      );
+    };
+    const appendQuad = (vertices, corners) => {
+      if (corners.some(point => !point)) return;
+      [0, 1, 2, 0, 2, 3].forEach(index => {
+        const point = corners[index];
+        vertices.push(point.x, point.y, point.z);
+      });
+    };
+
+    const jointVertices = [];
+    const jointHeights = [
+      [-jerseyHeight * 0.5, lowerBreakHeight],
+      [lowerBreakHeight, middleHeight],
+      [middleHeight, jerseyHeight * 0.5]
+    ];
+    for (let station = config.startStation + moduleLength;
+      station < config.endStation;
+      station += moduleLength) {
+      if (expansionGaps.some(gap => station >= gap.start && station <= gap.end)) continue;
+      const jointStart = station - 0.003;
+      const jointEnd = station + 0.003;
+      [-1, 1].forEach(faceSign => {
+        jointHeights.forEach(([low, high]) => {
+          appendQuad(jointVertices, [
+            pointOnJerseyFace(jointStart, low, faceSign, 0.002),
+            pointOnJerseyFace(jointEnd, low, faceSign, 0.002),
+            pointOnJerseyFace(jointEnd, high, faceSign, 0.002),
+            pointOnJerseyFace(jointStart, high, faceSign, 0.002)
+          ]);
+        });
+      });
+      const topHeight = jerseyHeight * 0.5;
+      appendQuad(jointVertices, [
+        pointOnJerseyFace(jointStart, topHeight, -1, 0.002),
+        pointOnJerseyFace(jointEnd, topHeight, -1, 0.002),
+        pointOnJerseyFace(jointEnd, topHeight, 1, 0.002),
+        pointOnJerseyFace(jointStart, topHeight, 1, 0.002)
+      ]);
+    }
+    if (jointVertices.length) {
+      const jointGeometry = new THREE.BufferGeometry();
+      jointGeometry.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute(jointVertices, 3)
+      );
+      jointGeometry.computeVertexNormals();
+      const joints = new THREE.Mesh(jointGeometry, guardrailConcreteJointMaterial);
+      joints.name = 'Juntas entre módulos New Jersey';
+      joints.castShadow = false;
+      joints.receiveShadow = true;
+      group.add(joints);
+    }
+
+    const markerWidth = Math.min(0.14, Math.max(0.04, jerseyProfile.topWidth * 0.65));
+    const markerShape = new THREE.Shape();
+    markerShape.moveTo(-markerWidth * 0.46, -0.045);
+    markerShape.lineTo(markerWidth * 0.46, -0.045);
+    markerShape.lineTo(markerWidth * 0.34, 0.045);
+    markerShape.lineTo(-markerWidth * 0.34, 0.045);
+    markerShape.closePath();
+    const markerGeometry = new THREE.ShapeGeometry(markerShape);
+    const markerBodyGeometry = new THREE.BoxGeometry(markerWidth, 0.12, 0.018);
+    const markerBaseWidth = Math.min(0.12, jerseyProfile.topWidth * 0.75);
+    const markerBaseGeometry = new THREE.BoxGeometry(markerBaseWidth, 0.016, 0.20);
+    const markerStations = [];
+    for (let station = config.startStation + moduleLength * 0.5;
+      station < config.endStation;
+      station += moduleLength) {
+      markerStations.push(station);
+    }
+    if (!markerStations.length) {
+      markerStations.push((config.startStation + config.endStation) * 0.5);
+    }
+
+    markerStations.forEach(station => {
+      const sample = guardrailSampleAtStation(path, station);
+      if (!sample) return;
+      const tangent = sample.tangent.clone().setY(0).normalize();
+      const normal = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize();
+      const center = sample.position.clone()
+        .addScaledVector(
+          normal,
+          lateralOffset - sideSign * Math.max(0, (jerseyProfile.topWidth - markerBaseWidth) / 2)
+        );
+      const groundHeight = getGuardrailBaseHeight(
+        center.x,
+        center.z,
+        sample.position.y,
+        config.verticalReference
+      ) + config.verticalOffset;
+      const topHeight = groundHeight + config.height;
+      const base = new THREE.Mesh(markerBaseGeometry, guardrailSpliceMaterial);
+      base.position.set(center.x, topHeight + 0.008, center.z);
+      base.rotation.y = Math.atan2(tangent.x, tangent.z);
+      base.name = 'Base de placa reflectora New Jersey';
+      base.castShadow = true;
+      base.receiveShadow = true;
+      group.add(base);
+
+      const body = new THREE.Mesh(markerBodyGeometry, guardrailSpliceMaterial);
+      body.position.set(center.x, topHeight + 0.074, center.z);
+      body.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), tangent);
+      body.name = 'Soporte de placa reflectora New Jersey';
+      body.castShadow = true;
+      body.receiveShadow = true;
+      group.add(body);
+
+      [-1, 1].forEach(direction => {
+        const faceNormal = tangent.clone().multiplyScalar(direction);
+        const face = new THREE.Mesh(
+          markerGeometry,
+          direction < 0
+            ? guardrailReflectorWhiteMaterial
+            : guardrailReflectorRedMaterial
+        );
+        face.position.set(center.x, topHeight + 0.074, center.z)
+          .addScaledVector(faceNormal, 0.010);
+        face.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), faceNormal);
+        face.name = direction < 0
+          ? 'Placa reflectora blanca New Jersey'
+          : 'Placa reflectora roja New Jersey';
+        face.castShadow = false;
+        face.receiveShadow = true;
+        group.add(face);
+      });
+    });
+
+    const hazardLength = Math.min(1.05, interval * 0.28);
+    const stripeWidth = Math.min(0.18, hazardLength * 0.36);
+    const stripeShear = Math.min(0.14, hazardLength * 0.28);
+    const stripeAdvance = stripeWidth + stripeShear;
+    const stripeVertices = [[], []];
+    [-1, 1].forEach(faceSign => {
+      [
+        [config.startStation, config.startStation + hazardLength],
+        [config.endStation - hazardLength, config.endStation]
+      ].forEach(([regionStart, regionEnd]) => {
+        let stripeIndex = 0;
+        for (let stripeStart = regionStart;
+          stripeStart + stripeWidth + stripeShear <= regionEnd + 1e-6;
+          stripeStart += stripeAdvance, stripeIndex++) {
+          const low = lowerBreakHeight;
+          const high = middleHeight;
+          const colorIndex = stripeIndex % 2;
+          appendQuad(stripeVertices[colorIndex], [
+            pointOnJerseyFace(stripeStart, low, faceSign, 0.003),
+            pointOnJerseyFace(stripeStart + stripeWidth, low, faceSign, 0.003),
+            pointOnJerseyFace(stripeStart + stripeWidth + stripeShear, high, faceSign, 0.003),
+            pointOnJerseyFace(stripeStart + stripeShear, high, faceSign, 0.003)
+          ]);
+        }
+      });
+    });
+    stripeVertices.forEach((vertices, colorIndex) => {
+      if (!vertices.length) return;
+      const stripeGeometry = new THREE.BufferGeometry();
+      stripeGeometry.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute(vertices, 3)
+      );
+      stripeGeometry.computeVertexNormals();
+      const stripes = new THREE.Mesh(
+        stripeGeometry,
+        colorIndex === 0
+          ? guardrailYellowMarkingMaterial
+          : guardrailBlackMarkingMaterial
+      );
+      stripes.name = colorIndex === 0
+        ? 'Franjas amarillas New Jersey'
+        : 'Franjas negras New Jersey';
+      stripes.castShadow = false;
+      stripes.receiveShadow = true;
+      group.add(stripes);
+    });
   }
-  if (reflectorStations.length) {
-    const reflectorBackings = new THREE.InstancedMesh(
-      guardrailReflectorBackingGeometry,
-      guardrailReflectorBackingMaterial,
-      reflectorStations.length
+
+  if (isCorrugatedGuardrail) {
+    const stripeWidth = 0.18;
+    const stripePattern = [0, 1, 0, 1, 0];
+    const stripeGroupLength = stripeWidth * stripePattern.length;
+    const stripeSpacing = 4;
+    const stripeShear = 0.18;
+    let stripeGroupStart = config.startStation + 1.2;
+    if (stripeGroupStart + stripeGroupLength > config.endStation) {
+      stripeGroupStart = config.startStation + (interval - stripeGroupLength) / 2;
+    }
+
+    if (interval >= stripeGroupLength) {
+      const stripeVertices = [[], []];
+      const profileMinHeight = Math.min(...profile.map(([, height]) => height));
+      const profileHeightRange = Math.max(...profile.map(([, height]) => height)) -
+        profileMinHeight;
+      const stripeShearAtHeight = height =>
+        ((height - profileMinHeight) / profileHeightRange - 0.5) * stripeShear;
+      const railOffsets = guardrailType === 'photo-guardrail'
+        ? [0, -THREE.MathUtils.clamp(
+          Number.isFinite(config.railSpacing) ? config.railSpacing : 0.25,
+          0.18,
+          0.55
+        )]
+        : [0];
+      const markingSurfacePoint = (station, profilePoint, railOffset) => {
+        const sample = guardrailSampleAtStation(path, station);
+        if (!sample) return null;
+        const normal = new THREE.Vector3(-sample.tangent.z, 0, sample.tangent.x).normalize();
+        const center = sample.position.clone()
+          .addScaledVector(normal, lateralOffset + beamCenterSideSign * beamCenterOffset);
+        const roadHeight = getGuardrailBaseHeight(
+          center.x,
+          center.z,
+          sample.position.y,
+          config.verticalReference
+        ) + config.verticalOffset;
+        return center
+          .addScaledVector(normal, profileDepthSign * (profilePoint[0] + 0.005))
+          .setY(roadHeight + railCenterHeight + railOffset + profilePoint[1]);
+      };
+
+      const addStripeQuad = (colorIndex, corners) => {
+        if (corners.some(point => !point)) return;
+        const vertices = stripeVertices[colorIndex];
+        [0, 1, 2, 0, 2, 3].forEach(index => {
+          const point = corners[index];
+          vertices.push(point.x, point.y, point.z);
+        });
+      };
+
+      for (let groupStart = stripeGroupStart;
+        groupStart + stripeGroupLength <= config.endStation;
+        groupStart += stripeSpacing) {
+        stripePattern.forEach((colorIndex, stripeIndex) => {
+          const stripeStart = groupStart + stripeIndex * stripeWidth;
+          for (let profileIndex = 0; profileIndex < profile.length - 1; profileIndex++) {
+            const lowerShear = stripeShearAtHeight(profile[profileIndex][1]);
+            const upperShear = stripeShearAtHeight(profile[profileIndex + 1][1]);
+            railOffsets.forEach(railOffset => {
+              addStripeQuad(colorIndex, [
+                markingSurfacePoint(stripeStart + lowerShear, profile[profileIndex], railOffset),
+                markingSurfacePoint(stripeStart + stripeWidth + lowerShear, profile[profileIndex], railOffset),
+                markingSurfacePoint(stripeStart + stripeWidth + upperShear, profile[profileIndex + 1], railOffset),
+                markingSurfacePoint(stripeStart + upperShear, profile[profileIndex + 1], railOffset)
+              ]);
+            });
+          }
+        });
+      }
+
+      stripeVertices.forEach((vertices, colorIndex) => {
+        if (!vertices.length) return;
+        const markingGeometry = new THREE.BufferGeometry();
+        markingGeometry.setAttribute(
+          'position',
+          new THREE.Float32BufferAttribute(vertices, 3)
+        );
+        markingGeometry.computeVertexNormals();
+        const marking = new THREE.Mesh(
+          markingGeometry,
+          colorIndex === 0
+            ? guardrailYellowMarkingMaterial
+            : guardrailBlackMarkingMaterial
+        );
+        marking.name = colorIndex === 0
+          ? 'Franjas amarillas de guardavía'
+          : 'Franjas negras de guardavía';
+        marking.castShadow = false;
+        marking.receiveShadow = true;
+        group.add(marking);
+      });
+    }
+  }
+
+  if (guardrailType === 'bridge-rail') {
+    const postDiameter = THREE.MathUtils.clamp(
+      Number.isFinite(config.postDiameter) ? config.postDiameter : 0.10,
+      0.03,
+      0.30
     );
-    const reflectors = new THREE.InstancedMesh(
-      guardrailReflectorGeometry,
-      guardrailReflectorMaterial,
-      reflectorStations.length
-    );
-    const reflectorTransform = new THREE.Object3D();
-    reflectorStations.forEach((station, index) => {
+    postStations.forEach((station, postIndex) => {
       const sample = guardrailSampleAtStation(path, station);
       if (!sample) return;
       const tangent = sample.tangent.clone().setY(0).normalize();
       const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
+      const position = sample.position.clone().addScaledVector(normal, lateralOffset);
+      const groundHeight = getGuardrailBaseHeight(
+        position.x,
+        position.z,
+        sample.position.y,
+        config.verticalReference
+      ) + config.verticalOffset;
+      position.y = groundHeight + config.height / 2;
+      const post = new THREE.Mesh(
+        new THREE.CylinderGeometry(postDiameter / 2, postDiameter / 2, config.height, 20, 1, true),
+        bridgeRailPaintMaterial
+      );
+      post.position.copy(position);
+      post.castShadow = true;
+      post.receiveShadow = true;
+      group.add(post);
+      const topCollar = new THREE.Mesh(
+        new THREE.SphereGeometry(postDiameter * 0.72, 20, 12),
+        bridgeRailPaintMaterial
+      );
+      topCollar.position.set(position.x, groundHeight + config.height + postDiameter * 0.18, position.z);
+      topCollar.scale.set(1, 0.42, 1);
+      topCollar.castShadow = true;
+      topCollar.receiveShadow = true;
+      group.add(topCollar);
+      const railSpacing = THREE.MathUtils.clamp(
+        Number.isFinite(config.railSpacing) ? config.railSpacing : 0.25,
+        0.10,
+        1
+      );
+      const tubeDiameter = THREE.MathUtils.clamp(
+        Number.isFinite(config.tubeDiameter) ? config.tubeDiameter : 0.08,
+        0.03,
+        0.30
+      );
+      const isSectionJoint = postIndex > 0 &&
+        postIndex < postStations.length - 1 &&
+        postIndex % 3 === 0;
+      for (let railIndex = 0; railIndex < 2; railIndex++) {
+        const railDirection = sample.tangent.clone().setY(0).normalize();
+        if (railDirection.lengthSq() < 1e-6) continue;
+        const sleeve = new THREE.Mesh(
+          new THREE.CylinderGeometry(
+            postDiameter * 0.64,
+            postDiameter * 0.64,
+            tubeDiameter * (isSectionJoint ? 1.65 : 0.78),
+            20
+          ),
+          bridgeRailPaintMaterial
+        );
+        sleeve.position.set(
+          position.x,
+          groundHeight + config.height - railSpacing * railIndex,
+          position.z
+        );
+        sleeve.quaternion.setFromUnitVectors(
+          new THREE.Vector3(0, 1, 0),
+          railDirection
+        );
+        sleeve.castShadow = true;
+        sleeve.receiveShadow = true;
+        group.add(sleeve);
+        if (isSectionJoint) {
+          [-1, 1].forEach(direction => {
+            const seam = new THREE.Mesh(
+              new THREE.CylinderGeometry(
+                postDiameter * 0.69,
+                postDiameter * 0.69,
+                tubeDiameter * 0.10,
+                20
+              ),
+              bridgeRailSeamMaterial
+            );
+            seam.position.copy(sleeve.position)
+              .addScaledVector(railDirection, direction * tubeDiameter * 0.53);
+            seam.quaternion.copy(sleeve.quaternion);
+            seam.castShadow = true;
+            seam.receiveShadow = true;
+            group.add(seam);
+          });
+        }
+      }
+      const basePlate = new THREE.Mesh(
+        new THREE.BoxGeometry(postDiameter * 3.2, 0.028, postDiameter * 2.7),
+        new THREE.MeshStandardMaterial({
+          color: 0xd9dcda,
+          roughness: 0.36,
+          metalness: 0.68,
+          side: THREE.DoubleSide
+        })
+      );
+      basePlate.position.set(position.x, groundHeight + 0.0125, position.z);
+      basePlate.rotation.y = Math.atan2(tangent.x, tangent.z);
+      basePlate.castShadow = true;
+      basePlate.receiveShadow = true;
+      group.add(basePlate);
+      const boltOffset = postDiameter * 1.05;
+      [[-boltOffset, -boltOffset], [boltOffset, -boltOffset],
+        [-boltOffset, boltOffset], [boltOffset, boltOffset]].forEach(([tangentOffset, normalOffset]) => {
+          const anchorPosition = position.clone()
+            .addScaledVector(tangent, tangentOffset)
+            .addScaledVector(normal, normalOffset);
+          const bolt = new THREE.Mesh(
+            new THREE.CylinderGeometry(postDiameter * 0.08, postDiameter * 0.08, 0.060, 12),
+            bridgeRailInsideMaterial
+          );
+          bolt.position.copy(anchorPosition);
+          bolt.position.y = groundHeight + 0.036;
+          bolt.castShadow = true;
+          bolt.receiveShadow = true;
+          group.add(bolt);
+
+          const washer = new THREE.Mesh(
+            new THREE.CylinderGeometry(postDiameter * 0.18, postDiameter * 0.18, 0.006, 16),
+            bridgeRailJointMaterial
+          );
+          washer.position.copy(anchorPosition);
+          washer.position.y = groundHeight + 0.030;
+          washer.castShadow = true;
+          washer.receiveShadow = true;
+          group.add(washer);
+
+          const nut = new THREE.Mesh(
+            new THREE.CylinderGeometry(postDiameter * 0.15, postDiameter * 0.15, 0.014, 6),
+            bridgeRailJointMaterial
+          );
+          nut.position.copy(anchorPosition);
+          nut.position.y = groundHeight + 0.040;
+          nut.castShadow = true;
+          nut.receiveShadow = true;
+          group.add(nut);
+        });
+    });
+  }
+  const posts = guardrailType === 'bridge-rail'
+    ? null
+    : postStations.length
+    ? new THREE.InstancedMesh(
+      guardrailPostGeometry,
+      guardrailType === 'jersey' ? guardrailSteelMaterial : guardrailSteelMaterial,
+      postStations.length
+    )
+    : null;
+  const postTransform = new THREE.Object3D();
+  if (posts) {
+    postStations.forEach((station, index) => {
+      const sample = guardrailSampleAtStation(path, station);
+      if (!sample) return;
+      const tangent = sample.tangent.clone().setY(0).normalize();
+      const normal = new THREE.Vector3(-tangent.z, 0, tangent.x);
+      postTransform.position.copy(sample.position)
+        .addScaledVector(normal, lateralOffset);
+      const postHeight = config.height;
+      const postGroundHeight = getGuardrailBaseHeight(
+        postTransform.position.x,
+        postTransform.position.z,
+        sample.position.y,
+        config.verticalReference
+      ) + config.verticalOffset;
+      postTransform.position.y = postGroundHeight + postHeight / 2;
+      postTransform.scale.set(1, postHeight / 0.9, 1);
+      postTransform.rotation.set(0, Math.atan2(tangent.x, tangent.z), 0);
+      postTransform.updateMatrix();
+      posts.setMatrixAt(index, postTransform.matrix);
+    });
+    posts.instanceMatrix.needsUpdate = true;
+    posts.computeBoundingSphere();
+    posts.castShadow = true;
+    posts.receiveShadow = true;
+    group.add(posts);
+  }
+
+  if ((isCorrugatedGuardrail || isBoxBeam) && postStations.length) {
+    const boltCount = postStations.length * 2;
+    const mountingBolts = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.012, 0.012, 0.018, 6),
+      guardrailFastenerMaterial,
+      boltCount
+    );
+    const mountingWashers = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.021, 0.021, 0.004, 12),
+      guardrailSpliceMaterial,
+      boltCount
+    );
+    const mountingPlates = isBoxBeam
+      ? new THREE.InstancedMesh(
+        new THREE.BoxGeometry(0.014, 0.24, 0.18),
+        guardrailSpliceMaterial,
+        postStations.length
+      )
+      : null;
+    const fastenerTransform = new THREE.Object3D();
+    const verticalAxis = new THREE.Vector3(0, 1, 0);
+    const plateNormalAxis = new THREE.Vector3(1, 0, 0);
+    postStations.forEach((station, postIndex) => {
+      const sample = guardrailSampleAtStation(path, station);
+      if (!sample) return;
+      const tangent = sample.tangent.clone().setY(0).normalize();
+      const normal = new THREE.Vector3(-sample.tangent.z, 0, sample.tangent.x).normalize();
+      const towardRoad = normal.clone().multiplyScalar(roadFacingSign);
+      const mountingNormal = towardRoad;
+      const postCenter = sample.position.clone()
+        .addScaledVector(normal, lateralOffset);
+      const groundHeight = getGuardrailBaseHeight(
+        postCenter.x,
+        postCenter.z,
+        sample.position.y,
+        config.verticalReference
+      ) + config.verticalOffset;
+      const surfaceOffset = beamCenterOffset + profileDepthAtHeight(0, true);
+      if (mountingPlates) {
+        fastenerTransform.position.copy(postCenter)
+          .addScaledVector(
+            mountingNormal,
+            isBoxBeam
+              ? beamCenterOffset - sectionWidth / 2 - beamBackSurfaceOffset + 0.007
+              : surfaceOffset + 0.007
+          );
+        fastenerTransform.position.y = groundHeight + railCenterHeight;
+        fastenerTransform.quaternion.setFromUnitVectors(plateNormalAxis, mountingNormal);
+        fastenerTransform.updateMatrix();
+        mountingPlates.setMatrixAt(postIndex, fastenerTransform.matrix);
+      }
+      [-0.07, 0.07].forEach((verticalOffset, boltIndex) => {
+        const instanceIndex = postIndex * 2 + boltIndex;
+        const boltSurfaceOffset = beamCenterOffset + profileDepthAtHeight(verticalOffset, true);
+        const boltOffset = boltSurfaceOffset + (isBoxBeam ? 0.028 : 0.013);
+        const washerOffset = boltSurfaceOffset + (isBoxBeam ? 0.0165 : 0.002);
+        const boltPosition = postCenter.clone()
+          .addScaledVector(mountingNormal, boltOffset);
+        boltPosition.y = groundHeight + railCenterHeight + verticalOffset;
+        fastenerTransform.position.copy(boltPosition);
+        fastenerTransform.quaternion.setFromUnitVectors(verticalAxis, mountingNormal);
+        fastenerTransform.updateMatrix();
+        mountingBolts.setMatrixAt(instanceIndex, fastenerTransform.matrix);
+
+        const washerPosition = postCenter.clone()
+          .addScaledVector(mountingNormal, washerOffset);
+        washerPosition.y = boltPosition.y;
+        fastenerTransform.position.copy(washerPosition);
+        fastenerTransform.updateMatrix();
+        mountingWashers.setMatrixAt(instanceIndex, fastenerTransform.matrix);
+      });
+    });
+    [mountingPlates, mountingWashers, mountingBolts].filter(Boolean).forEach(fasteners => {
+      fasteners.instanceMatrix.needsUpdate = true;
+      fasteners.computeBoundingSphere();
+      fasteners.castShadow = true;
+      fasteners.receiveShadow = true;
+      group.add(fasteners);
+    });
+  }
+
+  if ((isCorrugatedGuardrail || isBoxBeam) && postStations.length) {
+    const spliceStations = postStations.filter((station, index) =>
+      index > 0 &&
+      index < postStations.length - 1 &&
+      index % 2 === 0
+    );
+    if (spliceStations.length) {
+      const transform = new THREE.Object3D();
+      const spliceBoltHeights = [
+        -profileHalfHeight * (isBoxBeam ? 0.72 : 0.44),
+        0,
+        profileHalfHeight * (isBoxBeam ? 0.72 : 0.44)
+      ];
+      const spliceBoltOffsets = [-0.11, 0.11].flatMap(tangentOffset =>
+        spliceBoltHeights.map(verticalOffset => [tangentOffset, verticalOffset])
+      );
+      const fasteners = new THREE.InstancedMesh(
+        new THREE.CylinderGeometry(0.013, 0.013, 0.018, 6),
+        guardrailFastenerMaterial,
+        spliceStations.length * spliceBoltOffsets.length
+      );
+      const washers = new THREE.InstancedMesh(
+        new THREE.CylinderGeometry(0.021, 0.021, 0.005, 12),
+        guardrailSpliceMaterial,
+        spliceStations.length * spliceBoltOffsets.length
+      );
+      const normalAxis = new THREE.Vector3(0, 1, 0);
+      const plateNormalAxis = new THREE.Vector3(1, 0, 0);
+      const boxSplicePlates = isBoxBeam
+        ? new THREE.InstancedMesh(
+          new THREE.BoxGeometry(0.014, 0.18, 0.42),
+          guardrailSpliceMaterial,
+          spliceStations.length
+        )
+        : null;
+      const plateVertices = [];
+      const plateLength = 0.42;
+      const spliceSurfacePoint = (station, profilePoint) => {
+        const sample = guardrailSampleAtStation(path, station);
+        if (!sample) return null;
+        const normal = new THREE.Vector3(-sample.tangent.z, 0, sample.tangent.x).normalize();
+        const center = sample.position.clone()
+          .addScaledVector(normal, lateralOffset + beamCenterSideSign * beamCenterOffset);
+        const groundHeight = getGuardrailBaseHeight(
+          center.x,
+          center.z,
+          sample.position.y,
+          config.verticalReference
+        ) + config.verticalOffset;
+        return center
+          .addScaledVector(normal, -sideSign * (profilePoint[0] - 0.038))
+          .setY(groundHeight + railCenterHeight + profilePoint[1]);
+      };
+      const appendPlateQuad = corners => {
+        if (corners.some(point => !point)) return;
+        [0, 1, 2, 0, 2, 3].forEach(index => {
+          const point = corners[index];
+          plateVertices.push(point.x, point.y, point.z);
+        });
+      };
+
+      spliceStations.forEach((station, index) => {
+        if (isBoxBeam) {
+          const sample = guardrailSampleAtStation(path, station);
+          if (sample) {
+            const normal = new THREE.Vector3(-sample.tangent.z, 0, sample.tangent.x).normalize();
+            const boxHardwareNormal = normal.clone().multiplyScalar(sideSign);
+            const center = sample.position.clone()
+              .addScaledVector(normal, lateralOffset + beamCenterSideSign * beamCenterOffset);
+            const groundHeight = getGuardrailBaseHeight(
+              center.x,
+              center.z,
+              sample.position.y,
+              config.verticalReference
+            ) + config.verticalOffset;
+            center.y = groundHeight + railCenterHeight;
+            transform.position.copy(center)
+              .addScaledVector(boxHardwareNormal, profileDepthAtHeight(0, true) + 0.007);
+            transform.quaternion.setFromUnitVectors(plateNormalAxis, boxHardwareNormal);
+            transform.updateMatrix();
+            boxSplicePlates.setMatrixAt(index, transform.matrix);
+          }
+        } else {
+          for (let profileIndex = 0; profileIndex < profile.length - 1; profileIndex++) {
+            appendPlateQuad([
+              spliceSurfacePoint(station - plateLength / 2, profile[profileIndex]),
+              spliceSurfacePoint(station + plateLength / 2, profile[profileIndex]),
+              spliceSurfacePoint(station + plateLength / 2, profile[profileIndex + 1]),
+              spliceSurfacePoint(station - plateLength / 2, profile[profileIndex + 1])
+            ]);
+          }
+        }
+
+        const fastenerNormal = new THREE.Vector3(0, 0, 0);
+        spliceBoltOffsets.forEach(([tangentOffset, verticalOffset], boltIndex) => {
+          const boltStation = station + tangentOffset;
+          const sample = guardrailSampleAtStation(path, boltStation);
+          if (!sample) return;
+          const tangent = sample.tangent.clone().setY(0).normalize();
+          const normal = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize();
+          fastenerNormal.copy(normal).multiplyScalar(sideSign);
+          const center = sample.position.clone()
+            .addScaledVector(normal, lateralOffset + beamCenterSideSign * beamCenterOffset);
+          const groundHeight = getGuardrailBaseHeight(
+            center.x,
+            center.z,
+            sample.position.y,
+            config.verticalReference
+          ) + config.verticalOffset;
+          const profileDepth = profileDepthAtHeight(verticalOffset, isBoxBeam);
+          const boltPosition = center.clone()
+            .addScaledVector(
+              normal,
+              isBoxBeam
+                ? sideSign * (profileDepth + 0.028)
+                : -sideSign * (profileDepth - 0.053)
+            );
+          boltPosition.y = groundHeight + railCenterHeight + verticalOffset;
+          const washerPosition = center.clone()
+            .addScaledVector(
+              normal,
+              isBoxBeam
+                ? sideSign * (profileDepth + 0.0165)
+                : -sideSign * (profileDepth - 0.041)
+            );
+          washerPosition.y = boltPosition.y;
+          const fastenerRotation = new THREE.Quaternion()
+            .setFromUnitVectors(normalAxis, fastenerNormal);
+          transform.position.copy(washerPosition);
+          transform.quaternion.copy(fastenerRotation);
+          transform.updateMatrix();
+          const instanceIndex = index * spliceBoltOffsets.length + boltIndex;
+          washers.setMatrixAt(instanceIndex, transform.matrix);
+          transform.position.copy(boltPosition);
+          transform.quaternion.copy(fastenerRotation);
+          transform.updateMatrix();
+          fasteners.setMatrixAt(instanceIndex, transform.matrix);
+        });
+      });
+
+      if (boxSplicePlates) {
+        boxSplicePlates.instanceMatrix.needsUpdate = true;
+        boxSplicePlates.computeBoundingSphere();
+        boxSplicePlates.castShadow = true;
+        boxSplicePlates.receiveShadow = true;
+        group.add(boxSplicePlates);
+      } else if (plateVertices.length) {
+        const splicePlateGeometry = new THREE.BufferGeometry();
+        splicePlateGeometry.setAttribute(
+          'position',
+          new THREE.Float32BufferAttribute(plateVertices, 3)
+        );
+        splicePlateGeometry.computeVertexNormals();
+        const splicePlate = new THREE.Mesh(splicePlateGeometry, guardrailSpliceMaterial);
+        splicePlate.name = 'Placa ondulada de empalme trasera';
+        splicePlate.castShadow = true;
+        splicePlate.receiveShadow = true;
+        group.add(splicePlate);
+      }
+
+      [fasteners, washers].forEach(instances => {
+        instances.instanceMatrix.needsUpdate = true;
+        instances.computeBoundingSphere();
+        instances.castShadow = true;
+        instances.receiveShadow = true;
+        group.add(instances);
+      });
+    }
+  }
+  const reflectorStations = isBoxBeam
+    ? postStations.slice(0, -1).flatMap((station, index) =>
+      index % 2 === 0 ? [(station + postStations[index + 1]) / 2] : []
+    )
+    : isCorrugatedGuardrail
+    ? postStations.slice(0, -1).flatMap((station, index) =>
+      index % 4 === 1 ? [(station + postStations[index + 1]) / 2] : []
+    )
+    : [];
+  if (!reflectorStations.length &&
+    (isCorrugatedGuardrail || isBoxBeam) &&
+    postStations.length > 1) {
+    reflectorStations.push((postStations[0] + postStations[1]) / 2);
+  }
+  if (!reflectorStations.length) {
+    for (let station = config.startStation; station < config.endStation; station += 8) {
+      reflectorStations.push(station);
+    }
+  }
+  if (reflectorStations.length && !['jersey', 'bridge-rail'].includes(guardrailType)) {
+    const postMountedReflectors = isCorrugatedGuardrail || isBoxBeam;
+    const makeTrapezoid = (width, height) => {
+      const shape = new THREE.Shape();
+      shape.moveTo(-width * 0.34, height / 2);
+      shape.lineTo(width * 0.34, height / 2);
+      shape.lineTo(width / 2, -height / 2);
+      shape.lineTo(-width / 2, -height / 2);
+      shape.closePath();
+      return new THREE.ShapeGeometry(shape);
+    };
+    const markerFrameGeometry = makeTrapezoid(
+      isBoxBeam ? 0.12 : 0.18,
+      isBoxBeam ? 0.14 : 0.22
+    );
+    const markerLensGeometry = makeTrapezoid(
+      isBoxBeam ? 0.10 : 0.15,
+      isBoxBeam ? 0.12 : 0.19
+    );
+    const markerFastenerGeometry = new THREE.CylinderGeometry(0.008, 0.008, 0.012, 6);
+    const fastenerNormalAxis = new THREE.Vector3(0, 1, 0);
+    reflectorStations.forEach((station, index) => {
+      const sample = guardrailSampleAtStation(path, station);
+      if (!sample) return;
+      const tangent = sample.tangent.clone().setY(0).normalize();
+      const normal = new THREE.Vector3(-sample.tangent.z, 0, sample.tangent.x).normalize();
+      const towardRoad = normal.clone().multiplyScalar(roadFacingSign);
       const reflectorCenter = sample.position.clone()
-        .addScaledVector(normal, lateralOffset - sideSign * 0.04);
-      const reflectorGroundHeight = getRoadSurfaceHeight(
+        .addScaledVector(normal, lateralOffset)
+        .addScaledVector(
+          towardRoad,
+          postMountedReflectors
+              ? beamCenterOffset +
+                (isCorrugatedGuardrail
+                  ? Math.max(...profile.map(([depth]) => depth))
+                  : profileDepthAtHeight(0, true)) +
+                (isCorrugatedGuardrail ? 0.08 : 0.06)
+            : 0.14
+        );
+      const reflectorGroundHeight = getGuardrailBaseHeight(
         reflectorCenter.x,
         reflectorCenter.z,
-        sample.position.y
+        sample.position.y,
+        config.verticalReference
       ) + config.verticalOffset;
       reflectorCenter.y = reflectorGroundHeight + railCenterHeight;
-      reflectorTransform.position.copy(reflectorCenter);
-      reflectorTransform.scale.set(1, 1, 1);
-      reflectorTransform.rotation.set(0, Math.atan2(tangent.x, tangent.z), 0);
-      reflectorTransform.updateMatrix();
-      reflectorBackings.setMatrixAt(index, reflectorTransform.matrix);
-      reflectorTransform.position
-        .copy(reflectorCenter)
-        .addScaledVector(normal, -sideSign * 0.037);
-      reflectorTransform.updateMatrix();
-      reflectors.setMatrixAt(index, reflectorTransform.matrix);
+      if (postMountedReflectors) {
+        const reflectorStandOff = isCorrugatedGuardrail ? 0.08 : 0.06;
+        const reflectorSpacerGeometry = new THREE.CylinderGeometry(
+          0.012,
+          0.012,
+          reflectorStandOff,
+          8
+        );
+        [-0.065, 0.065].forEach(verticalOffset => {
+          const spacer = new THREE.Mesh(
+            reflectorSpacerGeometry,
+            guardrailFastenerMaterial
+          );
+          spacer.position.copy(reflectorCenter)
+            .addScaledVector(towardRoad, -reflectorStandOff / 2);
+          spacer.position.y += verticalOffset;
+          spacer.quaternion.setFromUnitVectors(fastenerNormalAxis, towardRoad);
+          spacer.castShadow = true;
+          spacer.receiveShadow = true;
+          group.add(spacer);
+        });
+        [
+          { direction: -1, material: guardrailReflectorWhiteMaterial, name: 'Blanco para ida' },
+          { direction: 1, material: guardrailReflectorRedMaterial, name: 'Rojo para vuelta' }
+        ].forEach(({ direction, material, name }) => {
+          const faceNormal = tangent.clone().multiplyScalar(direction);
+          const facingRotation = new THREE.Quaternion()
+            .setFromUnitVectors(new THREE.Vector3(0, 0, 1), faceNormal);
+          const faceCenter = reflectorCenter.clone()
+            .addScaledVector(faceNormal, 0.006);
+          const frame = new THREE.Mesh(
+            markerFrameGeometry.clone(),
+            guardrailReflectorRedMaterial
+          );
+          frame.position.copy(faceCenter);
+          frame.quaternion.copy(facingRotation);
+          frame.castShadow = false;
+          frame.receiveShadow = true;
+          frame.name = `Marco del reflector ${name}`;
+          group.add(frame);
+
+          const lens = new THREE.Mesh(markerLensGeometry.clone(), material);
+          lens.position.copy(faceCenter)
+            .addScaledVector(faceNormal, 0.002);
+          lens.quaternion.copy(facingRotation);
+          lens.castShadow = false;
+          lens.receiveShadow = true;
+          lens.name = `Lente retroreflectante ${name}`;
+          group.add(lens);
+
+          if (direction === 1) {
+            [-0.065, 0.065].forEach(verticalOffset => {
+              const fastener = new THREE.Mesh(
+                markerFastenerGeometry,
+                guardrailFastenerMaterial
+              );
+              fastener.position.copy(reflectorCenter)
+                .addScaledVector(faceNormal, 0.014)
+                .addScaledVector(
+                  towardRoad,
+                  -reflectorStandOff
+                );
+              fastener.position.y += verticalOffset;
+              fastener.quaternion.setFromUnitVectors(fastenerNormalAxis, faceNormal);
+              fastener.castShadow = false;
+              fastener.receiveShadow = true;
+              group.add(fastener);
+            });
+          }
+        });
+      } else {
+        const faceNormal = towardRoad;
+        const facingRotation = new THREE.Quaternion()
+          .setFromUnitVectors(new THREE.Vector3(0, 0, 1), faceNormal);
+        const face = new THREE.Mesh(
+          markerLensGeometry.clone(),
+          index % 2 === 0 ? guardrailReflectorRedMaterial : guardrailReflectorWhiteMaterial
+        );
+        face.position.copy(reflectorCenter);
+        face.quaternion.copy(facingRotation);
+        face.castShadow = false;
+        face.receiveShadow = true;
+        group.add(face);
+      }
     });
-    reflectorBackings.instanceMatrix.needsUpdate = true;
-    reflectorBackings.computeBoundingSphere();
-    reflectors.instanceMatrix.needsUpdate = true;
-    reflectors.computeBoundingSphere();
-    reflectorBackings.castShadow = false;
-    reflectorBackings.receiveShadow = true;
-    reflectors.castShadow = false;
-    reflectors.receiveShadow = true;
-    group.add(reflectorBackings);
-    group.add(reflectors);
   }
 
   scene.add(group);
@@ -12766,15 +15710,26 @@ function clearGuardrails() {
   guardrailGroups = [];
 }
 
+function clearBarandas() {
+  barandaGroups.forEach(group => {
+    scene.remove(group);
+    group.traverse(object => {
+      if (object.isMesh && !object.isInstancedMesh) object.geometry.dispose();
+    });
+  });
+  barandaGroups = [];
+}
+
 function renderGuardrailConfigList() {
   const list = $('guardrailConfigList');
   if (!list) return;
   list.replaceChildren();
-  if (!guardrailConfigs.length) {
+  const guardrails = guardrailConfigs.filter(config => config.type !== 'bridge-rail');
+  if (!guardrails.length) {
     list.textContent = 'Sin guardavías configuradas.';
     return;
   }
-  guardrailConfigs.forEach((config, index) => {
+  guardrails.forEach(config => {
     const row = document.createElement('div');
     row.className = 'guardrail-config-row';
     const description = document.createElement('span');
@@ -12785,12 +15740,31 @@ function renderGuardrailConfigList() {
       guardrailReferenceLabels,
       config.reference
     ) ? guardrailReferenceLabels[config.reference] : guardrailReferenceLabels.axis;
-    description.textContent = `${config.startStation.toFixed(2)}–${config.endStation.toFixed(2)} m; ${config.sideLabel}; desde ${referenceLabel}; H ${config.horizontalOffset.toFixed(2)} m; V ${verticalOffset} m; altura ${config.height.toFixed(2)} m`;
+    const typeLabel = guardrailCatalog[config.type]?.label || guardrailCatalog['w-beam'].label;
+    const parameters = Number.isFinite(config.postSpacing) && config.postSpacing > 0
+      ? `; postes cada ${config.postSpacing.toFixed(2)} m`
+      : '';
+    const section = Number.isFinite(config.sectionWidth)
+      ? `; sección ${config.sectionWidth.toFixed(2)} m`
+      : '';
+    const fill = config.type === 'jersey' ? '; hormigón macizo' : '';
+    const jerseyProfile = config.type === 'jersey'
+      ? jerseyProfileForConfig(config)
+      : null;
+    const jerseyExpansion = jerseyProfile
+      ? `; juntas de dilatación cada ${jerseyProfile.expansionSpacing.toFixed(2)} m, ancho ${jerseyProfile.expansionWidth.toFixed(3)} m`
+      : '';
+    const bridgeParameters = config.type === 'bridge-rail'
+      ? `; tubos Ø ${Number(config.tubeDiameter || 0.08).toFixed(3)} m; postes Ø ${Number(config.postDiameter || 0.10).toFixed(3)} m; separación vertical ${Number(config.railSpacing || 0.25).toFixed(2)} m`
+      : '';
+    description.textContent = `${typeLabel}${parameters}${section}${bridgeParameters}${fill}${jerseyExpansion}; ${config.startStation.toFixed(2)}–${config.endStation.toFixed(2)} m; ${config.sideLabel}; desde ${referenceLabel}; H ${config.horizontalOffset.toFixed(2)} m; V ${verticalOffset} m; altura ${config.height.toFixed(2)} m`;
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = 'Quitar';
     remove.addEventListener('click', () => {
       const before = guardrailConfigs.map(item => ({ ...item }));
+      const index = guardrailConfigs.indexOf(config);
+      if (index < 0) return;
       guardrailConfigs.splice(index, 1);
       renderGuardrailConfigList();
       rebuildGuardrails(activePath);
@@ -12798,6 +15772,44 @@ function renderGuardrailConfigList() {
         guardrailConfigs = snapshot;
         renderGuardrailConfigList();
         rebuildGuardrails(activePath);
+      });
+    });
+    row.append(description, remove);
+    list.append(row);
+  });
+}
+
+function renderBarandaConfigList() {
+  const list = $('barandaConfigList');
+  if (!list) return;
+  list.replaceChildren();
+  const barandas = barandaConfigs;
+  if (!barandas.length) {
+    list.textContent = 'Sin barandas configuradas.';
+    return;
+  }
+  barandas.forEach(config => {
+    const row = document.createElement('div');
+    row.className = 'guardrail-config-row';
+    const description = document.createElement('span');
+    const referenceLabel = guardrailReferenceLabels[config.reference] || guardrailReferenceLabels.axis;
+    description.textContent = `${guardrailCatalog['bridge-rail'].label}; postes cada ${Number(config.postSpacing || 0).toFixed(2)} m; tubos Ø ${Number(config.tubeDiameter || 0.08).toFixed(3)} m; postes Ø ${Number(config.postDiameter || 0.10).toFixed(3)} m; separación vertical ${Number(config.railSpacing || 0.25).toFixed(2)} m; ${config.startStation.toFixed(2)}–${config.endStation.toFixed(2)} m; ${config.sideLabel}; desde ${referenceLabel}; H ${config.horizontalOffset.toFixed(2)} m; V ${config.verticalOffset.toFixed(2)} m; altura ${config.height.toFixed(2)} m`;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = 'Quitar';
+    remove.addEventListener('click', () => {
+      const before = barandaConfigs.map(item => ({ ...item }));
+      const index = barandaConfigs.indexOf(config);
+      if (index < 0) return;
+      barandaConfigs.splice(index, 1);
+      renderGuardrailConfigList();
+      renderBarandaConfigList();
+      rebuildBarandas(activePath);
+      pushSnapshotUndo('quitar baranda', before, barandaConfigs, snapshot => {
+        barandaConfigs = snapshot;
+        renderGuardrailConfigList();
+        renderBarandaConfigList();
+        rebuildBarandas(activePath);
       });
     });
     row.append(description, remove);
@@ -12822,8 +15834,10 @@ function rebuildGuardrails(path) {
     endInput.value = Math.min(firstStation + 100, lastStation).toFixed(2);
   }
   updateGuardrailOffsetDefault();
+  updateJerseyJointSummaries();
 
-  guardrailConfigs.forEach(config => {
+  guardrailConfigs.filter(config => config.type !== 'bridge-rail').forEach(config => {
+    config.verticalReference = 'auto';
     if (config.side === 'left' || config.side === 'both') {
       const group = createGuardrailSide(path, config, 'left');
       if (group) guardrailGroups.push(group);
@@ -12831,6 +15845,22 @@ function rebuildGuardrails(path) {
     if (config.side === 'right' || config.side === 'both') {
       const group = createGuardrailSide(path, config, 'right');
       if (group) guardrailGroups.push(group);
+    }
+  });
+}
+
+function rebuildBarandas(path) {
+  clearBarandas();
+  renderBarandaConfigList();
+  if (!path || path.length < 2) return;
+  barandaConfigs.forEach(config => {
+    if (config.side === 'left' || config.side === 'both') {
+      const group = createGuardrailSide(path, config, 'left');
+      if (group) barandaGroups.push(group);
+    }
+    if (config.side === 'right' || config.side === 'both') {
+      const group = createGuardrailSide(path, config, 'right');
+      if (group) barandaGroups.push(group);
     }
   });
 }
@@ -12853,12 +15883,104 @@ function updateGuardrailOffsetDefault() {
   offsetInput.value = defaultOffset.toFixed(2);
 }
 
+function updateJerseyJointSummaries() {
+  const creationConfig = {
+    startStation: Number.parseFloat($('guardrailStart')?.value),
+    endStation: Number.parseFloat($('guardrailEnd')?.value),
+    jerseyExpansionSpacing: Number.parseFloat($('guardrailJerseyExpansionSpacing')?.value),
+    jerseyExpansionWidth: Number.parseFloat($('guardrailJerseyExpansionWidth')?.value)
+  };
+  const selectedConfig = {
+    startStation: Number.parseFloat($('selectedGuardrailStartStation')?.value),
+    endStation: Number.parseFloat($('selectedGuardrailEndStation')?.value),
+    jerseyExpansionSpacing: Number.parseFloat($('selectedGuardrailJerseyExpansionSpacing')?.value),
+    jerseyExpansionWidth: Number.parseFloat($('selectedGuardrailJerseyExpansionWidth')?.value)
+  };
+  const creationSummary = $('guardrailJerseyJointSummary');
+  const selectedSummary = $('selectedGuardrailJerseyJointSummary');
+  [creationConfig, selectedConfig].forEach((config, index) => {
+    const target = index === 0 ? creationSummary : selectedSummary;
+    if (!target) return;
+    if (!Number.isFinite(config.jerseyExpansionSpacing) ||
+      config.jerseyExpansionSpacing < 2 ||
+      config.jerseyExpansionSpacing > 50 ||
+      !Number.isFinite(config.jerseyExpansionWidth) ||
+      config.jerseyExpansionWidth < 0.01 ||
+      config.jerseyExpansionWidth > 0.10) {
+      target.textContent = 'Distancia válida: 2–50 m; ancho válido: 0.01–0.10 m.';
+      return;
+    }
+    target.textContent = jerseyExpansionSummary(config);
+  });
+}
+
+function syncGuardrailTypeParameters() {
+  const type = $('guardrailType')?.value || 'w-beam';
+  const catalogEntry = guardrailCatalog[type];
+  if (!catalogEntry) return;
+  if ($('bridgeRailParameters')) {
+    $('bridgeRailParameters').hidden = type !== 'bridge-rail';
+  }
+  if ($('photoRailSpacingRow')) {
+    $('photoRailSpacingRow').hidden = type !== 'photo-guardrail';
+  }
+  if ($('guardrailTypeDescription')) {
+    $('guardrailTypeDescription').textContent = catalogEntry.description;
+  }
+  if ($('guardrailPostSpacing')) {
+    $('guardrailPostSpacing').value = String(catalogEntry.postSpacing || 0);
+  }
+  if ($('guardrailSectionWidth')) {
+    $('guardrailSectionWidth').value = String(catalogEntry.sectionWidth);
+  }
+  if ($('jerseyParameters')) {
+    $('jerseyParameters').hidden = type !== 'jersey';
+  }
+  if ($('guardrailSectionWidthLabel')) {
+    $('guardrailSectionWidthLabel').textContent = type === 'jersey'
+      ? 'Ancho de base AB (m)'
+      : 'Ancho/espesor de sección (m)';
+  }
+  if ($('guardrailHeightLabel')) {
+    $('guardrailHeightLabel').textContent = type === 'jersey'
+      ? 'Altura total HT desde la base (m)'
+      : 'Altura superior desde la calzada (m)';
+  }
+  if (type === 'jersey' &&
+    $('guardrailHeight')?.dataset.userSet !== 'true' &&
+    $('guardrailHeight')) {
+    $('guardrailHeight').value = '1';
+  }
+  updateJerseyJointSummaries();
+  if ($('guardrailPostSpacingRow')) {
+    $('guardrailPostSpacingRow').hidden = catalogEntry.postSpacing <= 0;
+  }
+}
+
 function addGuardrailConfig() {
   const startStation = Number.parseFloat($('guardrailStart').value);
   const endStation = Number.parseFloat($('guardrailEnd').value);
+  const guardrailType = $('guardrailType')?.value || 'w-beam';
+  const postSpacing = Number.parseFloat($('guardrailPostSpacing')?.value);
+  const sectionWidth = Number.parseFloat($('guardrailSectionWidth')?.value);
+  const tubeDiameter = Number.parseFloat($('guardrailTubeDiameter')?.value);
+  const postDiameter = Number.parseFloat($('guardrailPostDiameter')?.value);
+  const railSpacing = guardrailType === 'photo-guardrail'
+    ? Number.parseFloat($('photoGuardrailRailSpacing')?.value)
+    : Number.parseFloat($('guardrailRailSpacing')?.value);
+  const jerseyProfile = {
+    topWidth: Number.parseFloat($('guardrailJerseyTopWidth')?.value),
+    midWidth: Number.parseFloat($('guardrailJerseyMidWidth')?.value),
+    midHeight: Number.parseFloat($('guardrailJerseyMidHeight')?.value),
+    breakHeight: Number.parseFloat($('guardrailJerseyBreakHeight')?.value),
+    breakWidth: Number.parseFloat($('guardrailJerseyBreakWidth')?.value),
+    expansionSpacing: Number.parseFloat($('guardrailJerseyExpansionSpacing')?.value),
+    expansionWidth: Number.parseFloat($('guardrailJerseyExpansionWidth')?.value)
+  };
   const height = Number.parseFloat($('guardrailHeight').value);
   const horizontalOffset = Number.parseFloat($('guardrailOffsetHorizontal').value);
   const verticalOffset = Number.parseFloat($('guardrailOffsetVertical').value);
+  const verticalReference = 'auto';
   const side = $('guardrailSide').value;
   const reference = $('guardrailReference').value;
   const referenceLabel = Object.prototype.hasOwnProperty.call(
@@ -12887,14 +16009,55 @@ function addGuardrailConfig() {
     setStatus('El desplazamiento vertical debe estar entre -10 y 10 m desde la rasante.');
     return;
   }
+  if (guardrailCatalog[guardrailType]?.postSpacing > 0 &&
+    (!Number.isFinite(postSpacing) || postSpacing < 0.5 || postSpacing > 10)) {
+    setStatus('La separación entre postes debe estar entre 0.50 y 10 m.');
+    return;
+  }
+  if (!Number.isFinite(sectionWidth) || sectionWidth < 0.05 || sectionWidth > 2) {
+    setStatus('El ancho/espesor de sección debe estar entre 0.05 y 2 m.');
+    return;
+  }
+  if (guardrailType === 'jersey' &&
+    !isValidJerseyProfile(jerseyProfile, sectionWidth, height)) {
+    setStatus('Revisa el perfil New Jersey: AT ≤ AM ≤ AQ ≤ AB y 0 < HQ < HM < HT.');
+    return;
+  }
+  if (guardrailType === 'bridge-rail' &&
+    (!Number.isFinite(tubeDiameter) || tubeDiameter < 0.03 || tubeDiameter > 0.30 ||
+      !Number.isFinite(postDiameter) || postDiameter < 0.03 || postDiameter > 0.30 ||
+      !Number.isFinite(railSpacing) || railSpacing < 0.10 || railSpacing > 1)) {
+    setStatus('Revisa los diámetros y la separación vertical de la baranda tubular.');
+    return;
+  }
+  if (guardrailType === 'photo-guardrail' &&
+    (!Number.isFinite(railSpacing) || railSpacing < 0.18 || railSpacing > 0.55)) {
+    setStatus('La separación vertical de los perfiles debe estar entre 0.18 y 0.55 m.');
+    return;
+  }
   const sideLabels = { left: 'lado izquierdo', right: 'lado derecho', both: 'ambos lados' };
   const before = guardrailConfigs.map(item => ({ ...item }));
   guardrailConfigs.push({
+    type: guardrailCatalog[guardrailType] ? guardrailType : 'w-beam',
+    postSpacing: guardrailCatalog[guardrailType]?.postSpacing > 0 ? postSpacing : 0,
+    sectionWidth,
+    tubeDiameter,
+    postDiameter,
+    railSpacing,
+    jerseyTopWidth: guardrailType === 'jersey' ? jerseyProfile.topWidth : null,
+    jerseyMidWidth: guardrailType === 'jersey' ? jerseyProfile.midWidth : null,
+    jerseyMidHeight: guardrailType === 'jersey' ? jerseyProfile.midHeight : null,
+    jerseyBreakHeight: guardrailType === 'jersey' ? jerseyProfile.breakHeight : null,
+    jerseyBreakWidth: guardrailType === 'jersey' ? jerseyProfile.breakWidth : null,
+    jerseyExpansionSpacing: guardrailType === 'jersey' ? jerseyProfile.expansionSpacing : null,
+    jerseyExpansionWidth: guardrailType === 'jersey' ? jerseyProfile.expansionWidth : null,
+    fill: guardrailType === 'jersey' ? 'concrete' : null,
     startStation,
     endStation,
     height,
     horizontalOffset,
     verticalOffset,
+    verticalReference,
     side,
     sideLabel: sideLabels[side],
     reference
@@ -12906,7 +16069,79 @@ function addGuardrailConfig() {
     renderGuardrailConfigList();
     rebuildGuardrails(activePath);
   });
-  setStatus(`Guardavía metálica agregada desde ${startStation.toFixed(2)} hasta ${endStation.toFixed(2)} m, en ${sideLabels[side]}, proyectada desde ${referenceLabel} con desplazamiento H ${horizontalOffset.toFixed(2)} m y V ${verticalOffset.toFixed(2)} m, y altura ${height.toFixed(2)} m.`);
+  setStatus(`${guardrailCatalog[guardrailType]?.label || 'Guardavía'} agregada desde ${startStation.toFixed(2)} hasta ${endStation.toFixed(2)} m, en ${sideLabels[side]}, proyectada desde ${referenceLabel} con desplazamiento H ${horizontalOffset.toFixed(2)} m y V ${verticalOffset.toFixed(2)} m, y altura ${height.toFixed(2)} m.`);
+}
+
+function addBarandaConfig() {
+  const startStation = Number.parseFloat($('barandaStart').value);
+  const endStation = Number.parseFloat($('barandaEnd').value);
+  const postSpacing = Number.parseFloat($('barandaPostSpacing').value);
+  const tubeDiameter = Number.parseFloat($('barandaTubeDiameter').value);
+  const postDiameter = Number.parseFloat($('barandaPostDiameter').value);
+  const railSpacing = Number.parseFloat($('barandaRailSpacing').value);
+  const height = Number.parseFloat($('barandaHeight').value);
+  const horizontalOffset = Number.parseFloat($('barandaOffsetHorizontal').value);
+  const verticalOffset = Number.parseFloat($('barandaOffsetVertical').value);
+  const verticalReference = $('barandaVerticalReference')?.value || 'auto';
+  const side = $('barandaSide').value;
+  const reference = $('barandaReference').value;
+  const referenceLabel = Object.prototype.hasOwnProperty.call(guardrailReferenceLabels, reference)
+    ? guardrailReferenceLabels[reference]
+    : null;
+  if (!referenceLabel) {
+    setStatus('Selecciona una referencia válida para proyectar la baranda.');
+    return;
+  }
+  if (!pathProgressAtStation(activePath, startStation) || !pathProgressAtStation(activePath, endStation) ||
+    !Number.isFinite(startStation) || !Number.isFinite(endStation) || endStation <= startStation) {
+    setStatus('Indica progresivas válidas dentro del alineamiento y una final posterior a la inicial.');
+    return;
+  }
+  if (verticalReference === 'profile' &&
+    !Number.isFinite(guardrailProfileSceneHeightAtStation((startStation + endStation) / 2))) {
+    setStatus('No hay una rasante/perfil disponible para esta progresiva. Cárgalo o selecciona “Corredor/superficie existente”.');
+    return;
+  }
+  if (!Number.isFinite(postSpacing) || postSpacing < 0.5 || postSpacing > 10 ||
+    !Number.isFinite(tubeDiameter) || tubeDiameter < 0.03 || tubeDiameter > 0.30 ||
+    !Number.isFinite(postDiameter) || postDiameter < 0.03 || postDiameter > 0.30 ||
+    !Number.isFinite(railSpacing) || railSpacing < 0.10 || railSpacing > 1 ||
+    !Number.isFinite(height) || height < 0.5 || height > 1.5 ||
+    !Number.isFinite(horizontalOffset) || horizontalOffset < 0 || horizontalOffset > 50 ||
+    !Number.isFinite(verticalOffset) || verticalOffset < -10 || verticalOffset > 10) {
+    setStatus('Revisa las dimensiones, alturas y desplazamientos de la baranda.');
+    return;
+  }
+  const sideLabels = { left: 'lado izquierdo', right: 'lado derecho', both: 'ambos lados' };
+  const before = barandaConfigs.map(item => ({ ...item }));
+  barandaConfigs.push({
+    type: 'bridge-rail',
+    postSpacing,
+    sectionWidth: 0.10,
+    tubeDiameter,
+    postDiameter,
+    railSpacing,
+    fill: null,
+    startStation,
+    endStation,
+    height,
+    horizontalOffset,
+    verticalOffset,
+    verticalReference,
+    side,
+    sideLabel: sideLabels[side],
+    reference
+  });
+  renderGuardrailConfigList();
+  renderBarandaConfigList();
+  rebuildBarandas(activePath);
+  pushSnapshotUndo('agregar baranda', before, barandaConfigs, snapshot => {
+    barandaConfigs = snapshot;
+    renderGuardrailConfigList();
+    renderBarandaConfigList();
+    rebuildBarandas(activePath);
+  });
+  setStatus(`Baranda tubular agregada desde ${startStation.toFixed(2)} hasta ${endStation.toFixed(2)} m, en ${sideLabels[side]}, proyectada desde ${referenceLabel}.`);
 }
 
 const roadsideAssetCatalog = [
@@ -19454,8 +22689,10 @@ function buildCorridor(points, width, preserveComponents = false) {
     scene.add(markingMesh);
   }
   syncRoadStudTargetOptions();
-  createTraffic(points);
+  refreshTrafficRouteOptions();
+  createTraffic(getTrafficRoutePath());
   rebuildGuardrails(points);
+  rebuildBarandas(points);
   rebuildRoadsideAssets(points);
   window.corridorMesh = corridorMesh;
   updateCorridorVisibility(false);
@@ -19486,7 +22723,7 @@ function syncRoadMarkingCodeControls(preferredCode = null) {
     if (mode.value === 'point-code' && activeAlignment) mode.value = 'standard';
     $('markingPointCodeControls').hidden = true;
     $('markingPointCodeStatus').textContent =
-      'Sin códigos de punto en el alineamiento; se usa el trazado estándar.';
+      'No hay códigos de punto en el alineamiento activo. Importa o selecciona un LandXML con secciones transversales codificadas.';
     return;
   }
 
@@ -21025,6 +24262,7 @@ function buildAlignmentVisualization(alignment) {
   updateTrafficSpeedControls();
   const path = alignmentToPoints(alignment, CONFIG.vertExag, origin);
   activePath = path;
+  refreshTrafficRouteOptions();
   updateVehiclePlacementControls();
   rebuildAlignmentLabels(path);
   updateManualRoadMarkingStationRange();
@@ -21097,8 +24335,9 @@ function buildAlignmentVisualization(alignment) {
   syncRoadStudTargetOptions();
   rebuildManualRoadMarkings();
   updateCorridorVisibility();
-  createTraffic(path);
+  createTraffic(getTrafficRoutePath());
   rebuildGuardrails(path);
+  rebuildBarandas(path);
   rebuildRoadsideAssets(path);
   const bounds = corridorFocusBounds();
   if (!bounds.isEmpty()) {
@@ -21342,7 +24581,8 @@ orbitControls.enabled = false;
 orbitControls.target.set(0, 0, 0);
 orbitControls.enableZoom = true;
 orbitControls.zoomToCursor = true;
-orbitControls.zoomSpeed = 0.5;
+let orbitZoomBaseSpeed = 1.5;
+orbitControls.zoomSpeed = orbitZoomBaseSpeed;
 orbitControls.mouseButtons = {
   LEFT: THREE.MOUSE.ROTATE,
   MIDDLE: THREE.MOUSE.PAN,
@@ -21352,6 +24592,14 @@ orbitControls.touches = {
   ONE: THREE.TOUCH.ROTATE,
   TWO: THREE.TOUCH.DOLLY_PAN
 };
+renderer.domElement.addEventListener('wheel', event => {
+  if (!orbitControls.enabled) return;
+  orbitControls.zoomSpeed = adaptiveOrbitZoomSpeed(
+    orbitZoomBaseSpeed,
+    orbitControls.getDistance(),
+    event.shiftKey
+  );
+}, { capture: true });
 let cameraViewInteractionStarted = false;
 let cameraViewInteractionStartQuaternion = null;
 orbitControls.addEventListener('start', () => {
@@ -21692,27 +24940,64 @@ function updateSelectedVehicleProperties(
   $('selectedVehicleDimensions').textContent = dimensions
     ? `${dimensions.width.toFixed(2)} × ${dimensions.length.toFixed(2)} × ${dimensions.height.toFixed(2)} m`
     : 'No disponibles';
-  const station = drive.stationAt(vehicle.userData.progress);
+  const routeSample = getPathSample(
+    getTrafficRoutePath(),
+    vehicle.userData.progress,
+    vehicle.userData.curvatureProbeDistance
+  );
+  const station = routeSample?.station;
   $('selectedVehicleStation').textContent = Number.isFinite(station)
     ? `${station.toFixed(2)} m`
     : `${Number(vehicle.userData.configuredStation || 0).toFixed(2)} m`;
+  const routeTangentLength = routeSample
+    ? Math.hypot(routeSample.tangent.x, routeSample.tangent.z)
+    : 0;
+  const horizontalOffsetMeters = routeSample &&
+    Number.isFinite(routeTangentLength) &&
+    routeTangentLength > 1e-8 &&
+    Number.isFinite(vehicle.position.x) &&
+    Number.isFinite(vehicle.position.z)
+    ? signedRouteLateralOffsetMeters(
+      vehicle.position.x,
+      vehicle.position.z,
+      routeSample.position.x,
+      routeSample.position.z,
+      routeSample.tangent.x,
+      routeSample.tangent.z,
+      trafficRoadOffsetToNormalSign()
+    )
+    : null;
+  $('selectedVehicleLane').textContent = Number.isFinite(horizontalOffsetMeters)
+    ? `${horizontalOffsetMeters >= 0 ? '+' : ''}${horizontalOffsetMeters.toFixed(2)} m`
+    : 'No disponible';
+  const verticalOffsetMeters = Number(vehicle.userData.heightOffset || 0);
+  $('selectedVehicleVerticalOffset').textContent =
+    `${verticalOffsetMeters >= 0 ? '+' : ''}${verticalOffsetMeters.toFixed(2)} m`;
   $('selectedVehicleSpeed').textContent = `${Number(vehicle.userData.realSpeedKmh || 0).toFixed(1)} km/h`;
   const trajectoryState = vehicle.userData.steeredVehicleState;
+  const normativeMode = trafficSimulationMode === 'normative';
+  $('selectedVehicleLateralOffsetRow').hidden = !normativeMode;
+  const lateralOffsetMeters = normativeMode &&
+    Number.isFinite(trajectoryState?.lateralOffsetMeters)
+    ? trajectoryState.lateralOffsetMeters
+    : null;
+  $('selectedVehicleLateralOffset').textContent = Number.isFinite(lateralOffsetMeters)
+    ? `${lateralOffsetMeters >= 0 ? '+' : ''}${lateralOffsetMeters.toFixed(2)} m`
+    : 'No disponible en este modo';
   const trajectoryStatusLabels = {
     'outside-pavement': 'Fuera del pavimento',
-    'centerline-crossing': 'Cruza el eje de calzada',
+    'centerline-crossing': 'Cruza el eje del carril (sin detención)',
+    'loss-of-control': 'Pérdida de control: adherencia insuficiente en curva',
     unverified: 'Sin límites de pavimento; no verificada',
     pending: 'Pendiente de verificación'
   };
-  const trajectoryStatus = trafficSimulationMode !== 'steered'
+  const trajectoryStatus = !trafficUsesSteeredTrajectory()
     ? 'No disponible en este modo'
     : vehicle.userData.retreatPlan?.stage === 'backing'
       ? 'Retrocediendo hacia una plazoleta'
       : vehicle.userData.retreatPlan?.stage === 'waiting'
         ? 'Esperando en la plazoleta para ceder el paso'
-        : vehicle.userData.trajectorySafetyStop
-          ? 'Detenido para no salir del pavimento'
-          : vehicle.userData.steeringLimitStopNotified
+        : vehicle.userData.steeringLimitStopNotified
             ? 'Detenido antes de superar el límite de dirección'
             : trajectoryStatusLabels[vehicle.userData.trajectoryStatus] ||
               (Number.isFinite(trajectoryState?.pavementClearanceMeters)
@@ -21721,25 +25006,25 @@ function updateSelectedVehicleProperties(
                     ? ` · carrocería ${trajectoryState.bodyPavementClearanceMeters.toFixed(2)} m`
                     : '')
                 : 'Trayectoria guiada por dirección');
-  $('selectedVehicleTrajectoryStatus').textContent = trajectoryStatus;
-  const placementSample = getPathSample(
-    activePath,
-    vehicle.userData.progress,
-    vehicle.userData.curvatureProbeDistance
-  );
-  const placementBounds = placementSample
-    ? getTrafficRoadBoundsAtStation(placementSample.station)
+  const speedStatus = vehicle.userData.normativeSpeedExceeded &&
+    Number.isFinite(vehicle.userData.normativeDesignSpeedKmh)
+    ? `Frenando: supera diseño (${vehicle.userData.normativeDesignSpeedKmh.toFixed(0)} km/h)`
     : null;
-  const placementDirection = vehicle.userData.direction || 1;
-  const pavementCenterOffset = placementBounds
-    ? (placementBounds.min + placementBounds.max) / 2 *
-      trafficRoadOffsetToNormalSign() / placementDirection
-    : 0;
-  const configuredLaneOffset =
-    trafficLaneOffsetFor(vehicle, placementBounds) + pavementCenterOffset;
-  $('selectedVehicleLane').textContent =
-    `${configuredLaneOffset.toFixed(2)} m` +
-    (Number.isFinite(vehicle.userData.lane) ? '' : ' (automático)');
+  const safetyDiagnostic = normativeMode
+    ? vehicle.userData.normativeSafetyDiagnostic
+    : null;
+  const safetyStatus = safetyDiagnostic?.type === 'edge'
+    ? 'Frenando para mantenerse dentro del pavimento'
+    : safetyDiagnostic?.type === 'speed-bump'
+      ? `Reduciendo ante rompemuelles (${safetyDiagnostic.distanceMeters.toFixed(1)} m)`
+      : safetyDiagnostic?.type === 'obstacle'
+        ? `Frenando ante ${safetyDiagnostic.name} (${safetyDiagnostic.distanceMeters.toFixed(1)} m)`
+        : null;
+  $('selectedVehicleTrajectoryStatus').textContent = [
+    trajectoryStatus,
+    speedStatus,
+    safetyStatus
+  ].filter(Boolean).join(' · ');
   if (syncPlacementInputs) {
     $('selectedVehicleHeightOffset').value =
       Number(vehicle.userData.heightOffset || 0).toFixed(2);
@@ -21822,7 +25107,131 @@ function selectedObjectMaterialColorInputValue(component, meshes, materialKey) {
   return materialColorInputValue(component?.color ?? firstObjectMaterialColor(meshes));
 }
 
+function barandaGroupForObject(object) {
+  if (!object) return null;
+  return barandaGroups.find(group =>
+    group === object || group.getObjectById(object.id) === object
+  ) || null;
+}
+
+function barandaConfigForObject(object) {
+  const group = barandaGroupForObject(object);
+  const config = group?.userData?.guardrailConfig;
+  return barandaConfigs.includes(config) ? config : null;
+}
+
 function renderSelectedObjectProperties(object) {
+  const guardrailRoot = [...guardrailGroups, ...barandaGroups].find(group =>
+    group === object || group === object?.parent || group.getObjectById(object?.id) === object
+  ) || [object, object?.parent].find(current => {
+    for (let ancestor = current; ancestor; ancestor = ancestor.parent) {
+      if ([...guardrailGroups, ...barandaGroups].includes(ancestor)) return true;
+    }
+    return false;
+  });
+  let guardrailConfig = guardrailRoot?.userData?.guardrailConfig;
+  if (!guardrailConfig && object) {
+    for (let ancestor = object; ancestor; ancestor = ancestor.parent) {
+      if (ancestor.userData?.guardrailConfig) {
+        guardrailConfig = ancestor.userData.guardrailConfig;
+        break;
+      }
+    }
+  }
+  const guardrailProperties = $('selectedGuardrailProperties');
+  const barandaProperties = $('selectedBarandaProperties');
+  const selectedBarandaConfig = barandaConfigForObject(object);
+  if (selectedBarandaConfig) guardrailConfig = selectedBarandaConfig;
+  const isBaranda = Boolean(selectedBarandaConfig);
+  if (guardrailProperties) guardrailProperties.hidden = !guardrailConfig || isBaranda;
+  if (barandaProperties) barandaProperties.hidden = !isBaranda;
+  if (guardrailConfig) {
+    const type = guardrailConfig.type || 'w-beam';
+    if (isBaranda) {
+      if ($('selectedBarandaStartStation')) $('selectedBarandaStartStation').value = String(guardrailConfig.startStation);
+      if ($('selectedBarandaEndStation')) $('selectedBarandaEndStation').value = String(guardrailConfig.endStation);
+      if ($('selectedBarandaVerticalReference')) $('selectedBarandaVerticalReference').value = guardrailConfig.verticalReference || 'auto';
+      if ($('selectedBarandaProfileRow')) $('selectedBarandaProfileRow').hidden =
+        (guardrailConfig.verticalReference || 'auto') !== 'profile';
+      populateGuardrailProfileReferences();
+      if ($('selectedBarandaPostSpacing')) $('selectedBarandaPostSpacing').value = String(guardrailConfig.postSpacing || 2);
+      if ($('selectedBarandaTubeDiameter')) $('selectedBarandaTubeDiameter').value = String(guardrailConfig.tubeDiameter || 0.08);
+      if ($('selectedBarandaPostDiameter')) $('selectedBarandaPostDiameter').value = String(guardrailConfig.postDiameter || 0.10);
+      if ($('selectedBarandaRailSpacing')) $('selectedBarandaRailSpacing').value = String(guardrailConfig.railSpacing || 0.25);
+      if ($('selectedBarandaHeight')) $('selectedBarandaHeight').value = String(guardrailConfig.height);
+      if ($('selectedBarandaHorizontalOffset')) $('selectedBarandaHorizontalOffset').value = String(guardrailConfig.horizontalOffset);
+      if ($('selectedBarandaVerticalOffset')) $('selectedBarandaVerticalOffset').value = String(guardrailConfig.verticalOffset);
+    }
+    if ($('selectedGuardrailType')) $('selectedGuardrailType').value = type;
+    if ($('selectedGuardrailSide')) {
+      $('selectedGuardrailSide').value = ['left', 'right', 'both'].includes(guardrailConfig.side)
+        ? guardrailConfig.side
+        : guardrailRoot?.userData?.guardrailSide || 'left';
+    }
+    populateGuardrailProfileReferences();
+    if ($('selectedGuardrailStartStation')) {
+      $('selectedGuardrailStartStation').value = Number.isFinite(guardrailConfig.startStation)
+        ? String(guardrailConfig.startStation)
+        : '';
+    }
+    if ($('selectedGuardrailEndStation')) {
+      $('selectedGuardrailEndStation').value = Number.isFinite(guardrailConfig.endStation)
+        ? String(guardrailConfig.endStation)
+        : '';
+    }
+    if ($('selectedGuardrailPostSpacing')) {
+      $('selectedGuardrailPostSpacing').value = String(guardrailConfig.postSpacing || 0);
+    }
+    if ($('selectedGuardrailSectionWidth')) {
+      $('selectedGuardrailSectionWidth').value = String(guardrailConfig.sectionWidth || guardrailCatalog[type]?.sectionWidth || 0.36);
+    }
+    if ($('selectedJerseyParameters')) {
+      $('selectedJerseyParameters').hidden = type !== 'jersey';
+    }
+    if ($('selectedGuardrailSectionWidthLabel')) {
+      $('selectedGuardrailSectionWidthLabel').textContent = type === 'jersey'
+        ? 'Ancho de base AB (m)'
+        : 'Ancho/espesor de sección (m)';
+    }
+    if ($('selectedGuardrailHeightLabel')) {
+      $('selectedGuardrailHeightLabel').textContent = type === 'jersey'
+        ? 'Altura total HT desde la base (m)'
+        : 'Altura superior desde la calzada (m)';
+    }
+    const jerseyProfile = jerseyProfileForConfig(guardrailConfig);
+    if ($('selectedGuardrailJerseyTopWidth')) {
+      $('selectedGuardrailJerseyTopWidth').value = String(jerseyProfile.topWidth);
+    }
+    if ($('selectedGuardrailJerseyMidWidth')) {
+      $('selectedGuardrailJerseyMidWidth').value = String(jerseyProfile.midWidth);
+    }
+    if ($('selectedGuardrailJerseyMidHeight')) {
+      $('selectedGuardrailJerseyMidHeight').value = String(jerseyProfile.midHeight);
+    }
+    if ($('selectedGuardrailJerseyBreakHeight')) {
+      $('selectedGuardrailJerseyBreakHeight').value = String(jerseyProfile.breakHeight);
+    }
+    if ($('selectedGuardrailJerseyBreakWidth')) {
+      $('selectedGuardrailJerseyBreakWidth').value = String(jerseyProfile.breakWidth);
+    }
+    if ($('selectedGuardrailJerseyExpansionSpacing')) {
+      $('selectedGuardrailJerseyExpansionSpacing').value = String(jerseyProfile.expansionSpacing);
+    }
+    if ($('selectedGuardrailJerseyExpansionWidth')) {
+      $('selectedGuardrailJerseyExpansionWidth').value = String(jerseyProfile.expansionWidth);
+    }
+    updateJerseyJointSummaries();
+    if ($('selectedGuardrailHeight')) $('selectedGuardrailHeight').value = String(guardrailConfig.height);
+    if ($('selectedGuardrailHorizontalOffset')) $('selectedGuardrailHorizontalOffset').value = String(guardrailConfig.horizontalOffset);
+    if ($('selectedGuardrailVerticalOffset')) $('selectedGuardrailVerticalOffset').value = String(guardrailConfig.verticalOffset);
+    if ($('selectedGuardrailPostSpacingRow')) $('selectedGuardrailPostSpacingRow').hidden = type === 'jersey';
+    if ($('selectedBridgeRailParameters')) $('selectedBridgeRailParameters').hidden = type !== 'bridge-rail';
+    if ($('selectedPhotoRailSpacingRow')) $('selectedPhotoRailSpacingRow').hidden = type !== 'photo-guardrail';
+    if ($('selectedGuardrailTubeDiameter')) $('selectedGuardrailTubeDiameter').value = String(guardrailConfig.tubeDiameter || 0.08);
+    if ($('selectedGuardrailPostDiameter')) $('selectedGuardrailPostDiameter').value = String(guardrailConfig.postDiameter || 0.10);
+    if ($('selectedGuardrailRailSpacing')) $('selectedGuardrailRailSpacing').value = String(guardrailConfig.railSpacing || 0.25);
+    if ($('selectedPhotoGuardrailRailSpacing')) $('selectedPhotoGuardrailRailSpacing').value = String(guardrailConfig.railSpacing || 0.25);
+  }
   const vehicle = trafficVehicleSelectionFor(object);
   $('selectedVehicleProperties').hidden = !vehicle;
   $('selectedObjectProperties').hidden = Boolean(vehicle);
@@ -22057,6 +25466,7 @@ function updateAlignmentPlanVisibility() {
 
 const trafficCameraLabels = {
   chase: 'Trasera 3/4',
+  panorama: 'Panorámica aérea',
   side: 'Lateral - ruedas',
   wheel: 'Rueda delantera',
   cockpit: 'Desde la cabina'
@@ -22165,6 +25575,10 @@ function setTrafficCameraMode(mode, recordHistory = true) {
   syncDriveProgressToFollowedVehicle();
   syncRouteScrubber();
   updateTrafficCamera(0);
+  requestAnimationFrame(() => {
+    trafficCameraInitialized = false;
+    updateTrafficCamera(0);
+  });
   setStatus(`Cámara ${trafficCameraLabels[mode]}: siguiendo a ${getTrafficCameraVehicle().name}.`);
 }
 
@@ -22180,10 +25594,12 @@ function setActiveMode(mode) {
   $('btnOrbit').classList.toggle('active', mode === 'orbit');
   $('btnWalk').classList.toggle('active', mode === 'walk');
   $('btnDrive').classList.toggle('active', mode === 'drive');
+  $('btnFollowAxis')?.classList.toggle('active', mode === 'follow-axis');
   syncCrosshairVisibility();
   setToolbarButtonState('hudOrbit', mode === 'orbit');
   setToolbarButtonState('hudWalk', mode === 'walk');
   setToolbarButtonState('hudDrive', mode === 'drive');
+  setToolbarButtonState('hudFollowAxis', mode === 'follow-axis');
   syncDriveSpeedControl();
 }
 
@@ -23344,6 +26760,7 @@ function deleteSelectedObject() {
       current.userData?.roadsideAssetId !== undefined ||
       current.userData?.toolspaceKey ||
       guardrailGroups.includes(current) ||
+      barandaGroups.includes(current) ||
       roadsideTrees.includes(current)) {
       root = current;
     }
@@ -23459,6 +26876,24 @@ function deleteSelectedObject() {
       }
     });
     setStatus('Árbol eliminado.');
+    return;
+  }
+
+  const barandaGroup = barandaGroupForObject(root);
+  const barandaConfig = barandaGroup?.userData?.guardrailConfig;
+  const barandaIndex = barandaConfigs.indexOf(barandaConfig);
+  if (barandaIndex >= 0) {
+    const before = barandaConfigs.map(config => ({ ...config }));
+    barandaConfigs.splice(barandaIndex, 1);
+    clearSelection();
+    renderBarandaConfigList();
+    rebuildBarandas(activePath);
+    pushSnapshotUndo('eliminar baranda metálica', before, barandaConfigs, snapshot => {
+      barandaConfigs = snapshot;
+      renderBarandaConfigList();
+      rebuildBarandas(activePath);
+    });
+    setStatus('Baranda metálica eliminada.');
     return;
   }
 
@@ -24084,7 +27519,8 @@ function canDeleteSelectedObjectFromContextMenu(object) {
   for (let current = object; current && current !== scene; current = current.parent) {
     if (current.userData?.manualRoadMarkingId !== undefined ||
         current.userData?.roadsideAssetId !== undefined ||
-        roadsideTrees.includes(current) || guardrailGroups.includes(current)) {
+        roadsideTrees.includes(current) || guardrailGroups.includes(current) ||
+        barandaGroups.includes(current)) {
       return true;
     }
   }
@@ -24700,7 +28136,7 @@ function applySelectedVehicleColor() {
   pushSnapshotUndo('cambiar color del vehículo', before, after, snapshot => {
     trafficConfigs = snapshot;
     renderTrafficConfigList();
-    createTraffic(activePath);
+    createTraffic(getTrafficRoutePath());
   });
   updateSelectedVehicleProperties(vehicle, true);
   setStatus(`Color de ${vehicle.userData.trafficModelLabel} actualizado.`);
@@ -24719,7 +28155,7 @@ function applySelectedVehiclePlacement() {
   if (!Number.isFinite(heightOffset) || heightOffset < -20 || heightOffset > 20 ||
     (laneOffset !== null &&
       (!Number.isFinite(laneOffset) || laneOffset < -50 || laneOffset > 50))) {
-    setStatus('La altura debe estar entre -20 y 20 m y el desplazamiento lateral absoluto, si se indica, entre -50 y 50 m.');
+    setStatus('La altura debe estar entre -20 y 20 m y el desplazamiento lateral desde el eje seleccionado, si se indica, entre -50 y 50 m.');
     return;
   }
 
@@ -24812,7 +28248,8 @@ function applySelectedVehiclePlacement() {
 
 function updateTrafficVehicleSpeedLimit(vehicle) {
   const config = trafficConfigs[vehicle.userData.trafficConfigIndex];
-  if (!config || !activePath.length) return false;
+  const routePath = getTrafficRoutePath();
+  if (!config || !routePath.length) return false;
   const designSpeedKmh = Number(vehicle.userData.designSpeedMps) * 3.6;
   const speedLimitKmh = configuredTrafficSpeedKmh(
     config,
@@ -24821,9 +28258,9 @@ function updateTrafficVehicleSpeedLimit(vehicle) {
   );
   if (!Number.isFinite(speedLimitKmh) || speedLimitKmh < 1) return false;
   vehicle.userData.speedLimitMps = speedLimitKmh / 3.6;
-  const actualSpeedMps = trafficSimulationMode !== 'kinematic'
+  const actualSpeedMps = !['kinematic', 'follow-axis'].includes(trafficSimulationMode)
     ? Math.max(0, vehicle.userData.simulationSpeedMps || 0)
-    : trafficSpeedAtProgress(vehicle, activePath, vehicle.userData.progress);
+    : trafficSpeedAtProgress(vehicle, routePath, vehicle.userData.progress);
   vehicle.userData.realSpeedKmh = actualSpeedMps * 3.6;
   vehicle.userData.speed = vehicle.userData.pathLength > 0
     ? actualSpeedMps / vehicle.userData.pathLength * vehicle.userData.direction
@@ -25073,6 +28510,7 @@ $('btnDrive').addEventListener('click', () => {
     setStatus('Modo Drive: recorrido automatico activo.');
   }
 });
+$('btnFollowAxis').addEventListener('click', activateFollowAxisMode);
 
 renderer.domElement.addEventListener('pointerdown', event => {
   if (activeTopPlanCommand && event.button === 0) {
@@ -25123,7 +28561,8 @@ renderer.domElement.addEventListener('click', handleSceneSelection);
 renderer.domElement.addEventListener('wheel', event => {
   if (orbitControls.enabled) return;
   event.preventDefault();
-  const factor = event.deltaY > 0 ? 1.08 : 0.92;
+  const step = event.shiftKey ? 0.02 : 0.08;
+  const factor = event.deltaY > 0 ? 1 + step : 1 / (1 + step);
   camera.fov = THREE.MathUtils.clamp(camera.fov * factor, 30, 90);
   camera.updateProjectionMatrix();
 }, { passive: false });
@@ -25490,6 +28929,10 @@ async function handleLoad(options = null) {
   }
   if (options?.replaceProjectFiles && !options?.projectSettings) {
     corridorElementConfigurations.clear();
+    trafficLaneLayout = 'auto';
+    const laneLayoutSelect = $('trafficLaneLayout');
+    laneLayoutSelect.value = trafficLaneLayout;
+    laneLayoutSelect.dispatchEvent(new Event('change', { bubbles: true }));
     activeElementBaselineKey = null;
     savedActiveElementBaselineKey = null;
     toolspaceStyleOverrides.clear();
@@ -25907,6 +29350,7 @@ async function handleLoad(options = null) {
       activeAlignment = null;
       updateTrafficSpeedControls();
       activePath = first.points;
+      refreshTrafficRouteOptions();
       updateVehiclePlacementControls();
       drive.setPoints(activePath);
       if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
@@ -26113,6 +29557,7 @@ function setCurrentProfile(profile, deferSceneUpdate = false) {
   } else if (activePath.length >= 2) {
     clearRoadsideTrees();
     activePath = applyCurrentProfile(activePath);
+    refreshTrafficRouteOptions();
     updateVehiclePlacementControls();
     drive.setPoints(activePath);
     if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
@@ -26156,8 +29601,12 @@ function getProjectSettings() {
       Array.from(corridorElementConfigurations, ([key, configuration]) => [key, {
         trafficConfigs: copyElementConfigs(configuration.trafficConfigs),
         guardrailConfigs: copyElementConfigs(configuration.guardrailConfigs),
+        barandaConfigs: copyElementConfigs(configuration.barandaConfigs),
         roadsideAssetConfigs: copyElementConfigs(configuration.roadsideAssetConfigs),
-        treeSpecies: configuration.treeSpecies || null
+        treeSpecies: configuration.treeSpecies || null,
+        trafficLaneLayout: trafficLaneLayoutOptions.has(configuration.trafficLaneLayout)
+          ? configuration.trafficLaneLayout
+          : 'auto'
       }])
     ),
     corridorMaterialAssignments: Object.fromEntries(corridorMaterialAssignments),
@@ -26229,6 +29678,9 @@ function publishVehicleMonitorState(now = performance.now()) {
       ? { ...group.userData.steeredVehicleState }
       : null,
     trajectoryStatus: group.userData.trajectoryStatus,
+    normativeSpeedExceeded: group.userData.normativeSpeedExceeded === true,
+    normativeDesignSpeedKmh: group.userData.normativeDesignSpeedKmh,
+    normativeControlLoss: group.userData.normativeControlLoss === true,
     wheelRollAngles: (group.userData.trafficWheels || []).map(wheel => wheel.rollAngle || 0),
     paused: trafficPaused
   }));
@@ -26258,13 +29710,16 @@ if (vehicleMonitorMode) {
           projectName: message.projectName,
           projectSettings: message.settings
         });
-        if (['kinematic', 'assisted', 'dynamic', 'steered', 'manual-maneuver'].includes(message.simulationMode)) {
+        if (['kinematic', 'assisted', 'dynamic', 'steered', 'manual-maneuver', 'follow-axis'].includes(message.simulationMode)) {
           trafficSimulationMode = message.simulationMode;
+          $('trafficDrivingMode').value = trafficSimulationMode;
+        } else {
+          trafficSimulationMode = 'steered';
           $('trafficDrivingMode').value = trafficSimulationMode;
         }
         trafficConfigs = copyElementConfigs(message.trafficConfigs);
         renderTrafficConfigList();
-        await createTraffic(activePath);
+        await createTraffic(getTrafficRoutePath());
         trafficPaused = true;
         drive.pause();
         vehicleMonitorSceneReady = true;
@@ -26275,15 +29730,18 @@ if (vehicleMonitorMode) {
       return;
     }
     if (message?.type !== 'vehicle-state' || !vehicleMonitorSceneReady) return;
-    if (['kinematic', 'assisted', 'dynamic', 'steered', 'manual-maneuver'].includes(message.simulationMode)) {
+    if (['kinematic', 'assisted', 'dynamic', 'steered', 'manual-maneuver', 'follow-axis'].includes(message.simulationMode)) {
       trafficSimulationMode = message.simulationMode;
+      $('trafficDrivingMode').value = trafficSimulationMode;
+    } else {
+      trafficSimulationMode = 'steered';
       $('trafficDrivingMode').value = trafficSimulationMode;
     }
     const nextTrafficConfigs = copyElementConfigs(message.trafficConfigs);
     if (JSON.stringify(nextTrafficConfigs) !== JSON.stringify(trafficConfigs)) {
       trafficConfigs = nextTrafficConfigs;
       renderTrafficConfigList();
-      await createTraffic(activePath);
+      await createTraffic(getTrafficRoutePath());
       trafficPaused = true;
     }
     const states = new Map((message.vehicles || []).map(vehicle => [vehicle.id, vehicle]));
@@ -26311,6 +29769,7 @@ if (vehicleMonitorMode) {
           'on-road',
           'centerline-crossing',
           'outside-pavement',
+          'loss-of-control',
           'unverified',
           'pending'
         ].includes(state.trajectoryStatus)
@@ -26319,6 +29778,14 @@ if (vehicleMonitorMode) {
             ? 'on-road'
             : 'unverified';
       }
+      group.userData.normativeSpeedExceeded =
+        state.normativeSpeedExceeded === true;
+      group.userData.normativeDesignSpeedKmh =
+        Number.isFinite(state.normativeDesignSpeedKmh)
+          ? state.normativeDesignSpeedKmh
+          : null;
+      group.userData.normativeControlLoss =
+        state.normativeControlLoss === true;
       group.userData.speed = 0;
       (group.userData.trafficWheels || []).forEach((wheel, index) => {
         if (!Number.isFinite(state.wheelRollAngles?.[index])) return;
@@ -26386,13 +29853,21 @@ function applyProjectInputSettings(settings) {
     Object.entries(settings.corridorElementConfigurations).forEach(([key, configuration]) => {
       if (!key || key.length > 320 || !configuration ||
           typeof configuration !== 'object' || Array.isArray(configuration)) return;
+      const elementConfigs = splitBarandaElementConfigs(
+        configuration.guardrailConfigs,
+        configuration.barandaConfigs
+      );
       corridorElementConfigurations.set(key, {
         trafficConfigs: copyElementConfigs(configuration.trafficConfigs),
-        guardrailConfigs: copyElementConfigs(configuration.guardrailConfigs),
+        guardrailConfigs: elementConfigs.guardrailConfigs,
+        barandaConfigs: elementConfigs.barandaConfigs,
         roadsideAssetConfigs: copyElementConfigs(configuration.roadsideAssetConfigs),
         treeSpecies: typeof configuration.treeSpecies === 'string'
           ? configuration.treeSpecies
-          : null
+          : null,
+        trafficLaneLayout: trafficLaneLayoutOptions.has(configuration.trafficLaneLayout)
+          ? configuration.trafficLaneLayout
+          : 'auto'
       });
     });
     const savedAssetIds = Array.from(corridorElementConfigurations.values())
@@ -27329,6 +30804,33 @@ $('activeBaselineSelect').addEventListener('change', event => {
   }
 });
 $('btnAddTraffic').addEventListener('click', addTrafficConfig);
+$('trafficLaneLayout').addEventListener('change', event => {
+  const nextLayout = event.target.value;
+  if (!trafficLaneLayoutOptions.has(nextLayout)) {
+    event.target.value = trafficLaneLayout;
+    return;
+  }
+  if (nextLayout === trafficLaneLayout) return;
+  if (!activeAlignment || !activeElementBaselineKey) {
+    event.target.value = trafficLaneLayout;
+    setStatus('Carga o selecciona un alineamiento antes de configurar sus carriles.');
+    return;
+  }
+  if (!trafficPaused) {
+    event.target.value = trafficLaneLayout;
+    setStatus('Pausa el recorrido antes de cambiar la configuración de carriles.');
+    return;
+  }
+  trafficLaneLayout = nextLayout;
+  saveActiveElementConfiguration();
+  updateTrafficNormativeSummary();
+  setStatus('Configuración de carriles aplicada; los vehículos se reiniciaron en sus posiciones iniciales.');
+  createTraffic(getTrafficRoutePath()).catch(error => {
+    trafficBuildDiagnostic = `No se pudo aplicar la configuración de carriles: ${error.message || error}`;
+    renderTrafficConfigList();
+    setStatus(trafficBuildDiagnostic);
+  });
+});
 $('vehicleCount').addEventListener('input', renderVehiclePlacementOffsetInputs);
 $('vehicleCount').addEventListener('change', renderVehiclePlacementOffsetInputs);
 renderVehiclePlacementOffsetInputs();
@@ -27410,14 +30912,309 @@ $('roadsideAssetOffsetHorizontal').addEventListener('input', event => {
 });
 $('guardrailStart').addEventListener('input', event => {
   event.target.dataset.userSet = 'true';
+  updateJerseyJointSummaries();
 });
 $('guardrailEnd').addEventListener('input', event => {
   event.target.dataset.userSet = 'true';
+  updateJerseyJointSummaries();
+});
+[
+  'guardrailJerseyExpansionSpacing',
+  'guardrailJerseyExpansionWidth',
+  'selectedGuardrailStartStation',
+  'selectedGuardrailEndStation',
+  'selectedGuardrailJerseyExpansionSpacing',
+  'selectedGuardrailJerseyExpansionWidth'
+].forEach(id => {
+  $(id)?.addEventListener('input', updateJerseyJointSummaries);
 });
 $('guardrailOffsetHorizontal').addEventListener('input', event => {
   event.target.dataset.userSet = 'true';
 });
 $('guardrailReference').addEventListener('change', updateGuardrailOffsetDefault);
+$('guardrailHeight')?.addEventListener('input', event => {
+  event.target.dataset.userSet = 'true';
+});
+$('guardrailType')?.addEventListener('change', syncGuardrailTypeParameters);
+$('barandaAlignmentReference')?.addEventListener('change', syncBarandaSelectedAlignment);
+$('barandaStart')?.addEventListener('input', event => {
+  event.target.dataset.userSet = 'true';
+});
+$('barandaEnd')?.addEventListener('input', event => {
+  event.target.dataset.userSet = 'true';
+});
+$('barandaVerticalReference')?.addEventListener('change', () => {
+  if ($('barandaProfileRow')) {
+    $('barandaProfileRow').hidden =
+      $('barandaVerticalReference').value !== 'profile';
+  }
+  populateGuardrailProfileReferences();
+});
+$('barandaProfileReference')?.addEventListener('change', event => {
+  const profileName = event.target.value;
+  const profile = guardrailProfileByName(profileName);
+  if (profile) activeAlignment.corridorReferenceProfile = profile;
+  else if (activeAlignment) delete activeAlignment.corridorReferenceProfile;
+  const baseline = corridorBaselines.find(record => record.alignment === activeAlignment);
+  if (baseline?.key) {
+    if (profileName) corridorReferenceProfileOverrides.set(baseline.key, profileName);
+    else corridorReferenceProfileOverrides.delete(baseline.key);
+  }
+  rebuildBarandas(activePath);
+});
+$('btnAddBaranda')?.addEventListener('click', addBarandaConfig);
+syncGuardrailTypeParameters();
+populateGuardrailProfileReferences();
+$('selectedGuardrailType')?.addEventListener('change', () => {
+  const type = $('selectedGuardrailType').value;
+  if ($('selectedGuardrailPostSpacingRow')) $('selectedGuardrailPostSpacingRow').hidden = type === 'jersey';
+  if ($('selectedJerseyParameters')) $('selectedJerseyParameters').hidden = type !== 'jersey';
+  if ($('selectedGuardrailSectionWidthLabel')) {
+    $('selectedGuardrailSectionWidthLabel').textContent = type === 'jersey'
+      ? 'Ancho de base AB (m)'
+      : 'Ancho/espesor de sección (m)';
+  }
+  if ($('selectedGuardrailHeightLabel')) {
+    $('selectedGuardrailHeightLabel').textContent = type === 'jersey'
+      ? 'Altura total HT desde la base (m)'
+      : 'Altura superior desde la calzada (m)';
+  }
+  if ($('selectedBridgeRailParameters')) $('selectedBridgeRailParameters').hidden = type !== 'bridge-rail';
+  if ($('selectedPhotoRailSpacingRow')) $('selectedPhotoRailSpacingRow').hidden = type !== 'photo-guardrail';
+  if ($('selectedGuardrailPostSpacing') && guardrailCatalog[type]) {
+    $('selectedGuardrailPostSpacing').value = String(guardrailCatalog[type].postSpacing || 0);
+  }
+  if ($('selectedGuardrailSectionWidth') && guardrailCatalog[type]) {
+    $('selectedGuardrailSectionWidth').value = String(guardrailCatalog[type].sectionWidth);
+  }
+  updateJerseyJointSummaries();
+});
+function applySelectedGuardrailProperties() {
+  if (!selectedObject) return;
+  let guardrailConfig = null;
+  let selectedGuardrailSide = null;
+  for (let ancestor = selectedObject; ancestor; ancestor = ancestor.parent) {
+    if (guardrailGroups.includes(ancestor)) {
+      selectedGuardrailSide = ancestor.userData.guardrailSide;
+    }
+    if (ancestor.userData?.guardrailConfig) {
+      guardrailConfig = ancestor.userData.guardrailConfig;
+      break;
+    }
+  }
+  if (!guardrailConfig) return;
+  if (!guardrailConfigs.includes(guardrailConfig)) {
+    setStatus('No se encontró la configuración editable de esta guardavía.');
+    return;
+  }
+  const type = $('selectedGuardrailType').value;
+  const side = $('selectedGuardrailSide')?.value;
+  const startStation = Number.parseFloat($('selectedGuardrailStartStation')?.value);
+  const endStation = Number.parseFloat($('selectedGuardrailEndStation')?.value);
+  const verticalReference = 'auto';
+  const postSpacing = Number.parseFloat($('selectedGuardrailPostSpacing').value);
+  const sectionWidth = Number.parseFloat($('selectedGuardrailSectionWidth').value);
+  const height = Number.parseFloat($('selectedGuardrailHeight').value);
+  const horizontalOffset = Number.parseFloat($('selectedGuardrailHorizontalOffset').value);
+  const verticalOffset = Number.parseFloat($('selectedGuardrailVerticalOffset').value);
+  const tubeDiameter = Number.parseFloat($('selectedGuardrailTubeDiameter')?.value);
+  const postDiameter = Number.parseFloat($('selectedGuardrailPostDiameter')?.value);
+  const railSpacing = type === 'photo-guardrail'
+    ? Number.parseFloat($('selectedPhotoGuardrailRailSpacing')?.value)
+    : Number.parseFloat($('selectedGuardrailRailSpacing')?.value);
+  const jerseyProfile = {
+    topWidth: Number.parseFloat($('selectedGuardrailJerseyTopWidth')?.value),
+    midWidth: Number.parseFloat($('selectedGuardrailJerseyMidWidth')?.value),
+    midHeight: Number.parseFloat($('selectedGuardrailJerseyMidHeight')?.value),
+    breakHeight: Number.parseFloat($('selectedGuardrailJerseyBreakHeight')?.value),
+    breakWidth: Number.parseFloat($('selectedGuardrailJerseyBreakWidth')?.value),
+    expansionSpacing: Number.parseFloat($('selectedGuardrailJerseyExpansionSpacing')?.value),
+    expansionWidth: Number.parseFloat($('selectedGuardrailJerseyExpansionWidth')?.value)
+  };
+  if (!guardrailCatalog[type]) return;
+  if (!['left', 'right', 'both'].includes(side)) {
+    setStatus('Selecciona el lado izquierdo, derecho o ambos lados para la guardavía.');
+    return;
+  }
+  if (!Number.isFinite(startStation) || !Number.isFinite(endStation) || endStation <= startStation ||
+    !pathProgressAtStation(activePath, startStation) || !pathProgressAtStation(activePath, endStation)) {
+    setStatus('La progresiva inicial/final debe estar dentro del alineamiento y la final debe ser mayor.');
+    return;
+  }
+  if (!Number.isFinite(sectionWidth) || sectionWidth < 0.05 || sectionWidth > 2 ||
+    !Number.isFinite(height) || height < 0.5 || height > 1.5 ||
+    !Number.isFinite(horizontalOffset) || horizontalOffset < 0 || horizontalOffset > 50 ||
+    !Number.isFinite(verticalOffset) || verticalOffset < -10 || verticalOffset > 10 ||
+    (type === 'bridge-rail' &&
+      (!Number.isFinite(tubeDiameter) || tubeDiameter < 0.03 || tubeDiameter > 0.30 ||
+        !Number.isFinite(postDiameter) || postDiameter < 0.03 || postDiameter > 0.30 ||
+        !Number.isFinite(railSpacing) || railSpacing < 0.10 || railSpacing > 1)) ||
+    (type === 'photo-guardrail' &&
+      (!Number.isFinite(railSpacing) || railSpacing < 0.18 || railSpacing > 0.55)) ||
+    (guardrailCatalog[type].postSpacing > 0 &&
+      (!Number.isFinite(postSpacing) || postSpacing < 0.5 || postSpacing > 10))) {
+    setStatus('Revisa los valores de la guardavía seleccionada.');
+    return;
+  }
+  if (type === 'jersey' &&
+    !isValidJerseyProfile(jerseyProfile, sectionWidth, height)) {
+    setStatus('Revisa el perfil New Jersey: AT ≤ AM ≤ AQ ≤ AB y 0 < HQ < HM < HT.');
+    return;
+  }
+  Object.assign(guardrailConfig, {
+    type,
+    side,
+    startStation,
+    endStation,
+    verticalReference,
+    postSpacing: guardrailCatalog[type].postSpacing > 0 ? postSpacing : 0,
+    sectionWidth,
+    height,
+    horizontalOffset,
+    verticalOffset,
+    tubeDiameter,
+    postDiameter,
+    railSpacing,
+    jerseyTopWidth: type === 'jersey' ? jerseyProfile.topWidth : null,
+    jerseyMidWidth: type === 'jersey' ? jerseyProfile.midWidth : null,
+    jerseyMidHeight: type === 'jersey' ? jerseyProfile.midHeight : null,
+    jerseyBreakHeight: type === 'jersey' ? jerseyProfile.breakHeight : null,
+    jerseyBreakWidth: type === 'jersey' ? jerseyProfile.breakWidth : null,
+    jerseyExpansionSpacing: type === 'jersey' ? jerseyProfile.expansionSpacing : null,
+    jerseyExpansionWidth: type === 'jersey' ? jerseyProfile.expansionWidth : null,
+    fill: type === 'jersey' ? 'concrete' : null
+  });
+  rebuildGuardrails(activePath);
+  saveActiveElementConfiguration();
+  const updatedGuardrail = guardrailGroups.find(group =>
+    group.userData.guardrailConfig === guardrailConfig &&
+    group.userData.guardrailSide === (
+      side === 'both' ? selectedGuardrailSide || 'left' : side
+    )
+  );
+  if (updatedGuardrail) selectObject(updatedGuardrail);
+  if (type === 'jersey') {
+    const jointStations = jerseyExpansionStations(guardrailConfig);
+    const jointLocations = jointStations.length
+      ? jointStations.map(station => station.toFixed(2)).join(', ')
+      : 'ninguna dentro del tramo';
+    setStatus(
+      `New Jersey actualizado: AB ${sectionWidth.toFixed(2)} m, HT ${height.toFixed(2)} m. ` +
+      `${jointStations.length} juntas a ${jerseyProfile.expansionSpacing.toFixed(2)} m en ${side}; ` +
+      `progresivas: ${jointLocations}.`
+    );
+  } else {
+    setStatus(`Propiedades de guardavía aplicadas en ${side === 'both' ? 'ambos lados' : `lado ${side}`}.`);
+  }
+}
+$('btnApplySelectedGuardrailProperties')?.addEventListener(
+  'click',
+  applySelectedGuardrailProperties
+);
+$('selectedGuardrailSide')?.addEventListener('change', applySelectedGuardrailProperties);
+[
+  'selectedGuardrailStartStation',
+  'selectedGuardrailEndStation',
+  'selectedGuardrailSectionWidth',
+  'selectedGuardrailJerseyTopWidth',
+  'selectedGuardrailJerseyMidWidth',
+  'selectedGuardrailJerseyMidHeight',
+  'selectedGuardrailJerseyBreakHeight',
+  'selectedGuardrailJerseyBreakWidth',
+  'selectedGuardrailJerseyExpansionSpacing',
+  'selectedGuardrailJerseyExpansionWidth',
+  'selectedGuardrailHeight',
+  'selectedGuardrailHorizontalOffset',
+  'selectedGuardrailVerticalOffset'
+].forEach(id => {
+  $(id)?.addEventListener('change', () => {
+    if ($('selectedGuardrailType')?.value === 'jersey') {
+      applySelectedGuardrailProperties();
+    }
+  });
+});
+$('btnApplySelectedBarandaProperties')?.addEventListener('click', () => {
+  if (!selectedObject) return;
+  const selectedGroup = barandaGroupForObject(selectedObject);
+  const config = barandaConfigForObject(selectedObject);
+  if (!config || !selectedGroup) return;
+  const configIndex = barandaConfigs.indexOf(config);
+  const side = selectedGroup.userData.guardrailSide;
+  const before = barandaConfigs.map(item => ({ ...item }));
+  const startStation = Number.parseFloat($('selectedBarandaStartStation').value);
+  const endStation = Number.parseFloat($('selectedBarandaEndStation').value);
+  const postSpacing = Number.parseFloat($('selectedBarandaPostSpacing').value);
+  const tubeDiameter = Number.parseFloat($('selectedBarandaTubeDiameter').value);
+  const postDiameter = Number.parseFloat($('selectedBarandaPostDiameter').value);
+  const railSpacing = Number.parseFloat($('selectedBarandaRailSpacing').value);
+  const height = Number.parseFloat($('selectedBarandaHeight').value);
+  const horizontalOffset = Number.parseFloat($('selectedBarandaHorizontalOffset').value);
+  const verticalOffset = Number.parseFloat($('selectedBarandaVerticalOffset').value);
+  const verticalReference = $('selectedBarandaVerticalReference')?.value || 'auto';
+  if (!Number.isFinite(startStation) || !Number.isFinite(endStation) || endStation <= startStation ||
+    !pathProgressAtStation(activePath, startStation) || !pathProgressAtStation(activePath, endStation) ||
+    !Number.isFinite(postSpacing) || postSpacing < 0.5 || postSpacing > 10 ||
+    !Number.isFinite(tubeDiameter) || tubeDiameter < 0.03 || tubeDiameter > 0.30 ||
+    !Number.isFinite(postDiameter) || postDiameter < 0.03 || postDiameter > 0.30 ||
+    !Number.isFinite(railSpacing) || railSpacing < 0.10 || railSpacing > 1 ||
+    !Number.isFinite(height) || height < 0.5 || height > 1.5 ||
+    !Number.isFinite(horizontalOffset) || horizontalOffset < 0 || horizontalOffset > 50 ||
+    !Number.isFinite(verticalOffset) || verticalOffset < -10 || verticalOffset > 10) {
+    setStatus('Revisa las progresivas y propiedades de la baranda metálica.');
+    return;
+  }
+  Object.assign(config, {
+    startStation,
+    endStation,
+    postSpacing,
+    tubeDiameter,
+    postDiameter,
+    railSpacing,
+    height,
+    horizontalOffset,
+    verticalOffset,
+    verticalReference
+  });
+  const restoreBarandaProperties = snapshot => {
+    barandaConfigs = snapshot;
+    renderBarandaConfigList();
+    rebuildBarandas(activePath);
+    const restoredGroup = barandaGroups.find(group =>
+      group.userData.guardrailConfig === barandaConfigs[configIndex] &&
+      group.userData.guardrailSide === side
+    );
+    if (restoredGroup) selectObject(restoredGroup);
+  };
+  renderBarandaConfigList();
+  rebuildBarandas(activePath);
+  const updatedGroup = barandaGroups.find(group =>
+    group.userData.guardrailConfig === config &&
+    group.userData.guardrailSide === side
+  );
+  if (updatedGroup) selectObject(updatedGroup);
+  pushSnapshotUndo('modificar baranda metálica', before, barandaConfigs, restoreBarandaProperties);
+  setStatus('Propiedades de baranda metálica aplicadas.');
+});
+$('btnRemoveSelectedBaranda')?.addEventListener('click', () => {
+  if (!selectedObject) return;
+  const config = barandaConfigForObject(selectedObject);
+  if (!config) return;
+  const index = barandaConfigs.indexOf(config);
+  if (index < 0) return;
+  const before = barandaConfigs.map(item => ({ ...item }));
+  barandaConfigs.splice(index, 1);
+  clearSelection();
+  renderGuardrailConfigList();
+  renderBarandaConfigList();
+  rebuildBarandas(activePath);
+  pushSnapshotUndo('quitar baranda seleccionada', before, barandaConfigs, snapshot => {
+    barandaConfigs = snapshot;
+    renderGuardrailConfigList();
+    renderBarandaConfigList();
+    rebuildBarandas(activePath);
+  });
+  setStatus('Baranda metálica eliminada.');
+});
 renderRoadsideAssetTypeOptions();
 updateRoadsideAssetHeight();
 populateVegetationTreeSpecies();
@@ -27679,10 +31476,17 @@ observeSelectsIn($('max-toolbar'));
 $('vehiclePlacement').addEventListener('change', event => {
   updateVehiclePlacementControls();
 });
+$('trafficRouteSelect').addEventListener('change', event => {
+  selectTrafficRoute(event.target.value);
+});
 $('vehicleSpeedMode').addEventListener('change', updateTrafficSpeedControls);
 $('trafficDrivingMode').addEventListener('change', updateTrafficDrivingMode);
 $('vehicleSpeed').addEventListener('input', event => {
   event.target.dataset.userSet = 'true';
+  if ($('vehicleSpeedMode').value !== 'custom') {
+    $('vehicleSpeedMode').value = 'custom';
+    updateTrafficSpeedControls();
+  }
 });
 $('vehicleStation').addEventListener('input', event => {
   event.target.dataset.userSet = 'true';
@@ -27841,6 +31645,45 @@ function activateDriveView() {
   drive.follow = true;
   $('chkFollow').checked = true;
   setActiveMode('drive');
+}
+
+function selectedAxisRoutePoints() {
+  let object = selectedObject;
+  while (object) {
+    if (object === drive.line) {
+      if (activePath.length > 1) return activePath;
+    }
+    if (object.userData?.trafficRoutePoints?.length > 1) {
+      return object.userData.trafficRoutePoints;
+    }
+    object = object.parent;
+  }
+
+  if (activeAlignment && activePath.length > 1) return activePath;
+  return null;
+}
+
+function activateFollowAxisMode() {
+  finishCameraHistoryAction();
+  const before = captureCameraHistoryState();
+  const points = selectedAxisRoutePoints();
+  if (!points?.length || points.length < 2) {
+    setStatus('Seguir Eje: selecciona un eje, alineamiento o feature line.');
+    recordCameraHistoryAction('intentar Seguir Eje', before);
+    return;
+  }
+
+  drive.setPoints(points);
+  if (drive.line) {
+    if (!scene.children.includes(drive.line)) scene.add(drive.line);
+    drive.setShowLine(drive.showLine);
+  }
+  activateDriveView();
+  setActiveMode('follow-axis');
+  drive.play();
+  beginCameraHistoryAction('recorrido Seguir Eje');
+  recordCameraHistoryAction('cambiar a Seguir Eje', before);
+  setStatus(`Modo Seguir Eje: siguiendo "${selectedObject?.name || activeAlignment?.name || 'elemento seleccionado'}".`);
 }
 
 function syncRouteScrubber() {
@@ -29988,6 +33831,7 @@ const createToolDetailsByButton = {
   ribbonOpenVegetation: 'vegetationDetails',
   ribbonOpenTraffic: 'trafficDetails',
   ribbonOpenGuardrail: 'guardrailDetails',
+  ribbonOpenBaranda: 'barandaDetails',
   ribbonOpenRoadside: 'roadsideAssetDetails',
   ribbonOpenModel: 'modelAssetDetails',
   ribbonAddMarkings: 'roadMarkingDetails',
@@ -30143,6 +33987,7 @@ bindToolbarButton('hudRouteSettings', () => toggleRibbonFlyout('ribbonRouteFlyou
 bindToolbarButton('hudOrbit', () => $('btnOrbit').click());
 bindToolbarButton('hudWalk', () => $('btnWalk').click());
 bindToolbarButton('hudDrive', () => $('btnDrive').click());
+bindToolbarButton('hudFollowAxis', () => $('btnFollowAxis').click());
 bindToolbarButton('hudSatellite', () => toggleToolbarCheckbox('chkSatelliteImagery'));
 bindToolbarButton('hudMarkings', () => toggleToolbarCheckbox('chkRoadMarkings'));
 bindToolbarButton('ribbonAddMarkings', () => {
@@ -30334,6 +34179,40 @@ $('speed').addEventListener('input', e => {
   drive.speed = parseFloat(e.target.value);
   $('speedVal').textContent = drive.speed.toFixed(0);
 });
+const orbitZoomSpeedStorageKey = 'miu-orbit-zoom-speed';
+const orbitZoomSpeedInput = $('orbitZoomSpeed');
+const orbitZoomSpeedValue = $('orbitZoomSpeedVal');
+function setOrbitZoomSpeed(value, persist = false) {
+  const speed = Number(value);
+  if (!Number.isFinite(speed) || speed < 0.25 || speed > 8) return false;
+  orbitZoomBaseSpeed = speed;
+  orbitControls.zoomSpeed = orbitZoomBaseSpeed;
+  orbitZoomSpeedInput.value = String(speed);
+  orbitZoomSpeedValue.textContent = ((1 - Math.pow(0.95, speed)) * 100).toFixed(1);
+  if (persist) {
+    try {
+      window.localStorage.setItem(orbitZoomSpeedStorageKey, String(speed));
+    } catch (error) {
+      setStatus(`No se pudo guardar la intensidad del zoom: ${error.message}`);
+    }
+  }
+  return true;
+}
+try {
+  const savedOrbitZoomSpeed = window.localStorage.getItem(orbitZoomSpeedStorageKey);
+  if (savedOrbitZoomSpeed !== null) {
+    if (!setOrbitZoomSpeed(savedOrbitZoomSpeed)) {
+      setStatus('El ajuste guardado para la intensidad del zoom no es válido; se conserva el valor predeterminado.');
+    }
+  } else {
+    setOrbitZoomSpeed(orbitZoomSpeedInput.value);
+  }
+} catch (error) {
+  setStatus(`No se pudo recuperar la intensidad del zoom guardada: ${error.message}`);
+}
+orbitZoomSpeedInput.addEventListener('input', event => {
+  setOrbitZoomSpeed(event.target.value, true);
+});
 function refreshDriveCamera() {
   if (trafficCameraMode !== 'none') return;
   if (drive.totalLength() <= 0) {
@@ -30364,10 +34243,28 @@ $('eyeHorizontal').addEventListener('input', e => {
   $('eyeHorizontalVal').textContent = drive.eyeYaw.toFixed(0);
   refreshDriveCamera();
 });
-$('eyeOffsetX').addEventListener('input', e => {
-  drive.eyeOffsetX = parseFloat(e.target.value);
-  $('eyeOffsetXVal').textContent = `${drive.eyeOffsetX.toFixed(1)} m`;
+$('eyeElevation').addEventListener('input', e => {
+  drive.eyeElevationOffset = parseFloat(e.target.value);
+  drive.eyeOffsetX = 0;
+  $('eyeElevationVal').textContent = `${drive.eyeElevationOffset.toFixed(1)} m`;
   refreshDriveCamera();
+});
+$('btnPanoramicRouteView')?.addEventListener('click', () => {
+  $('eyeH').value = '8';
+  $('eyeLookAhead').value = '200';
+  $('eyeHorizontal').value = '0';
+  $('eyeElevation').value = '12';
+  ['eyeH', 'eyeLookAhead', 'eyeHorizontal', 'eyeElevation'].forEach(id => {
+    $(id).dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  drive.eyeOffsetX = 0;
+  drive.panoramaMode = true;
+  camera.fov = 65;
+  camera.updateProjectionMatrix();
+  drive.follow = true;
+  $('chkFollow').checked = true;
+  refreshDriveCamera();
+  setStatus('Vista panorámica profesional activada: cámara elevada, gran encuadre y mirada hacia adelante.');
 });
 $('chkFollow').addEventListener('change', e => { drive.follow = e.target.checked; });
 $('chkShowAlign').addEventListener('change', e => {
@@ -30540,6 +34437,10 @@ const commandAliases = {
   CAMINAR: 'btnWalk',
   DRIVE: 'btnDrive',
   CONDUCIR: 'btnDrive',
+  SEGUIREJE: 'btnFollowAxis',
+  SEGUIREJES: 'btnFollowAxis',
+  SEGUIR: 'btnFollowAxis',
+  FOLLOWAXIS: 'btnFollowAxis',
   PLAY: 'btnPlay',
   REPRODUCIR: 'btnPlay',
   PAUSE: 'btnPause',
@@ -30641,6 +34542,8 @@ const commandPanelActions = {
   TRAFICO: () => openCommandCreatePanel('ribbonOpenTraffic'),
   GUARDAVIA: () => openCommandCreatePanel('ribbonOpenGuardrail'),
   GUARDAVIAS: () => openCommandCreatePanel('ribbonOpenGuardrail'),
+  BARANDA: () => openCommandCreatePanel('ribbonOpenBaranda'),
+  BARANDAS: () => openCommandCreatePanel('ribbonOpenBaranda'),
   POSTES: () => openCommandCreatePanel('ribbonOpenRoadside'),
   SENALES: () => openCommandCreatePanel('ribbonOpenRoadside'),
   POSTESYSENALES: () => openCommandCreatePanel('ribbonOpenRoadside'),
@@ -30661,7 +34564,7 @@ const commandPanelActions = {
   NAVEGACION: () => activateRibbonTab($('ribbonTabPresent'))
 };
 const commandHelp = [
-  'Pestañas: ADMINISTRAR, CREAR, CREAR ENSAMBLAJES, ANALIZAR y PRESENTAR/COMPARTIR. Administrar: ORBIT/WALK/DRIVE, SECCION/SECCIONPK, PERFIL/PERFILLONGITUDINAL, ZOOM (Z) abre zoom por ventana; ZOOM WINDOW, EXTENTS/PREVIOUS/IN/OUT/OBJECT o ZOOM <escala>X, aliases ZE/ZP/ZI/ZO, PLAY/PAUSE/STOP, FOCUS, LOAD/OPEN/IMPORT, SAVE/SAVEAS, EXPORT/EXPORTIMAGE, UNDO/REDO.',
+  'Pestañas: ADMINISTRAR, CREAR, CREAR ENSAMBLAJES, ANALIZAR y PRESENTAR/COMPARTIR. Administrar: ORBIT/WALK/DRIVE/SEGUIR EJE, SECCION/SECCIONPK, PERFIL/PERFILLONGITUDINAL, ZOOM (Z) abre zoom por ventana; ZOOM WINDOW, EXTENTS/PREVIOUS/IN/OUT/OBJECT o ZOOM <escala>X, aliases ZE/ZP/ZI/ZO, PLAY/PAUSE/STOP, FOCUS, LOAD/OPEN/IMPORT, SAVE/SAVEAS, EXPORT/EXPORTIMAGE, UNDO/REDO.',
   'SATÉLITE, CORREDOR, MATERIALES, ÁRBOLES, VEHÍCULOS, GUARDAVÍAS, POSTES, MODELO y MARCAS abren sus paneles; AÑADIR MARCAS ejecuta la acción de añadir.',
   'También puedes usar aliases en español, CLICK <id> para botones, SET <id> <valor> y SHOW/HIDE/TOGGLE <id> para casillas.'
 ].join(' ');
@@ -31134,12 +35037,52 @@ document.addEventListener('keydown', event => {
 document.addEventListener('change', commitControlHistory, true);
 
 // ---------- Loop ----------
+const PERF_ENABLED = new URLSearchParams(window.location.search).has('perf');
+const perfTotals = {};
+let perfWindowStart = 0;
+let perfWindowFrames = 0;
+function perfTime(name, fn) {
+  if (!PERF_ENABLED) return fn();
+  const t0 = performance.now();
+  try {
+    return fn();
+  } finally {
+    perfTotals[name] = (perfTotals[name] || 0) + (performance.now() - t0);
+  }
+}
+function perfReport(now) {
+  if (!PERF_ENABLED || now - perfWindowStart < 1000) return;
+  const elapsed = (now - perfWindowStart) / 1000;
+  const summary = Object.fromEntries(
+    Object.entries(perfTotals)
+      .map(([name, total]) => [name, `${(total / perfWindowFrames).toFixed(2)}ms (${((total / (now - perfWindowStart)) * 100).toFixed(1)}%)`])
+      .sort((a, b) => parseFloat(b[1]) - parseFloat(a[1]))
+  );
+  console.log(`[perf] ${perfWindowFrames} frames en ${elapsed.toFixed(2)}s —`, summary,
+    `drawCalls=${renderer.info.render.calls}`,
+    `triangles=${renderer.info.render.triangles}`,
+    `geometries=${renderer.info.memory.geometries}`,
+    `textures=${renderer.info.memory.textures}`,
+    `corridorComponents=${corridorComponents.length}`,
+    `trees=${roadsideTrees.length}`,
+    `vehicles=${trafficVehicles.length}`,
+    `surveyGroups=${surveyPointGroups.length}`,
+    `placedModels=${placedSceneModels.length}`,
+    `featureLines=${importedFeatureLines.length}`,
+    `solids=${importedSolids.length}`,
+    `pipeNetworks=${importedPipeNetworks.length}`);
+  for (const key of Object.keys(perfTotals)) perfTotals[key] = 0;
+  perfWindowStart = now;
+  perfWindowFrames = 0;
+}
 let prevTime = performance.now();
 let lastRenderTime = 0;
 let frames = 0;
 function animate() {
   requestAnimationFrame(animate);
   const time = performance.now();
+  perfWindowFrames++;
+  if (!perfWindowStart) perfWindowStart = time;
   if (nightMode && time >= lastNightLightRefreshTime) {
     updateNightLightSources();
     lastNightLightRefreshTime = time + 650;
@@ -31164,16 +35107,18 @@ function animate() {
 
   // Drive update
   const driveWasPlaying = drive.playing;
-  if (trafficCameraMode === 'none') {
-    drive.update(delta);
-    if (driveWasPlaying && !drive.playing) finishCameraHistoryAction();
-  }
-  updateTraffic(delta);
-  publishVehicleMonitorState(time);
-  syncDriveProgressToFollowedVehicle();
-  updateCameraPath(delta);
-  updateTrafficCamera(delta);
-  updateRoadsideTreeVisibility();
+  perfTime('drive+traffic', () => {
+    if (trafficCameraMode === 'none') {
+      drive.update(delta);
+      if (driveWasPlaying && !drive.playing) finishCameraHistoryAction();
+    }
+    updateTraffic(delta);
+    publishVehicleMonitorState(time);
+    syncDriveProgressToFollowedVehicle();
+    updateCameraPath(delta);
+    updateTrafficCamera(delta);
+    updateRoadsideTreeVisibility();
+  });
 
   const hudMode = $('hudMode');
   if (hudMode) {
@@ -31198,13 +35143,17 @@ function animate() {
   syncRouteScrubber();
 
   if (orbitControls.enabled) orbitControls.update();
-  updateSurveyPointZoomScale();
+  perfTime('zoomScale', () => updateSurveyPointZoomScale());
 
   if (time - lastRenderTime >= 1000 / MAX_RENDER_FPS) {
-    renderer.render(scene, camera);
+    if (renderer.shadowMap.enabled && (frames & 7) === 0) {
+      renderer.shadowMap.needsUpdate = true;
+    }
+    perfTime('render', () => renderer.render(scene, camera));
     frames++;
     lastRenderTime = time;
   }
+  perfReport(time);
 }
 animate();
 

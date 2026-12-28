@@ -17,6 +17,10 @@ export function roadSideSign(side) {
   return sign;
 }
 
+export function guardrailRoadFacingSign(side) {
+  return -roadSideSign(side);
+}
+
 export function roadsideLightModelYaw(side) {
   return roadSideSign(side) === 1 ? Math.PI : 0;
 }
@@ -51,4 +55,28 @@ export function guardrailLateralOffset(reference, side, distance, roadHalfWidth)
   }
   const referenceOffset = referenceSign * roadHalfWidth;
   return referenceOffset + roadSideSign(side) * distance;
+}
+
+export function boxBeamCenterOffset(sectionWidth, postWidth, backSurfaceOffset = 0.035) {
+  if (!Number.isFinite(sectionWidth) || sectionWidth <= 0 ||
+      !Number.isFinite(postWidth) || postWidth <= 0 ||
+      !Number.isFinite(backSurfaceOffset) || backSurfaceOffset < 0) {
+    throw new RangeError('Las dimensiones de la barra caja y los postes deben ser positivas.');
+  }
+  return (sectionWidth + postWidth) / 2 + backSurfaceOffset;
+}
+
+export function jerseyExpansionStations(startStation, endStation, spacing, width) {
+  const stations = [];
+  if (!Number.isFinite(startStation) || !Number.isFinite(endStation) ||
+      endStation <= startStation || !Number.isFinite(spacing) ||
+      spacing < 2 || spacing > 50 || !Number.isFinite(width) ||
+      width < 0.01 || width > 0.10) {
+    return stations;
+  }
+  for (let station = startStation + spacing; station < endStation; station += spacing) {
+    if (station - width / 2 <= startStation || station + width / 2 >= endStation) continue;
+    stations.push(station);
+  }
+  return stations;
 }
