@@ -1,0 +1,7 @@
+# Set correct MIME type for JavaScript module files
+AddType application/javascript .mjs
+
+# Enable CORS if needed
+<IfModule mod_headers.c>
+    Header set Access-Control-Allow-Origin "*"
+</IfModule>
