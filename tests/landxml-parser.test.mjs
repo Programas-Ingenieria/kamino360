@@ -154,6 +154,24 @@ test('parses LandXML attributes enclosed in single quotes', () => {
   assert.equal(alignment.crossSections.length, 2);
 });
 
+test('preserves material and shape identifiers in parenthetical suffixes', () => {
+  const [alignment] = parseLandXML(`<LandXML><Alignments>
+    <Alignment name="Road" length="1" staStart="0"><CoordGeom>
+      <Line length="1"><Start>0 0 0</Start><End>1 0 0</End></Line>
+    </CoordGeom>
+      <CrossSect sta="0">
+        <DesignCrossSectSurf name="Asfalto (Carril 1)"><PntList2D>-2 0 2 0</PntList2D></DesignCrossSectSurf>
+        <DesignCrossSectSurf name="Asfalto (Carril 2)"><PntList2D>-1 0 1 0</PntList2D></DesignCrossSectSurf>
+      </CrossSect>
+    </Alignment>
+  </Alignments></LandXML>`).alignments;
+
+  assert.deepEqual(
+    alignment.crossSections[0].surfaces.map(surface => surface.trackName),
+    ['Asfalto (Carril 1)', 'Asfalto (Carril 2)']
+  );
+});
+
 test('decodes UTF-16 LandXML files', () => {
   const xml = '<?xml version="1.0" encoding="UTF-16"?><LandXML />';
   const bytes = new Uint8Array(2 + xml.length * 2);

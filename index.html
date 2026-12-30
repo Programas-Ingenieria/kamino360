@@ -16,7 +16,7 @@
     </script>
     <link rel="stylesheet" href="css/tailwind.css?v=20261211-15" />
 
-    <link rel="stylesheet" href="css/style.css?v=20261222-67" />
+    <link rel="stylesheet" href="css/style.css?v=20261230-load-experience-14" />
 </head>
 
 <body class="m-0 overflow-hidden bg-black font-sans">
@@ -61,6 +61,10 @@
             <button id="ribbonTabPresent" type="button" role="tab" aria-selected="false" aria-controls="ribbonPresent"
                 tabindex="-1">
                 Presentar / compartir
+            </button>
+            <button id="ribbonTabTrafficCounter" type="button" role="tab" aria-selected="false"
+                aria-controls="ribbonTrafficCounter" tabindex="-1">
+                Contador de vehículos
             </button>
             <button id="hudRouteSettings" class="ribbon-settings-tab" type="button"
                 title="Ajustes de cámara y seguimiento" aria-expanded="false" aria-controls="ribbonRouteFlyout">
@@ -373,6 +377,21 @@
                     <span class="toolbar-group-label">COMPARTIR</span>
                 </div>
             </section>
+            <section id="ribbonTrafficCounter" class="ribbon-page flex h-full w-max min-w-full items-stretch"
+                role="tabpanel" aria-labelledby="ribbonTabTrafficCounter" hidden>
+                <div class="toolbar-group" role="group" aria-label="Contador de vehículos">
+                    <div class="toolbar-group-buttons">
+                        <button id="ribbonExportTrafficCounter" class="ribbon-command" type="button">
+                            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-file-export"></use></svg>Exportar
+                            CSV
+                        </button>
+                    </div>
+                    <span class="toolbar-group-label">DASHBOARD</span>
+                </div>
+                <p class="traffic-counter-ribbon-note">
+                    Inventario actual de vehículos agregados, separado por sentido y categoría.
+                </p>
+            </section>
         </div>
     </div>
     <aside id="ribbonToolsFlyout" class="ribbon-flyout ribbon-tools-workspace ribbon-tool-sidebar" hidden
@@ -510,7 +529,15 @@
                                 <button id="addSubassemblyShape" type="button" disabled>
                                     + Shape
                                 </button>
+                                <button id="addSubassemblyTarget" type="button" disabled>
+                                    + Target / Parámetro
+                                </button>
+                                <button id="importSubassemblyPkt" type="button" disabled>
+                                    Importar PKT
+                                </button>
                             </div>
+                            <input id="subassemblyPktInput" type="file"
+                                accept=".pkt,.xml,application/xml,text/xml" hidden />
                             <div id="subassemblyComponentList" class="subassembly-component-list"></div>
                             <figure class="subassembly-preview">
                                 <figcaption>Vista previa de sección</figcaption>
@@ -641,11 +668,6 @@
                 <input type="range" id="orbitZoomSpeed" min="0.25" max="8" step="0.25" value="1.5" />
             </label>
         </div>
-        <button id="btnPanoramicRouteView" class="ribbon-command" type="button"
-            title="Activar una vista elevada, panorámica y profesional mirando hacia adelante">
-            <svg class="ribbon-icon" aria-hidden="true"><use href="assets/icons/tabler-ribbon.svg#tabler-panorama-horizontal"></use></svg>
-            Vista panorámica profesional
-        </button>
         <label class="ribbon-follow-toggle"><input type="checkbox" id="chkFollow" checked /> Seguir
             alineamiento</label>
         <div id="toolRouteComponentsCard" class="route-components-card"></div>
@@ -956,13 +978,33 @@
                     <tbody id="corridorPropertiesRows"></tbody>
                 </table>
             </div>
+            <section class="corridor-properties-targets" aria-label="Asignación de targets del corredor">
+                <div>
+                    <strong>Asignación de targets</strong>
+                    <p>Configura los parámetros reales de cada subensamblaje, como Elevation, RightWidth, LeftWidth o Offset. Puedes importar estos parámetros desde un PKT.</p>
+                </div>
+                <div class="corridor-target-import-actions">
+                    <button id="importCorridorTargetMapping" type="button">
+                        Importar mapping Civil 3D (.json)
+                    </button>
+                </div>
+                <p class="corridor-target-mapping-help">
+                    Formato: {"baselineName":"...","mappings":[{"subassembly":"...","parameter":"Elevation","pointCode":"P_Datum","side":"both","target":{"type":"profile","profileName":"..."}}]}
+                </p>
+                <input id="corridorTargetMappingInput" type="file"
+                    accept=".json,application/json" hidden />
+                <div id="corridorTargetAssignments" class="corridor-target-assignments"
+                    aria-label="Targets importados y de subensamblajes por baseline"></div>
+            </section>
             <p id="corridorPropertiesDescription">
                 LandXML no incluye las regiones, targets ni la configuración explícita de frecuencias de Civil 3D.
                 Tampoco siempre incluye qué perfil vertical se asignó a cada línea base; en ese caso, “Automático”
                 conserva el criterio actual del visor y puedes elegir otro perfil en la lista superior.
                 La vista inicial conserva todas las secciones transversales importadas y calcula la separación
                 observada entre ellas. Si defines una frecuencia 3D, la vista se interpola desde esas secciones;
-                el cambio es aproximado y no modifica los datos importados.
+                el cambio es aproximado y no modifica el archivo importado. LandXML no suele conservar los nombres
+                de ensamblajes, parámetros ni asignaciones de targets de Civil 3D; Kamino muestra los códigos de
+                punto identificados y aplica las asignaciones a esos componentes.
                 Guarda el proyecto para conservar la frecuencia y los estilos.
             </p>
         </div>
@@ -988,6 +1030,107 @@
             <b id="hudZ">--</b>
         </div>
     </div>
+    <div id="trafficDirectionCounter" class="traffic-direction-counter"
+        role="status" aria-live="polite"
+        title="Ida: hacia progresivas crecientes. Vuelta: hacia progresivas decrecientes.">
+        <span>IDA <b id="trafficOutboundCount">0</b></span>
+        <span>VUELTA <b id="trafficInboundCount">0</b></span>
+    </div>
+    <section id="trafficCounterDashboard" class="traffic-counter-dashboard" role="region"
+        aria-labelledby="trafficCounterTitle" hidden>
+        <header class="traffic-counter-dashboard-header">
+            <div>
+                <span class="traffic-counter-eyebrow">DASHBOARD · TRÁFICO</span>
+                <h2 id="trafficCounterTitle">Contador de vehículos</h2>
+                <p>Inventario actual de la simulación por sentido y categoría.</p>
+            </div>
+            <button id="trafficCounterClose" class="traffic-counter-close" type="button"
+                aria-label="Cerrar contador de vehículos" title="Cerrar">×</button>
+        </header>
+        <div class="traffic-counter-summary" aria-label="Resumen por sentido">
+            <article class="traffic-counter-card traffic-counter-card-ida">
+                <span>IDA</span>
+                <strong id="trafficCounterIda">0</strong>
+                <small>Progresivas crecientes</small>
+            </article>
+            <article class="traffic-counter-card traffic-counter-card-vuelta">
+                <span>VUELTA</span>
+                <strong id="trafficCounterVuelta">0</strong>
+                <small>Progresivas decrecientes</small>
+            </article>
+            <article class="traffic-counter-card traffic-counter-card-total">
+                <span>TOTAL EN ESCENA</span>
+                <strong id="trafficCounterTotal">0</strong>
+                <small>Vehículos agregados</small>
+            </article>
+        </div>
+        <div class="traffic-counter-table-wrap">
+            <div class="traffic-counter-table-heading">
+                <h3>Clasificación actual</h3>
+                <span>Conteo de los vehículos agregados</span>
+            </div>
+            <table class="traffic-counter-table">
+                <thead>
+                    <tr>
+                        <th scope="col">Categoría</th>
+                        <th scope="col">Ida</th>
+                        <th scope="col">Vuelta</th>
+                        <th scope="col">Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <th scope="row">Autos y camionetas</th>
+                        <td id="trafficCounterLightIda">0</td>
+                        <td id="trafficCounterLightVuelta">0</td>
+                        <td id="trafficCounterLightTotal">0</td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Motos y motocarros</th>
+                        <td id="trafficCounterMotorcyclesIda">0</td>
+                        <td id="trafficCounterMotorcyclesVuelta">0</td>
+                        <td id="trafficCounterMotorcyclesTotal">0</td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Buses</th>
+                        <td id="trafficCounterBusesIda">0</td>
+                        <td id="trafficCounterBusesVuelta">0</td>
+                        <td id="trafficCounterBusesTotal">0</td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Camiones</th>
+                        <td id="trafficCounterTrucksIda">0</td>
+                        <td id="trafficCounterTrucksVuelta">0</td>
+                        <td id="trafficCounterTrucksTotal">0</td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Maquinaria</th>
+                        <td id="trafficCounterMachineryIda">0</td>
+                        <td id="trafficCounterMachineryVuelta">0</td>
+                        <td id="trafficCounterMachineryTotal">0</td>
+                    </tr>
+                    <tr>
+                        <th scope="row">Otros</th>
+                        <td id="trafficCounterOtherIda">0</td>
+                        <td id="trafficCounterOtherVuelta">0</td>
+                        <td id="trafficCounterOtherTotal">0</td>
+                    </tr>
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <th scope="row">TOTAL</th>
+                        <td id="trafficCounterTableIda">0</td>
+                        <td id="trafficCounterTableVuelta">0</td>
+                        <td id="trafficCounterTableTotal">0</td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        <footer class="traffic-counter-dashboard-footer">
+            <span>El tablero muestra vehículos agregados; no representa cruces ni conteos por intervalo.</span>
+            <button id="trafficCounterExport" type="button">Exportar CSV para Excel</button>
+        </footer>
+    </section>
     <aside id="topPlanAlignmentPanel" class="top-plan-alignment-panel"
         aria-label="Crear o editar alineamiento en planta" hidden>
         <div class="top-plan-alignment-heading">
@@ -2253,7 +2396,7 @@
                     <input id="manualRoadMarkingOffset" type="number" min="-20" max="20" step="0.05" value="0" />
                 </label>
                 <label id="manualRoadMarkingCountRow" hidden>Cantidad de ojos de gato
-                    <input id="manualRoadMarkingCount" type="number" min="1" max="500" step="1" value="1" />
+                    <input id="manualRoadMarkingCount" type="number" min="1" max="5000" step="1" value="1" />
                 </label>
                 <label id="manualRoadMarkingSpacingRow" hidden>Separación entre ojos de gato (m)
                     <input id="manualRoadMarkingSpacing" type="number" min="0.5" max="100" step="0.5" value="10" />
@@ -2299,7 +2442,7 @@
                     cambia sus dimensiones u orientación y pulsa «Guardar propiedades».</small>
                 <small>Las marcas siguen el marco del alineamiento; ajusta la rotación si el sentido de aproximación de tu carril es inverso. La bicicleta y las flechas siguen la progresiva.</small>
                 <small>Todas las marcas se adaptan a la rasante y se pueden editar o eliminar individualmente.</small>
-                <small id="manualRoadMarkingRoadStudNote" hidden>Agrega primero las marcas de vía y elige el borde izquierdo, eje central o borde derecho; la serie seguirá esa geometría y su altura. En un eje doble se usa un único eje central. La EG-2013 §804.A.02 clasifica tachas blancas, amarillas, rojas, azules y verdes.</small>
+                <small id="manualRoadMarkingRoadStudNote" hidden>Agrega primero las marcas de vía y elige el borde izquierdo, eje central o borde derecho; la serie seguirá esa geometría y su altura. Se permiten hasta 5.000 por serie; la cantidad disponible depende del tramo continuo desde la progresiva y la separación. Puedes agregar más series en progresivas sucesivas. En un eje doble se usa un único eje central. La EG-2013 §804.A.02 clasifica tachas blancas, amarillas, rojas, azules y verdes.</small>
                 <small><a href="https://portal.mtc.gob.pe/transportes/caminos/normas_carreteras/MTC%20NORMAS/ARCH_PDF/MAN_10%20EG%202013.pdf" target="_blank" rel="noopener noreferrer">MTC, EG-2013, Sección 804.A — Tachas retroreflectivas (PDF)</a>: el apartado de uso general describe blanco, amarillo, rojo y bicolor. El Manual MTC 2024 muestra tachas azules para ubicar hidrantes; para verde, usa la especificación del proyecto, pues la EG no le asigna un uso general en ese apartado.</small>
                 <small>Los dispositivos son una representación visual; verifica color, separación y ubicación con el proyecto y la normativa vigente.</small>
                 <small>Las dimensiones iniciales son valores de referencia del catálogo. Si las cambias, la marca queda personalizada; verifica su cumplimiento con la normativa o ficha técnica aplicable.</small>
@@ -2313,20 +2456,26 @@
                     Componentes y materiales del corredor
                 </summary>
                 <p class="corridor-material-help">
-                    Cambia la visibilidad y el material por componente para mejorar la vista 3D;
+                    Los Links se rellenan como superficies entre estaciones. Asigna materiales automáticamente
+                    por código y cambia cada Link desde su selector; los bordes se conservan visibles.
+                    También puedes ajustar visibilidad y escala;
                     usa Guardar para conservar estos ajustes en el proyecto.
-                </p>
-                <label><input type="checkbox" id="chkInterpolateSlopeGaps" /> Interpolar
-                    huecos de taludes</label>
-                <p class="corridor-material-help">
-                    Solo conecta perfiles reales compatibles hasta 40 m cuando esta
-                    opción está activada; apagada, no extiende el talud por secciones
-                    sin perfil.
                 </p>
                 <div class="corridor-tree-toolbar">
                     <input id="corridorComponentSearch" type="search" placeholder="Buscar elemento..."
                         aria-label="Buscar elemento del corredor" />
                 </div>
+                <label class="corridor-scale-scope-control" for="corridorScaleScope">
+                    Alcance de escala
+                    <select id="corridorScaleScope">
+                        <option value="component">Solo este componente</option>
+                        <option value="material">Todos los componentes del material</option>
+                    </select>
+                </label>
+                <p class="corridor-material-help">
+                    La escala de textura cambia el tamaño de su patrón; la escala uniforme modifica
+                    el tamaño de la geometría alrededor de su centro.
+                </p>
                 <div id="corridorComponentList" aria-label="Elementos del corredor">
                     Carga un LandXML con secciones de componentes para detectar sus
                     códigos.
@@ -2336,7 +2485,7 @@
                     <p class="corridor-material-help">
                         Se muestran los materiales detectados en los componentes del
                         corredor. Puedes cambiar la asignación de cada componente desde su
-                        selector y personalizar su color.
+                        selector, personalizar su color y ajustar su escala.
                     </p>
                     <div id="corridorMaterialLibrary" class="corridor-material-library"
                         aria-label="Materiales disponibles"></div>
@@ -2636,12 +2785,12 @@
                             <input id="selectedManualRoadMarkingOffset" type="number" min="-20" max="20" step="0.05" />
                         </label>
                         <label id="selectedManualRoadMarkingCountRow" hidden>Cantidad de ojos de gato
-                            <input id="selectedManualRoadMarkingCount" type="number" min="1" max="500" step="1" />
+                            <input id="selectedManualRoadMarkingCount" type="number" min="1" max="5000" step="1" />
                         </label>
                         <label id="selectedManualRoadMarkingSpacingRow" hidden>Separación entre ojos de gato (m)
                             <input id="selectedManualRoadMarkingSpacing" type="number" min="0.5" max="100" step="0.5" />
                         </label>
-                        <small id="selectedManualRoadMarkingRoadStudNote" hidden>La serie sigue la geometría y altura de la línea seleccionada; el eje central doble se representa con un único eje central.</small>
+                        <small id="selectedManualRoadMarkingRoadStudNote" hidden>La serie sigue la geometría y altura de la línea seleccionada; se permiten hasta 5.000 por serie, limitados por el tramo continuo disponible. Agrega series sucesivas para cubrir más longitud. El eje central doble se representa con un único eje central.</small>
                         <label id="selectedManualRoadMarkingWidthRow">Ancho de calzada/carril (m)
                             <input id="selectedManualRoadMarkingWidth" type="number" min="1" max="40" step="0.1" />
                         </label>
@@ -2870,6 +3019,23 @@
 	</div>
 <div id="toastRegion" aria-live="polite" aria-atomic="false"></div>
 
+    <div id="projectLoadingOverlay" class="project-loading-overlay" role="status"
+        aria-live="polite" aria-busy="false" hidden>
+        <div class="project-loading-card">
+            <div class="project-loading-heading">
+                <h2>Preparando tu proyecto</h2>
+                <div class="project-loading-emblem" aria-hidden="true">
+                    <span class="project-loading-orbit project-loading-orbit-outer"></span>
+                    <span class="project-loading-orbit project-loading-orbit-inner"></span>
+                    <img src="favicon.svg" alt="" />
+                </div>
+            </div>
+            <p id="projectLoadingName" class="project-loading-name">Cargando archivos y geometría…</p>
+            <div class="project-loading-progress" aria-hidden="true"><span></span></div>
+            <p id="projectLoadingFileCount" class="project-loading-file-count">Preparando archivos…</p>
+        </div>
+    </div>
+
     <div id="manualManeuverDock" class="manual-maneuver-dock" aria-label="Controles manuales flotantes">
         <strong>Maniobra manual</strong>
         <small id="manualManeuverDockStatus" role="status" aria-live="polite">Detenido</small>
@@ -2881,7 +3047,7 @@
             <button id="manualDockReset" type="button" aria-label="Reiniciar posición manual">Reiniciar</button>
         </div>
     </div>
-<script type="module" src="js/main.js?v=20261228-follow-axis-start-1"></script>
+<script type="module" src="js/main.js?v=20261230-link-material-fill-7"></script>
 
 </body>
 

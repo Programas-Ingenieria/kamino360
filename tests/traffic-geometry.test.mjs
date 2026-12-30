@@ -3,6 +3,7 @@ import test from 'node:test';
 import { Group, Quaternion, Vector3 } from 'three';
 import { applyWheelRoll } from '../js/vehicle-wheels.js';
 import {
+  clampTrafficStationToRange,
   curvatureLimitedSpeed,
   designLimitedSpeedMps,
   getTrafficCameraAdjustment,
@@ -19,6 +20,15 @@ import {
   vehicleCrossesAssignedLaneBoundary,
   vehicleCenterFromRearAxle
 } from '../js/traffic-geometry.js';
+
+test('clamps a station rounded to hundredths back to the exact route endpoint', () => {
+  const startStation = 2395.365;
+  const endStation = 6364.285;
+
+  assert.equal(clampTrafficStationToRange(2395.36, startStation, endStation), startStation);
+  assert.equal(clampTrafficStationToRange(6364.29, startStation, endStation), endStation);
+  assert.equal(clampTrafficStationToRange(6364.30, startStation, endStation), null);
+});
 
 function pointOnCurve(radius, distance) {
   const angle = distance / radius;

@@ -23,7 +23,9 @@ function triangleMesh(name, vertices) {
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new Float32BufferAttribute(vertices, 3));
   geometry.setIndex([0, 1, 2]);
-  return new Mesh(geometry, new MeshBasicMaterial());
+  const mesh = new Mesh(geometry, new MeshBasicMaterial());
+  mesh.name = name;
+  return mesh;
 }
 
 test('matches steerable wheel groups through nested tire meshes', () => {

@@ -889,7 +889,6 @@ export function parseLandXML(sourceText) {
           if (trackName === undefined) {
             trackName = sectionName
               .replace(/^.*?\s+-\s+[^-]+\s+-\s+material list\s+-\s+\(\d+\)\s+-\s*/i, '')
-              .replace(/[\s_-]*\(.*?\)\s*$/i, '')
               .replace(/\s+/g, ' ')
               .trim();
             trackNameCache.set(sectionName, trackName);

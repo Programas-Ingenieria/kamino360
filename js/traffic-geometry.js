@@ -278,6 +278,27 @@ export function inferLaneCountFromIntervals(intervals) {
   return mergedIntervals.length || null;
 }
 
+export function countVehiclesByDirection(directions) {
+  if (!Array.isArray(directions)) {
+    throw new TypeError('Los sentidos de circulación deben ser un arreglo.');
+  }
+  return directions.reduce((counts, direction) => {
+    if (direction === 1) counts.outbound++;
+    else if (direction === -1) counts.inbound++;
+    else throw new RangeError('Cada sentido de circulación debe ser 1 o -1.');
+    return counts;
+  }, { outbound: 0, inbound: 0 });
+}
+
+export function clampTrafficStationToRange(station, startStation, endStation) {
+  if (![station, startStation, endStation].every(Number.isFinite) ||
+    endStation < startStation) return null;
+  const roundingToleranceMeters = 0.005001;
+  if (station < startStation - roundingToleranceMeters ||
+    station > endStation + roundingToleranceMeters) return null;
+  return Math.min(endStation, Math.max(startStation, station));
+}
+
 export function detectTrafficPassingBaySegments(
   sections,
   minimumWidthMeters,
@@ -2155,12 +2176,18 @@ export function approachTrafficSpeed(
   );
 }
 
-export function initialTrafficSpeedMps(simulationMode, kinematicSpeedMps) {
+export function initialTrafficSpeedMps(
+  simulationMode,
+  kinematicSpeedMps,
+  startFromRest = false
+) {
   if (!['kinematic', 'assisted', 'dynamic', 'steered', 'normative',
     'manual-maneuver', 'follow-axis'].includes(simulationMode) ||
-    !Number.isFinite(kinematicSpeedMps) || kinematicSpeedMps < 0) {
+    !Number.isFinite(kinematicSpeedMps) || kinematicSpeedMps < 0 ||
+    typeof startFromRest !== 'boolean') {
     throw new RangeError('El modelo y la velocidad inicial del tráfico deben ser válidos.');
   }
+  if (startFromRest) return 0;
   return simulationMode === 'kinematic' ? kinematicSpeedMps : 0;
 }
 
