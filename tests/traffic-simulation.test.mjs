@@ -46,6 +46,7 @@ import {
   assessTrafficVehicleGeometry,
   evaluateNormativeRadiusCompliance,
   inferLaneCountFromIntervals,
+  countVehiclesByDirection,
   inferWheelbaseMetersFromAxles,
   followingSpeedLimit,
   followingTravelDistanceLimit,
@@ -91,6 +92,15 @@ const passengerCarDynamics = {
   wheelbaseMeters: 2.7,
   yawInertiaKgM2: 2800
 };
+
+test('counts configured outbound and inbound vehicles by route direction', () => {
+  assert.deepEqual(countVehiclesByDirection([1, -1, 1, 1, -1]), {
+    outbound: 3,
+    inbound: 2
+  });
+  assert.deepEqual(countVehiclesByDirection([]), { outbound: 0, inbound: 0 });
+  assert.throws(() => countVehiclesByDirection([0]), RangeError);
+});
 
 test('supports manual advance and reverse with realistic rear-axle steering', () => {
   const state = createSteeredVehicleState(0, 0, 0);
@@ -861,6 +871,7 @@ test('normative and follow-axis traffic start stopped and accelerate from rest',
     0.9
   );
   assert.equal(initialTrafficSpeedMps('kinematic', 4), 4);
+  assert.equal(initialTrafficSpeedMps('kinematic', 4, true), 0);
 });
 
 test('brakes before a solid obstacle and limits speed over a speed bump', () => {

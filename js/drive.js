@@ -17,7 +17,6 @@ export class DriveController {
     this.eyeYaw = 0;
     this.eyeOffsetX = 0;
     this.eyeElevationOffset = 0;
-    this.panoramaMode = false;
     this.follow = true;
     this.showLine = false;
     this.lineStyle = {
@@ -206,8 +205,7 @@ export class DriveController {
         const distanceOnPath = targetDistance - distance;
         target = this.positionAtDistance(targetDistance);
         target.add(endForward.clone().multiplyScalar(lookAhead - distanceOnPath));
-        target.y += this.eyeHeight +
-          (this.panoramaMode ? (Number.isFinite(this.eyeElevationOffset) ? this.eyeElevationOffset * 0.25 : 0) : 0);
+        target.y += this.eyeHeight;
         target.addScaledVector(right, this.eyeOffsetX);
         const direction = target.clone().sub(this.camera.position).normalize();
         if (direction.dot(forward) >= 0.7 || lookAhead <= 0.1) break;
@@ -217,10 +215,6 @@ export class DriveController {
       const yaw = THREE.MathUtils.degToRad(this.eyeYaw);
       const horizontalGaze = gaze.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
       this.camera.lookAt(this.camera.position.clone().add(horizontalGaze));
-    }
-    if (this.panoramaMode && this.camera.fov !== 65) {
-      this.camera.fov = 65;
-      this.camera.updateProjectionMatrix();
     }
   }
 

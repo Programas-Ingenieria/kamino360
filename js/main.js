@@ -12,10 +12,18 @@ import {
   alignmentModelOrigin, crossSectionSurfaceToMesh, crossSectionComponentMeshes, crossSectionRoadMarkings,
   roadMarkingPointCodes,
   surfaceModelOrigin, horizontalToScene, profileElevationAt, roadSurfaceElevationAt, roadFootprintIndex, trimSurfaceMeshToRoad, corridorComponentStyles,
-  corridorSlopeStyleKey,
-  corridorMaterialPresets, applyCorridorMaterialPreset, resetCorridorComponentMaterial,
+  corridorSlopeStyleKey, corridorComponentMaterialKey, setCorridorAsphaltTexture,
+  corridorMaterialPresets, applyCorridorMaterialPreset, applyCorridorComponentScales,
+  updateFlowingWater,
+  resetCorridorComponentMaterial,
   resampleCrossSectionsAtInterval
-} from './landxml.js?v=20261226-normative-1';
+} from './landxml.js?v=20261230-coded-link-material-fill-2';
+import {
+  samplePathAtStation,
+  samplePathFrameAtStation,
+  signedLateralOffset,
+  targetSideForPoint
+} from './corridor-targets.js?v=20261228-corridor-targets-1';
 import {
   addMarkingRibbons, averageRoadMarkingPaths, buildManualRoadMarkingShapes,
   DEFAULT_EDGE_INSET, MARKING_COLORS,
@@ -28,7 +36,7 @@ import {
 } from './markings.js?v=20261225-road-studs-delete-1';
 import { parseDXF, dxfToSurfaces, dxfToAlignments } from './dxf.js';
 import { loadAlignmentCSV, loadGLTFFile, loadGLTFUrl } from './loaders.js?v=20261217-2';
-import { parseLandXMLBuffer } from './landxml-parser.js?v=20261221-14';
+import { parseLandXMLBuffer } from './landxml-parser.js?v=20261228-corridor-target-codes-2';
 import {
   KILOMETER_MARKER_COLORS,
   formatKilometerMarker,
@@ -88,6 +96,7 @@ import {
   planAutomaticVehicleManeuver,
   assessTrafficVehicleGeometry,
   inferLaneCountFromIntervals,
+  clampTrafficStationToRange,
   inferWheelbaseMetersFromAxles,
   hasCurvePassingPriority,
   signedCurvatureFromPoints,
@@ -136,7 +145,11 @@ import {
   wheelContactPavementClearanceMeters,
   vehicleSweptHalfEnvelopeMeters,
   projectedObstacleFootprintBounds
-} from './traffic-geometry.js?v=20261228-follow-axis-gradual-start-1';
+} from './traffic-geometry.js?v=20261229-traffic-start-speed-1';
+import {
+  summarizeTrafficVehicles,
+  trafficCounterCategories
+} from './traffic-counter.js?v=20261229-dashboard-1';
 import {
   ROAD_DESIGN_STANDARDS
 } from './traffic-standards.js?v=20261218-3';
@@ -153,7 +166,7 @@ import {
   roadsideLightModelYaw,
   roadsideLateralOffset
 } from './roadside-placement.js?v=20261228-guardrail-feedback';
-import { DriveController } from './drive.js?v=20261226-professional-panorama';
+import { DriveController } from './drive.js?v=20261229-cockpit-view-1';
 import { RouteSectionView } from './route-section-view.js?v=20261217-21';
 import { createWorldImagery } from './satellite.js?v=20261217-2';
 import { parseSurveyPointText } from './survey-points.js?v=20261216-2';
@@ -237,6 +250,7 @@ const trafficLaneLayoutOptions = new Set(['auto', '1', '2', '4', '6', '8']);
 const trafficSectionEvidenceCache = new WeakMap();
 const corridorFrequencyProposals = new Map();
 const corridorReferenceProfileOverrides = new Map();
+const corridorImportedTargetAssignments = new Map();
 const corridorFrequencyRenderCache = new WeakMap();
 let currentRoadwayName = '';
 let importedCorridorProfiles = [];
@@ -565,6 +579,179 @@ function inferAlignmentRegions(alignment) {
   }];
 }
 
+function corridorRegionTargetKey(baseline, region) {
+  return `${baseline.key}:region:${Number(region.startStation).toFixed(3)}:` +
+    `${Number(region.endStation).toFixed(3)}`;
+}
+
+function corridorPointTargetKey(code, side) {
+  return JSON.stringify([String(code), side]);
+}
+
+function importedPointSide(point) {
+  if (point.offset < -1e-3) return 'left';
+  if (point.offset > 1e-3) return 'right';
+  return 'center';
+}
+
+function importedPointCodes(point) {
+  return Array.from(new Set([
+    ...(Array.isArray(point.codes) ? point.codes : []),
+    ...(point.code ? [point.code] : [])
+  ].map(code => String(code || '').trim()).filter(Boolean)));
+}
+
+function importedTargetAssignmentsForPoint(regionAssignments, point) {
+  const side = importedPointSide(point);
+  const matches = importedPointCodes(point)
+    .map(code => regionAssignments[corridorPointTargetKey(code, side)])
+    .filter(assignment =>
+      assignment && (assignment.offsetAlignmentKey || assignment.elevationTarget)
+    );
+  if (!matches.length) return null;
+  const unique = new Set(matches.map(assignment => JSON.stringify(assignment)));
+  if (unique.size > 1) {
+    throw new Error(
+      `El punto con códigos ${importedPointCodes(point).join(', ')} tiene targets ` +
+      'incompatibles asignados para el mismo lado.'
+    );
+  }
+  return matches[0];
+}
+
+function applyImportedCorridorTargets(alignment, baseline, regions) {
+  if (!baseline || !regions) return alignment;
+  const origin = modelOrigin || baseline.origin || alignmentModelOrigin(alignment);
+  const baselinePath = alignmentToPoints(alignment, CONFIG.vertExag, origin);
+  const targetPaths = new Map();
+  const targetSurfaces = new Map();
+  const frames = new Map();
+  let modified = false;
+  const crossSections = (alignment.crossSections || []).map(section => {
+    const region = (baseline.regions || []).find(candidate =>
+      section.station >= candidate.startStation - 1e-6 &&
+      section.station <= candidate.endStation + 1e-6
+    );
+    if (!region) return section;
+    const regionAssignments = regions[corridorRegionTargetKey(baseline, region)];
+    if (!regionAssignments) return section;
+    let sectionModified = false;
+    const surfaces = (section.surfaces || []).map(surface => {
+      let surfaceModified = false;
+      const points = (surface.points || []).map(point => {
+        const assignment = importedTargetAssignmentsForPoint(regionAssignments, point);
+        if (!assignment) return point;
+        const nextPoint = { ...point };
+        let frame = null;
+        if (assignment.offsetAlignmentKey || assignment.elevationTarget?.type === 'surface') {
+          if (!frames.has(section.station)) {
+            frames.set(
+              section.station,
+              samplePathFrameAtStation(baselinePath, section.station)
+            );
+          }
+          frame = frames.get(section.station);
+        }
+        if (assignment.offsetAlignmentKey) {
+          const targetBaseline = corridorBaselines.find(record =>
+            record.key === assignment.offsetAlignmentKey
+          );
+          if (!targetBaseline || targetBaseline.key === baseline.key) {
+            throw new Error(
+              'El alineamiento target del código no está disponible o coincide con el baseline.'
+            );
+          }
+          let targetPath = targetPaths.get(targetBaseline.key);
+          if (!targetPath) {
+            targetPath = alignmentToPoints(
+              targetBaseline.alignment,
+              CONFIG.vertExag,
+              origin
+            );
+            targetPaths.set(targetBaseline.key, targetPath);
+          }
+          let targetPosition;
+          try {
+            targetPosition = samplePathAtStation(targetPath, section.station);
+          } catch {
+            throw new Error(
+              `El alineamiento target "${targetBaseline.alignment.name}" no cubre ` +
+              `la progresiva ${formatStationValue(section.station)}.`
+            );
+          }
+          nextPoint.offset = signedLateralOffset(
+            frame.position,
+            frame.right,
+            targetPosition
+          );
+        }
+        if (assignment.elevationTarget) {
+          const offset = Number.isFinite(nextPoint.offset)
+            ? nextPoint.offset
+            : point.offset;
+          if (!frame) {
+            if (!frames.has(section.station)) {
+              frames.set(
+                section.station,
+                samplePathFrameAtStation(baselinePath, section.station)
+              );
+            }
+            frame = frames.get(section.station);
+          }
+          const position = {
+            x: frame.position.x + frame.right.x * offset,
+            z: frame.position.z + frame.right.z * offset
+          };
+          let targetElevation;
+          if (assignment.elevationTarget.type === 'profile') {
+            const profile = subassemblyTargetProfile(assignment.elevationTarget);
+            targetElevation = profileTargetElevationAtStation(profile, section.station);
+          } else if (assignment.elevationTarget.type === 'surface') {
+            let mesh = targetSurfaces.get(assignment.elevationTarget.surfaceKey);
+            if (!mesh) {
+              mesh = subassemblyTargetSurface(assignment.elevationTarget);
+              targetSurfaces.set(assignment.elevationTarget.surfaceKey, mesh);
+            }
+            const elevation = terrainSamplers.get(mesh)?.sampleNullable?.(
+              position.x,
+              position.z
+            );
+            if (!Number.isFinite(elevation) || !Number.isFinite(CONFIG.vertExag) ||
+                Math.abs(CONFIG.vertExag) < 1e-8 || !Number.isFinite(origin.elevation)) {
+              throw new Error(
+                `No se pudo muestrear la superficie "${mesh.name}" para el código ` +
+                `de la progresiva ${formatStationValue(section.station)}.`
+              );
+            }
+            targetElevation = elevation / CONFIG.vertExag + origin.elevation;
+          }
+          if (!Number.isFinite(targetElevation)) {
+            throw new Error(
+              `No se pudo calcular el target vertical en la progresiva ` +
+              `${formatStationValue(section.station)}.`
+            );
+          }
+          const baseElevation = surface.relative
+            ? profileElevationAt(alignment, section.station)
+            : 0;
+          nextPoint.elevation = targetElevation - baseElevation;
+        }
+        surfaceModified = true;
+        return nextPoint;
+      });
+      if (!surfaceModified) return surface;
+      sectionModified = true;
+      return { ...surface, points };
+    });
+    if (!sectionModified) return section;
+    modified = true;
+    return { ...section, surfaces };
+  });
+  return modified
+    ? { ...alignment, crossSections, corridorTargetsApplied: true }
+    : alignment;
+}
+
 function corridorBaselineKey(alignment, sourceName, index) {
   const stationStart = Number.isFinite(alignment.stationStart) ? alignment.stationStart : 0;
   const length = Number.isFinite(alignment.length) ? alignment.length : 0;
@@ -580,23 +767,48 @@ function corridorBaselineKey(alignment, sourceName, index) {
 
 function corridorDisplayAlignment(alignment) {
   const baseline = corridorBaselines.find(record => record.alignment === alignment);
+  const assignments = baseline && corridorImportedTargetAssignments.get(baseline.key);
+  const hasImportedTargets = assignments && Object.values(assignments).some(region =>
+    region && Object.values(region).some(target =>
+      target && (target.offsetAlignmentKey || target.elevationTarget)
+    )
+  );
+  const targetSignature = hasImportedTargets
+    ? JSON.stringify([
+      assignments,
+      alignment.corridorReferenceProfile?.name || ''
+    ])
+    : '';
+  const targetAlignment = hasImportedTargets
+    ? applyImportedCorridorTargets(alignment, baseline, assignments)
+    : alignment;
   const frequency = baseline && corridorFrequencyProposals.get(baseline.key);
-  if (!Number.isFinite(frequency)) return alignment;
+  if (!Number.isFinite(frequency)) {
+    return hasImportedTargets
+      ? { ...targetAlignment, corridorDisplayPrepared: true }
+      : alignment;
+  }
   const cached = corridorFrequencyRenderCache.get(alignment);
-  const crossSections = cached?.frequency === frequency
+  const crossSections = cached?.frequency === frequency &&
+    cached.targetSignature === targetSignature
     ? cached.crossSections
     : resampleCrossSectionsAtInterval(
-      alignment.crossSections,
+      targetAlignment.crossSections,
       frequency,
       10000
     );
-  if (cached?.frequency !== frequency) {
-    corridorFrequencyRenderCache.set(alignment, { frequency, crossSections });
+  if (cached?.frequency !== frequency || cached.targetSignature !== targetSignature) {
+    corridorFrequencyRenderCache.set(alignment, {
+      frequency,
+      targetSignature,
+      crossSections
+    });
   }
   return {
-    ...alignment,
+    ...targetAlignment,
     crossSections,
-    corridorDisplayFrequency: frequency
+    corridorDisplayFrequency: frequency,
+    corridorDisplayPrepared: true
   };
 }
 
@@ -776,6 +988,12 @@ function selectCorridorBaseline(record, { announce = true, force = false } = {})
   trafficBuildDiagnostic = '';
   if (selectedObject?.userData?.roadsideAssetId !== undefined) clearSelection();
   drive.setPoints(activePath);
+  try {
+    rebuildAppliedSubassemblyComponents();
+  } catch (error) {
+    console.error('No se pudo regenerar el subensamblaje para el baseline activo.', error);
+    setStatus(`No se pudo regenerar el subensamblaje: ${error.message}`);
+  }
   if (drive.line && !scene.children.includes(drive.line)) scene.add(drive.line);
   updateTrafficSpeedControls();
   [
@@ -1012,6 +1230,7 @@ function grassTexture() {
 
 const asphaltTex = asphaltTexture();
 asphaltTex.repeat.set(1, 1);
+setCorridorAsphaltTexture(asphaltTex);
 const grassTex = grassTexture();
 grassTex.repeat.set(20, 20);
 
@@ -1480,24 +1699,46 @@ function parseLandXMLAsync(textOrFile) {
 
   return new Promise((resolve, reject) => {
     let worker;
+    let settled = false;
+    const fallbackDirect = async reason => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (typeof textOrFile === 'string') {
+          resolve(parseLandXML(textOrFile));
+        } else {
+          resolve(parseLandXMLBuffer(await textOrFile.arrayBuffer()));
+        }
+      } catch (error) {
+        reject(new Error(
+          `${reason ? `${reason} ` : ''}${error instanceof Error ? error.message : String(error)}`
+        ));
+      }
+    };
     try {
-      worker = new Worker(new URL('./landxml-worker.js?v=20261216-13', import.meta.url), { type: 'module' });
+      worker = new Worker(new URL('./landxml-worker.js?v=20261228-corridor-profile-codes-2', import.meta.url), { type: 'module' });
     } catch (error) {
-      reject(error);
+      void fallbackDirect('No se pudo iniciar el procesador web.');
       return;
     }
     worker.onmessage = event => {
-      worker.terminate();
-      if (event.data.ok) resolve(event.data.data);
-      else reject(new Error(event.data.error));
+      if (settled) return;
+      if (event.data.ok) {
+        settled = true;
+        worker.terminate();
+        resolve(event.data.data);
+      } else {
+        worker.terminate();
+        void fallbackDirect(`El procesador web no pudo leer el XML: ${event.data.error}`);
+      }
     };
     worker.onerror = event => {
       worker.terminate();
-      reject(new Error(event.message || 'Error procesando LandXML.'));
+      void fallbackDirect(event.message || 'Error procesando LandXML.');
     };
     let timeoutId = setTimeout(() => {
       worker.terminate();
-      reject(new Error('El archivo tardó demasiado en procesarse. Verifica que sea LandXML válido o divide el archivo.'));
+      void fallbackDirect('El archivo tardó demasiado en procesarse con el procesador web.');
     }, 120000);
     const finish = handler => event => {
       clearTimeout(timeoutId);
@@ -7926,6 +8167,71 @@ function trafficMovementDirection(group) {
   return group.userData.direction || 1;
 }
 
+function updateTrafficDirectionCounter() {
+  const outboundCount = $('trafficOutboundCount');
+  const inboundCount = $('trafficInboundCount');
+  const summary = summarizeTrafficVehicles(
+    trafficVehicles.map(({ group }) => ({
+      direction: trafficMovementDirection(group),
+      type: group.userData.trafficType
+    }))
+  );
+  const nextOutbound = String(summary.ida);
+  const nextInbound = String(summary.vuelta);
+  if (outboundCount && outboundCount.textContent !== nextOutbound) {
+    outboundCount.textContent = nextOutbound;
+  }
+  if (inboundCount && inboundCount.textContent !== nextInbound) {
+    inboundCount.textContent = nextInbound;
+  }
+
+  const signature = JSON.stringify(summary);
+  if (signature === lastTrafficCounterSummary) return;
+  lastTrafficCounterSummary = signature;
+  $('trafficCounterIda').textContent = nextOutbound;
+  $('trafficCounterVuelta').textContent = nextInbound;
+  $('trafficCounterTotal').textContent = String(summary.total);
+  trafficCounterCategories.forEach(({ key }) => {
+    const category = summary.categories[key];
+    const categoryId = key[0].toUpperCase() + key.slice(1);
+    $('trafficCounter' + categoryId + 'Ida').textContent = String(category.ida);
+    $('trafficCounter' + categoryId + 'Vuelta').textContent = String(category.vuelta);
+    $('trafficCounter' + categoryId + 'Total').textContent = String(category.total);
+  });
+  $('trafficCounterTableIda').textContent = nextOutbound;
+  $('trafficCounterTableVuelta').textContent = nextInbound;
+  $('trafficCounterTableTotal').textContent = String(summary.total);
+}
+
+let lastTrafficCounterSummary = '';
+
+function exportTrafficCounterCsv() {
+  const summary = summarizeTrafficVehicles(
+    trafficVehicles.map(({ group }) => ({
+      direction: trafficMovementDirection(group),
+      type: group.userData.trafficType
+    }))
+  );
+  const rows = [
+    ['Categoría', 'Ida', 'Vuelta', 'Total'],
+    ...trafficCounterCategories.map(({ key, label }) => [
+      label,
+      summary.categories[key].ida,
+      summary.categories[key].vuelta,
+      summary.categories[key].total
+    ]),
+    ['TOTAL', summary.ida, summary.vuelta, summary.total]
+  ];
+  const csv = '\uFEFF' + rows
+    .map(row => row.map(value => `"${String(value).replace(/"/g, '""')}"`).join(';'))
+    .join('\r\n');
+  downloadBlob(
+    new Blob([csv], { type: 'text/csv;charset=utf-8' }),
+    'contador-vehiculos.csv'
+  );
+  setStatus('Conteo de vehículos exportado a CSV.');
+}
+
 function trafficSteeringLimitDistanceMeters(group, progress) {
   const feasibility = group.userData.turnFeasibility;
   const intervals = feasibility?.reasons?.includes('steering-limit')
@@ -11618,7 +11924,8 @@ function updateTrafficDrivingMode() {
       : 0;
     const speedMps = initialTrafficSpeedMps(
       trafficSimulationMode,
-      kinematicSpeedMps
+      kinematicSpeedMps,
+      trafficMovementDirection(group) < 0
     );
     group.userData.simulationSpeedMps = speedMps;
     group.userData.realSpeedKmh = speedMps * 3.6;
@@ -11791,8 +12098,12 @@ function addTrafficConfig() {
     setStatus('Carga un alineamiento válido antes de distribuir vehículos.');
     return;
   }
-  const station = requestedStation;
-  if (station < stationRange.startStation || station > stationRange.endStation) {
+  const station = clampTrafficStationToRange(
+    requestedStation,
+    stationRange.startStation,
+    stationRange.endStation
+  );
+  if (station === null) {
     setStatus(
       `La progresiva inicial debe estar entre ${stationRange.startStation.toFixed(2)} y ` +
       `${stationRange.endStation.toFixed(2)} m.`
@@ -12009,14 +12320,25 @@ async function createTraffic(path) {
       group.userData.cockpitSide = config.cockpitSide === 'right'
         ? 'right'
         : 'left';
+      const cockpitEyeProfiles = {
+        bus: { height: 0.63, longitudinal: 0.4 },
+        irizarI6: { height: 0.63, longitudinal: 0.4 },
+        minibus: { height: 0.68, longitudinal: 0.32 },
+        truck: { height: 0.66, longitudinal: 0.34 },
+        van: { height: 0.7, longitudinal: 0.3 },
+        pickup: { height: 0.76, longitudinal: 0.12 }
+      };
+      const cockpitEyeProfile = cockpitEyeProfiles[config.type] ||
+        { height: 0.78, longitudinal: 0.12 };
+      group.userData.cockpitEyeProfile = cockpitEyeProfile;
       const cockpitEye = new THREE.Object3D();
       cockpitEye.name = 'cockpit-eye';
       cockpitEye.userData.cockpitRole = 'driver-seat';
       cockpitEye.position.set(
         (group.userData.cockpitSide === 'right' ? 1 : -1) *
           spec.dimensions.width * 0.22,
-        spec.dimensions.height * 0.78,
-        -spec.dimensions.length * 0.34
+        spec.dimensions.height * cockpitEyeProfile.height,
+        -spec.dimensions.length * cockpitEyeProfile.longitudinal
       );
       group.add(cockpitEye);
       const cockpitSteering = new THREE.Object3D();
@@ -12137,7 +12459,8 @@ async function createTraffic(path) {
         : 0;
       group.userData.simulationSpeedMps = initialTrafficSpeedMps(
         trafficSimulationMode,
-        kinematicSpeedMps
+        kinematicSpeedMps,
+        direction < 0
       );
       group.userData.speed = routeLength > 0
         ? group.userData.simulationSpeedMps / routeLength * direction
@@ -13719,39 +14042,10 @@ function updateTrafficCamera(deltaSeconds) {
     : height * 0.22;
   const side = Math.sign(frontWheel?.x || 1);
   let cockpitEyeAnchor = null;
-  let cockpitSteeringAnchor = null;
-  let cockpitFrontAnchor = null;
-  let inferredSeatCandidate = null;
-  let inferredSteeringCandidate = null;
   group.traverse(child => {
     const name = `${child.name || ''} ${child.userData?.cockpitRole || ''}`.toLowerCase();
     if (!cockpitEyeAnchor &&
-      /(?:cockpit-eye|driver-eye|driver-seat|conductor|seat-driver)/.test(name)) cockpitEyeAnchor = child;
-    if (!cockpitSteeringAnchor &&
-      /(?:steering-wheel|cockpit-steering|volante|driver-wheel)/.test(name)) cockpitSteeringAnchor = child;
-    if (!cockpitFrontAnchor &&
-      /(?:windshield|front-glass|front.*glass|parabrisas|frente|front)/.test(name)) cockpitFrontAnchor = child;
-    if (child.isMesh) {
-      child.updateWorldMatrix(true, false);
-      const bounds = new THREE.Box3().setFromObject(child);
-      if (!bounds.isEmpty()) {
-        const size = bounds.getSize(new THREE.Vector3());
-        const center = bounds.getCenter(new THREE.Vector3());
-        const normalizedName = name;
-        if (!inferredSeatCandidate &&
-          /(?:seat|chair|silla|asiento|seatback|bucket)/.test(normalizedName)) inferredSeatCandidate = center;
-        else if (!inferredSeatCandidate &&
-          size.y > height * 0.15 &&
-          size.z > length * 0.08 &&
-          center.z < -length * 0.18 &&
-          Math.abs(center.x) < width * 0.45) inferredSeatCandidate = center;
-        if (!inferredSteeringCandidate &&
-          /(?:wheel|volante|steering|handwheel|rim)/.test(normalizedName) &&
-          center.z < -length * 0.12 &&
-          size.y < height * 0.5 &&
-          size.x < width * 0.5) inferredSteeringCandidate = center;
-      }
-    }
+      /(?:cockpit-eye|driver-eye)/.test(name)) cockpitEyeAnchor = child;
   });
   let localTarget;
   let localPosition;
@@ -13802,62 +14096,32 @@ function updateTrafficCamera(deltaSeconds) {
   const desiredTarget = group.localToWorld(localTarget);
   const desiredPosition = group.localToWorld(localPosition);
   if (trafficCameraMode === 'cockpit') {
-    const driverSide = group.userData.cockpitSide === 'right' ? 1 : -1;
-    const driverEyeHeight = height * 0.78;
-    const driverLongitudinalPosition = -length * 0.34;
-    const driverLateralPosition = width * 0.22 * driverSide;
-    const steeredHeading = Number.isFinite(
-      group.userData.steeredVehicleState?.headingRadians
-    )
-      ? group.userData.steeredVehicleState.headingRadians
-      : null;
-    const cockpitForward = Number.isFinite(steeredHeading)
-      ? new THREE.Vector3(
-        Math.sin(steeredHeading) * (group.userData.direction || 1),
-        0,
-        Math.cos(steeredHeading) * (group.userData.direction || 1)
-      )
-      : group.getWorldDirection(new THREE.Vector3());
-    const travelSign = group.userData.trafficTravelSign || 1;
-    if (travelSign < 0) {
-      cockpitForward.multiplyScalar(-1);
-    }
-    cockpitForward.y = 0;
-    if (cockpitForward.lengthSq() < 1e-8) cockpitForward.set(0, 0, -1);
-    cockpitForward.normalize();
-    const cockpitRight = new THREE.Vector3(cockpitForward.z, 0, -cockpitForward.x);
+    const cockpitEyeProfile = group.userData.cockpitEyeProfile || {
+      height: 0.78,
+      longitudinal: 0.12
+    };
     const cabinPosition = cockpitEyeAnchor
       ? cockpitEyeAnchor.getWorldPosition(new THREE.Vector3())
-      : inferredSeatCandidate
-        ? inferredSeatCandidate.clone().add(new THREE.Vector3(
-          (group.userData.cockpitSide === 'right' ? 1 : -1) *
-            width * 0.08,
-          height * 0.35,
-          -length * 0.04
-        ))
-        : group.localToWorld(new THREE.Vector3(
-          (group.userData.cockpitSide === 'right' ? 1 : -1) *
-            width * 0.22 + drive.eyeOffsetX,
-          height * 0.78,
-          -length * 0.34
-        ));
-    const steeringPosition = cockpitSteeringAnchor
-      ? cockpitSteeringAnchor.getWorldPosition(new THREE.Vector3())
-      : null;
+      : group.localToWorld(new THREE.Vector3(
+        (group.userData.cockpitSide === 'right' ? 1 : -1) * width * 0.22,
+        height * cockpitEyeProfile.height,
+        -length * cockpitEyeProfile.longitudinal
+      ));
+    const cockpitForward = new THREE.Vector3(0, 0, -1)
+      .applyQuaternion(group.getWorldQuaternion(new THREE.Quaternion()))
+      .normalize();
+    const yaw = THREE.MathUtils.degToRad(
+      Number.isFinite(drive.eyeYaw) ? drive.eyeYaw : 0
+    );
+    cockpitForward.applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    const lookAhead = Math.max(
+      20,
+      Number.isFinite(drive.eyeLookAhead) ? drive.eyeLookAhead : 40
+    );
     desiredPosition.copy(cabinPosition);
-    if (cockpitFrontAnchor) {
-      const frontPosition = cockpitFrontAnchor.getWorldPosition(new THREE.Vector3());
-      desiredTarget.copy(frontPosition);
-    } else if (inferredSteeringCandidate) {
-      desiredTarget.copy(inferredSteeringCandidate);
-      desiredTarget.z -= length * 0.35;
-    } else {
-      desiredTarget.copy(cabinPosition)
-        .addScaledVector(cockpitForward, Math.max(drive.eyeLookAhead, 20))
-        .addScaledVector(cockpitRight, drive.eyeOffsetX);
-    }
+    desiredTarget.copy(cabinPosition).addScaledVector(cockpitForward, lookAhead);
   }
-  const adjustment = trafficCameraMode === 'panorama'
+  const adjustment = ['panorama', 'cockpit'].includes(trafficCameraMode)
     ? { verticalOffset: 0, leadDistance: 0, yawRadians: 0, lateralOffset: 0 }
     : getTrafficCameraAdjustment({
       eyeHeight: Number.isFinite(drive.eyeHeight)
@@ -13878,7 +14142,11 @@ function updateTrafficCamera(deltaSeconds) {
     .addScaledVector(travelForward, adjustment.leadDistance)
     .addScaledVector(routeRight, adjustment.lateralOffset);
   desiredPosition.y += adjustment.verticalOffset;
-  if (!trafficCameraInitialized) {
+  if (trafficCameraMode === 'cockpit') {
+    camera.position.copy(desiredPosition);
+    trafficCameraLookTarget.copy(desiredTarget);
+    trafficCameraInitialized = true;
+  } else if (!trafficCameraInitialized) {
     trafficCameraLookTarget.copy(desiredTarget);
     camera.position.copy(desiredPosition);
     trafficCameraInitialized = true;
@@ -14338,7 +14606,8 @@ function resetTrafficVehicleToConfiguredPosition(group) {
     : 0;
   const speedMps = initialTrafficSpeedMps(
     trafficSimulationMode,
-    kinematicSpeedMps
+    kinematicSpeedMps,
+    trafficMovementDirection(group) < 0
   );
   group.userData.simulationSpeedMps = speedMps;
   group.userData.realSpeedKmh = speedMps * 3.6;
@@ -20710,6 +20979,7 @@ function saveRoadsideAssetConfig(configId = null) {
 let corridorMesh = null;
 let corridorFrequencySourceSurface = null;
 let corridorGapUnderlay = null;
+const ENABLE_CORRIDOR_GAP_UNDERLAY = false;
 let sidewalkMeshes = [];
 let markingMesh = null;
 let manualRoadMarkingMesh = null;
@@ -20727,6 +20997,16 @@ let selectedCorridorComponentKeys = new Set();
 const corridorComponentVisibility = new Map();
 const corridorMaterialAssignments = new Map();
 const corridorMaterialColorOverrides = new Map();
+const corridorComponentScaleSettings = new Map();
+const corridorMaterialScaleSettings = new Map();
+let corridorStyleClipboard = null;
+let corridorStylePasteMode = false;
+const corridorScaleRanges = {
+  texture: { min: 0.25, max: 4, step: 0.05 },
+  geometry: { min: 0.5, max: 2, step: 0.05 }
+};
+const defaultCorridorScaleSettings = Object.freeze({ texture: 1, geometry: 1 });
+let corridorScaleScope = 'component';
 const deletedCorridorComponentKeys = new Set();
 let preserveLoadedCorridorPresentation = false;
 const undoHistory = [];
@@ -20868,6 +21148,11 @@ function disposeCorridorGapUnderlay(mesh = corridorGapUnderlay) {
 }
 
 function updateCorridorGapUnderlay(alignment, origin, showComponents) {
+  if (!ENABLE_CORRIDOR_GAP_UNDERLAY) {
+    disposeCorridorGapUnderlay();
+    return;
+  }
+
   const source = terrainMesh;
   if (!source || source.userData.source !== 'LandXML TIN' ||
     !/corredor|corridor/i.test(source.name || '')) {
@@ -21093,6 +21378,15 @@ function inferCorridorMaterialPreset(componentLabel) {
   return preset;
 }
 
+function resolvedCorridorMaterialKey(component) {
+  const keys = component.keys ? Array.from(component.keys) : [component.key];
+  const assigned = keys
+    .map(key => corridorMaterialAssignments.get(key))
+    .find(key => key !== undefined);
+  if (assigned !== undefined) return assigned;
+  return component.materialKey ?? inferCorridorMaterialPreset(component.label);
+}
+
 function inferCorridorMaterialPresetFromName(name) {
   if (!name) return 'original';
   if (corridorSlopeStyleKey(name)) return 'earth';
@@ -21110,6 +21404,9 @@ function inferCorridorMaterialPresetFromName(name) {
     .filter(item => paddedName.includes(` ${item.phrase} `))
     .sort((a, b) => b.phrase.length - a.phrase.length)[0];
   if (namedMatch) return namedMatch.key;
+
+  const shapeMaterialKey = corridorComponentMaterialKey(name);
+  if (shapeMaterialKey) return shapeMaterialKey;
 
   if (/\b(pavimento rigido|pavimento de concreto rigido|rigid pavement|rigid concrete pavement|pcc pavement)\b/.test(name)) {
     return 'rigid-pavement';
@@ -21235,26 +21532,81 @@ function captureCorridorMaterialColorOverrides(keys) {
   return new Map(Array.from(keys, key => [key, corridorMaterialColorOverrides.get(key)]));
 }
 
+function scaleSettingsMap(scope) {
+  return scope === 'material'
+    ? corridorMaterialScaleSettings
+    : corridorComponentScaleSettings;
+}
+
+function normalizedCorridorScaleSettings(settings) {
+  const result = {};
+  Object.entries(corridorScaleRanges).forEach(([key, range]) => {
+    const value = settings?.[key];
+    result[key] = Number.isFinite(value)
+      ? THREE.MathUtils.clamp(value, range.min, range.max)
+      : defaultCorridorScaleSettings[key];
+  });
+  return result;
+}
+
+function corridorScaleSettingsFor(component, materialKey, scope = corridorScaleScope) {
+  const materialSettings = corridorMaterialScaleSettings.get(materialKey)
+    || defaultCorridorScaleSettings;
+  if (scope === 'material') return materialSettings;
+  const keys = component.keys ? Array.from(component.keys) : [component.key];
+  const individualSettings = keys
+    .map(key => corridorComponentScaleSettings.get(key))
+    .find(Boolean);
+  return individualSettings || materialSettings;
+}
+
+function captureCorridorScaleSettings(keys, scope) {
+  const settings = scaleSettingsMap(scope);
+  return new Map(Array.from(keys, key => [
+    key,
+    settings.has(key) ? { ...settings.get(key) } : undefined
+  ]));
+}
+
+function corridorScaleSnapshotsMatch(first, second) {
+  if (first.size !== second.size) return false;
+  for (const [key, value] of first) {
+    const next = second.get(key);
+    if (value === undefined || next === undefined) {
+      if (value !== next) return false;
+    } else if (value.texture !== next.texture || value.geometry !== next.geometry) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function applyCorridorComponentScalesFromSettings(component, materialKey) {
+  const settings = corridorScaleSettingsFor(component, materialKey);
+  applyCorridorComponentScales(component.mesh, settings.texture, settings.geometry);
+}
+
 function applyCorridorComponentMaterial(component, materialKey) {
   applyCorridorMaterialPreset(component.mesh, materialKey);
   const colorOverride = corridorMaterialColorOverrides.get(component.key);
-  if (!colorOverride) return;
-
-  if (materialKey === 'original') {
-    const material = component.mesh.material;
-    component.mesh.material = Array.isArray(material)
-      ? material.map(item => item?.clone?.() || item)
-      : material?.clone?.() || material;
+  if (colorOverride) {
+    if (materialKey === 'original') {
+      const material = component.mesh.material;
+      component.mesh.material = Array.isArray(material)
+        ? material.map(item => item?.clone?.() || item)
+        : material?.clone?.() || material;
+    }
+    const materials = Array.isArray(component.mesh.material)
+      ? component.mesh.material
+      : [component.mesh.material];
+    materials.forEach(material => {
+      const color = material?.color?.isColor
+        ? material.color
+        : material?.uniforms?.color?.value;
+      if (color?.isColor) color.set(colorOverride);
+    });
   }
-  const materials = Array.isArray(component.mesh.material)
-    ? component.mesh.material
-    : [component.mesh.material];
-  materials.forEach(material => {
-    const color = material?.color?.isColor
-      ? material.color
-      : material?.uniforms?.color?.value;
-    if (color?.isColor) color.set(colorOverride);
-  });
+  applyCorridorComponentScalesFromSettings(component, materialKey);
 }
 
 function restoreCorridorMaterialAssignments(snapshot) {
@@ -21266,8 +21618,7 @@ function restoreCorridorMaterialAssignments(snapshot) {
   corridorComponents
     .filter(component => affectedKeys.has(component.key))
     .forEach(component => {
-      const materialKey = corridorMaterialAssignments.get(component.key)
-        ?? inferCorridorMaterialPreset(component.label);
+      const materialKey = resolvedCorridorMaterialKey(component);
       applyCorridorComponentMaterial(component, materialKey);
     });
   refreshFrequencyCorridorSurfaceMaterials(affectedKeys);
@@ -21283,12 +21634,251 @@ function restoreCorridorMaterialColorOverrides(snapshot) {
   corridorComponents
     .filter(component => affectedKeys.has(component.key))
     .forEach(component => {
-      const materialKey = corridorMaterialAssignments.get(component.key)
-        ?? inferCorridorMaterialPreset(component.label);
+      const materialKey = resolvedCorridorMaterialKey(component);
       applyCorridorComponentMaterial(component, materialKey);
     });
   refreshFrequencyCorridorSurfaceMaterials(affectedKeys);
   renderCorridorComponentControls();
+}
+
+function captureCorridorStyleState(keys, materialKeys) {
+  return {
+    materials: captureCorridorMaterialAssignments(keys),
+    colors: captureCorridorMaterialColorOverrides(keys),
+    componentScales: captureCorridorScaleSettings(keys, 'component'),
+    materialScales: captureCorridorScaleSettings(materialKeys, 'material')
+  };
+}
+
+function restoreCorridorStyleState(snapshot) {
+  restoreCorridorMaterialAssignments(snapshot.materials);
+  restoreCorridorMaterialColorOverrides(snapshot.colors);
+  restoreCorridorScaleSettings(snapshot.componentScales, 'component');
+  restoreCorridorScaleSettings(snapshot.materialScales, 'material');
+}
+
+function applyCorridorStyleClipboard(target) {
+  const clip = corridorStyleClipboard;
+  if (!clip) return false;
+  const keys = target.keys ? Array.from(target.keys) : [target.key];
+  const materialKey = clip.materialKey || 'original';
+  keys.forEach(key => {
+    corridorMaterialAssignments.set(key, materialKey);
+    if (clip.color) corridorMaterialColorOverrides.set(key, clip.color);
+    else corridorMaterialColorOverrides.delete(key);
+    corridorComponentScaleSettings.set(key, {
+      texture: clip.texture,
+      geometry: clip.geometry
+    });
+  });
+  if (corridorScaleScope === 'material') {
+    corridorMaterialScaleSettings.set(materialKey, {
+      texture: clip.texture,
+      geometry: clip.geometry
+    });
+  }
+  corridorComponents
+    .filter(item => keys.includes(item.key))
+    .forEach(item => applyCorridorComponentMaterial(item, resolvedCorridorMaterialKey(item)));
+  refreshFrequencyCorridorSurfaceMaterials(new Set(keys));
+  renderCorridorComponentControls();
+  return true;
+}
+
+function setCorridorStylePasteMode(active, message) {
+  corridorStylePasteMode = Boolean(active) && Boolean(corridorStyleClipboard);
+  $('corridorComponentList')?.classList.toggle('corridor-paste-mode', corridorStylePasteMode);
+  document.body.classList.toggle('corridor-style-picking', corridorStylePasteMode);
+  if (message) setStatus(message);
+}
+
+function pasteCorridorStyleToKeys(keys, labelText) {
+  const clip = corridorStyleClipboard;
+  if (!clip) return false;
+  const keyArray = Array.from(keys);
+  const materialKeys = clip.materialKey ? new Set([clip.materialKey]) : new Set();
+  const before = captureCorridorStyleState(keyArray, materialKeys);
+  applyCorridorStyleClipboard({ keys: new Set(keyArray) });
+  const after = captureCorridorStyleState(keyArray, materialKeys);
+  pushUndoAction({
+    label: `pegar estilo en ${labelText}`,
+    undo: () => restoreCorridorStyleState(before),
+    redo: () => restoreCorridorStyleState(after)
+  });
+  setStatus(`Estilo de "${clip.label}" aplicado a "${labelText}". Sigue seleccionando destinos o pulsa Esc.`);
+  return true;
+}
+
+function pasteCorridorStyleOnto(component, labelText) {
+  return pasteCorridorStyleToKeys(component.keys, labelText);
+}
+
+function corridorComponentItemFromObject(object) {
+  for (let current = object; current && current !== scene; current = current.parent) {
+    const key = current.userData?.componentKey;
+    if (!key) continue;
+    const item = corridorComponents.find(component => component.key === key);
+    if (item) return item;
+  }
+  return null;
+}
+
+function corridorStyleLabelForItem(item) {
+  const sourceLabel = String(item.label || '')
+    .replace(/^(?:Link|Point|Shape):\s*/i, '')
+    .trim();
+  return canonicalCorridorComponentName(sourceLabel)
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function corridorStyleGroupKeysForItem(item) {
+  const type = item.mesh?.userData?.codeType || 'Shape';
+  const target = normalizeCorridorMaterialName(corridorStyleLabelForItem(item));
+  return corridorComponents
+    .filter(component => {
+      if (component.mesh.userData.subassemblyId) return false;
+      if ((component.mesh.userData.codeType || 'Shape') !== type) return false;
+      return normalizeCorridorMaterialName(corridorStyleLabelForItem(component)) === target;
+    })
+    .map(component => component.key);
+}
+
+function pickCorridorComponentForStylePaste(event) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  const worldPerPixel = camera.isPerspectiveCamera
+    ? 2 * camera.position.distanceTo(orbitControls.target) *
+      Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(rect.height, 1)
+    : (camera.top - camera.bottom) / (camera.zoom * Math.max(rect.height, 1));
+  const pickThreshold = THREE.MathUtils.clamp(worldPerPixel * 7, 0.05, 3.5);
+  raycaster.params.Line.threshold = pickThreshold;
+  raycaster.params.Points.threshold = pickThreshold;
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObjects(scene.children, true);
+  for (const hit of hits) {
+    if (!isEffectivelyVisible(hit.object)) continue;
+    const item = corridorComponentItemFromObject(hit.object);
+    if (item) return item;
+  }
+  return null;
+}
+
+function corridorComponentItemForSelection(object) {
+  const direct = corridorComponentItemFromObject(object);
+  if (direct) return direct;
+  let found = null;
+  object?.traverse?.(child => {
+    if (found) return;
+    const key = child.userData?.componentKey;
+    if (!key) return;
+    found = corridorComponents.find(component => component.key === key) || null;
+  });
+  return found;
+}
+
+function copyCorridorStyleFromItem(item) {
+  const keys = corridorStyleGroupKeysForItem(item);
+  const labelText = corridorStyleLabelForItem(item);
+  const pseudoComponent = {
+    keys: new Set(keys),
+    materialKey: item.materialKey,
+    label: labelText,
+    color: item.color
+  };
+  const materialKey = resolvedCorridorMaterialKey(pseudoComponent) || 'original';
+  const color = keys
+    .map(key => corridorMaterialColorOverrides.get(key))
+    .find(value => value !== undefined);
+  const scales = corridorScaleSettingsFor(pseudoComponent, materialKey);
+  corridorStyleClipboard = {
+    materialKey,
+    color,
+    texture: scales.texture,
+    geometry: scales.geometry,
+    label: labelText
+  };
+  setCorridorStylePasteMode(true,
+    `Estilo copiado de "${labelText}". Haz clic sobre los componentes destino en la vista 3D; Esc o clic derecho para terminar.`);
+}
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !corridorStylePasteMode) return;
+  setCorridorStylePasteMode(false, 'Selección de destino cancelada.');
+});
+
+function restoreCorridorScaleSettings(snapshot, scope) {
+  const settings = scaleSettingsMap(scope);
+  snapshot.forEach((value, key) => {
+    if (value === undefined) settings.delete(key);
+    else settings.set(key, { ...value });
+  });
+  const affectedKeys = new Set(snapshot.keys());
+  corridorComponents.forEach(component => {
+    const materialKey = resolvedCorridorMaterialKey(component);
+    const affected = scope === 'material'
+      ? affectedKeys.has(materialKey)
+      : affectedKeys.has(component.key);
+    if (affected) applyCorridorComponentScalesFromSettings(component, materialKey);
+  });
+  renderCorridorComponentControls();
+}
+
+function updateCorridorComponentScale(component, materialKey, field, value, labelText) {
+  const range = corridorScaleRanges[field];
+  if (!range) throw new Error(`Escala de componente desconocida: ${field}`);
+  const numericValue = Number(value);
+  if (!Number.isFinite(numericValue)) {
+    throw new TypeError('La escala debe ser un valor numérico.');
+  }
+  const nextValue = THREE.MathUtils.clamp(numericValue, range.min, range.max);
+  const scope = corridorScaleScope;
+  const targetKeys = scope === 'material'
+    ? [materialKey]
+    : Array.from(component.keys);
+  const settings = scaleSettingsMap(scope);
+  const before = captureCorridorScaleSettings(targetKeys, scope);
+  const current = corridorScaleSettingsFor(component, materialKey, scope);
+  const nextSettings = { ...current, [field]: nextValue };
+  targetKeys.forEach(key => settings.set(key, { ...nextSettings }));
+
+  corridorComponents.forEach(item => {
+    const itemMaterialKey = resolvedCorridorMaterialKey(item);
+    const affected = scope === 'material'
+      ? itemMaterialKey === materialKey
+      : targetKeys.includes(item.key);
+    if (affected) applyCorridorComponentScalesFromSettings(item, itemMaterialKey);
+  });
+
+  const after = captureCorridorScaleSettings(targetKeys, scope);
+  if (!corridorScaleSnapshotsMatch(before, after)) {
+    pushUndoAction({
+      label: `ajustar escala de ${labelText}`,
+      undo: () => restoreCorridorScaleSettings(before, scope),
+      redo: () => restoreCorridorScaleSettings(after, scope)
+    });
+  }
+  renderCorridorComponentControls();
+}
+
+function setCorridorScaleScope(scope) {
+  if (!['component', 'material'].includes(scope) || corridorScaleScope === scope) return;
+  const previousScope = corridorScaleScope;
+  corridorScaleScope = scope;
+  $('corridorScaleScope').value = scope;
+  corridorComponents.forEach(component => {
+    const materialKey = resolvedCorridorMaterialKey(component);
+    applyCorridorComponentScalesFromSettings(component, materialKey);
+  });
+  renderCorridorComponentControls();
+  pushUndoAction({
+    label: 'cambiar alcance de escala',
+    undo: () => setCorridorScaleScope(previousScope),
+    redo: () => setCorridorScaleScope(scope)
+  });
 }
 
 function materialSnapshotsMatch(first, second) {
@@ -21303,6 +21893,7 @@ function renderCorridorComponentControls() {
   const list = $('corridorComponentList');
   const summary = $('corridorComponentSummary');
   if (!list || !summary) return;
+  list.classList.toggle('corridor-paste-mode', corridorStylePasteMode);
   const search = $('corridorComponentSearch');
   const searchTerm = search?.value.trim().toLocaleLowerCase() || '';
   const previousRoot = list.querySelector('.corridor-tree-root');
@@ -21312,11 +21903,18 @@ function renderCorridorComponentControls() {
       categoryNode.open
     ])
   );
+  const previousScaleOpenState = new Map(
+    Array.from(list.querySelectorAll('.corridor-component-scale-details')).map(details => [
+      details.dataset.scaleId,
+      details.open
+    ])
+  );
   list.replaceChildren();
   renderCorridorMaterialLibrary();
   const groups = new Map();
   corridorComponents.forEach(component => {
-    if (component.mesh.userData.subassemblyId) return;
+    if (component.mesh.userData.subassemblyId ||
+      component.mesh.userData.visualCompanion) return;
     const type = component.mesh.userData.codeType || 'Shape';
     const category = type === 'Point' ? 'Points'
       : type === 'Link' ? 'Links'
@@ -21324,7 +21922,10 @@ function renderCorridorComponentControls() {
     if (!groups.has(category)) groups.set(category, new Map());
     const elements = groups.get(category);
     const sourceLabel = component.label.replace(/^(?:Link|Point|Shape):\s*/i, '').trim();
-    const labelText = canonicalCorridorComponentName(sourceLabel);
+    const labelText = canonicalCorridorComponentName(sourceLabel)
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
     const canonicalKey = normalizeCorridorMaterialName(labelText);
     if (!elements.has(canonicalKey)) {
       elements.set(canonicalKey, {
@@ -21427,7 +22028,8 @@ function renderCorridorComponentControls() {
       const manualMaterialKey = Array.from(component.keys)
         .map(key => corridorMaterialAssignments.get(key))
         .find(key => key !== undefined);
-      const suggestedMaterialKey = inferCorridorMaterialPreset(component.label);
+      const suggestedMaterialKey = component.materialKey
+        ?? inferCorridorMaterialPreset(component.label);
       const materialKey = manualMaterialKey ?? suggestedMaterialKey;
       const materialPreset = corridorMaterialPresets.find(item => item.key === materialKey);
       let colorOverride = Array.from(component.keys)
@@ -21463,6 +22065,10 @@ function renderCorridorComponentControls() {
       focusIcon.textContent = '⌖';
       selectButton.append(name, count, focusIcon);
       selectButton.addEventListener('click', () => {
+        if (corridorStylePasteMode && corridorStyleClipboard) {
+          pasteCorridorStyleOnto(component, labelText);
+          return;
+        }
         focusCorridorComponentGroup(component, category, selectionId);
       });
       const itemHeader = document.createElement('div');
@@ -21481,6 +22087,56 @@ function renderCorridorComponentControls() {
       materialSelect.setAttribute('aria-label', `Material para ${category}: ${labelText}`);
       const materialControls = document.createElement('div');
       materialControls.className = 'corridor-component-material-controls';
+      const scaleSettings = corridorScaleSettingsFor(component, materialKey);
+      const scaleDetails = document.createElement('details');
+      scaleDetails.className = 'corridor-component-scale-details';
+      scaleDetails.dataset.scaleId = `${category}:${normalizeCorridorMaterialName(labelText)}`;
+      scaleDetails.open = previousScaleOpenState.get(scaleDetails.dataset.scaleId) || false;
+      const scaleSummary = document.createElement('summary');
+      scaleSummary.textContent = 'Escala de textura y forma';
+      scaleDetails.append(scaleSummary);
+      const createScaleControl = (field, controlLabel, value) => {
+        const range = corridorScaleRanges[field];
+        const label = document.createElement('label');
+        label.className = 'corridor-component-scale-control';
+        const name = document.createElement('span');
+        name.textContent = controlLabel;
+        const input = document.createElement('input');
+        input.type = 'range';
+        input.min = String(range.min);
+        input.max = String(range.max);
+        input.step = String(range.step);
+        input.value = String(value);
+        input.disabled = field === 'texture'
+          ? !component.mesh.geometry?.getAttribute('uv')
+          : !component.mesh.geometry?.getAttribute('position');
+        if (input.disabled && field === 'texture') {
+          input.title = 'Este componente no tiene coordenadas de textura.';
+        }
+        input.setAttribute('aria-label', `${controlLabel} de ${labelText}`);
+        const output = document.createElement('output');
+        output.textContent = `${value.toFixed(2)}×`;
+        input.addEventListener('input', () => {
+          output.textContent = `${Number(input.value).toFixed(2)}×`;
+        });
+        input.addEventListener('change', () => {
+          updateCorridorComponentScale(
+            component,
+            materialKey,
+            field,
+            input.value,
+            labelText
+          );
+        });
+        label.append(name, input, output);
+        return label;
+      };
+      if (category !== 'Points') {
+        scaleDetails.append(
+          createScaleControl('texture', 'Textura', scaleSettings.texture),
+          createScaleControl('geometry', 'Forma uniforme', scaleSettings.geometry)
+        );
+      }
       materialSelect.title = manualMaterialKey
         ? 'Material asignado manualmente a este elemento'
         : materialKey === 'original'
@@ -21519,16 +22175,17 @@ function renderCorridorComponentControls() {
         const materialKey = materialSelect.value;
         const before = captureCorridorMaterialAssignments(component.keys);
         const after = new Map(Array.from(component.keys, key => [key, materialKey]));
-        component.keys.forEach(key => corridorMaterialAssignments.set(key, materialKey));
+        component.keys.forEach(key => {
+          corridorMaterialAssignments.set(key, materialKey);
+          corridorMaterialColorOverrides.delete(key);
+        });
         corridorComponents
           .filter(item => component.keys.has(item.key))
           .forEach(item => applyCorridorComponentMaterial(item, materialKey));
         refreshFrequencyCorridorSurfaceMaterials(component.keys);
         materialSelect.title = 'Material asignado manualmente a este elemento';
         const selectedPreset = corridorMaterialPresets.find(item => item.key === materialKey);
-        colorOverride = Array.from(component.keys)
-          .map(key => corridorMaterialColorOverrides.get(key))
-          .find(color => color !== undefined);
+        colorOverride = undefined;
         const baseColor = materialKey === 'original'
           ? component.color
           : selectedPreset?.color;
@@ -21544,6 +22201,7 @@ function renderCorridorComponentControls() {
             redo: () => restoreCorridorMaterialAssignments(after)
           });
         }
+        renderCorridorComponentControls();
       });
       materialColor.addEventListener('change', () => {
         const before = captureCorridorMaterialColorOverrides(component.keys);
@@ -21552,8 +22210,7 @@ function renderCorridorComponentControls() {
         corridorComponents
           .filter(item => component.keys.has(item.key))
           .forEach(item => {
-            const assignedKey = corridorMaterialAssignments.get(item.key)
-              ?? inferCorridorMaterialPreset(item.label);
+            const assignedKey = resolvedCorridorMaterialKey(item);
             applyCorridorComponentMaterial(item, assignedKey);
           });
         refreshFrequencyCorridorSurfaceMaterials(component.keys);
@@ -21570,6 +22227,37 @@ function renderCorridorComponentControls() {
         }
       });
       materialControls.append(materialSelect, materialColorRow);
+      if (category !== 'Points') materialControls.append(scaleDetails);
+
+      const styleActions = document.createElement('div');
+      styleActions.className = 'corridor-component-style-actions';
+      const copyStyleButton = document.createElement('button');
+      copyStyleButton.type = 'button';
+      copyStyleButton.className = 'corridor-component-style-button';
+      copyStyleButton.textContent = 'Copiar';
+      copyStyleButton.title = corridorStylePasteMode
+        ? 'Copiar otro estilo como origen'
+        : 'Copiar estilo (material, color y escala) y seleccionar destinos';
+      copyStyleButton.setAttribute('aria-label', `Copiar estilo de ${category}: ${labelText}`);
+      copyStyleButton.addEventListener('click', () => {
+        const currentMaterialKey = materialSelect.value ||
+          resolvedCorridorMaterialKey(component) || 'original';
+        const currentColor = Array.from(component.keys)
+          .map(key => corridorMaterialColorOverrides.get(key))
+          .find(value => value !== undefined);
+        const currentScales = corridorScaleSettingsFor(component, currentMaterialKey);
+        corridorStyleClipboard = {
+          materialKey: currentMaterialKey,
+          color: currentColor,
+          texture: currentScales.texture,
+          geometry: currentScales.geometry,
+          label: labelText
+        };
+        setCorridorStylePasteMode(true,
+          `Estilo copiado de "${labelText}". Haz clic sobre los componentes en la vista 3D para pegarlo; Esc o clic derecho para terminar.`);
+      });
+      styleActions.append(copyStyleButton);
+      itemHeader.append(styleActions);
       row.append(itemHeader, materialControls);
       items.append(row);
     });
@@ -21593,7 +22281,7 @@ function renderCorridorMaterialLibrary() {
   if (!library) return;
   library.replaceChildren();
   const detectedMaterialKeys = new Set(corridorComponents.map(component =>
-    corridorMaterialAssignments.get(component.key) ?? inferCorridorMaterialPreset(component.label)
+    resolvedCorridorMaterialKey(component)
   ));
   if (!detectedMaterialKeys.size) {
     library.textContent = 'Carga un corredor para detectar sus materiales.';
@@ -21618,8 +22306,7 @@ function renderCorridorMaterialLibrary() {
     const swatch = document.createElement('span');
     swatch.className = 'corridor-material-swatch';
     const colorOverride = corridorComponents
-      .filter(component => (corridorMaterialAssignments.get(component.key)
-        ?? inferCorridorMaterialPreset(component.label)) === preset.key)
+      .filter(component => resolvedCorridorMaterialKey(component) === preset.key)
       .map(component => corridorMaterialColorOverrides.get(component.key))
       .find(color => color !== undefined);
     swatch.style.backgroundColor = colorOverride ||
@@ -21632,6 +22319,9 @@ function renderCorridorMaterialLibrary() {
 }
 
 $('corridorComponentSearch')?.addEventListener('input', renderCorridorComponentControls);
+$('corridorScaleScope')?.addEventListener('change', event => {
+  setCorridorScaleScope(event.currentTarget.value);
+});
 renderCorridorMaterialLibrary();
 
 function currentSubassemblyDefinition() {
@@ -21728,6 +22418,7 @@ function finishSubassemblyEdit(definition, message, refreshList = true) {
   renderSubassemblyPreview(definition);
   if (definition.applied) rebuildAppliedSubassemblyComponents();
   if (refreshList) renderSubassemblyComposer();
+  if ($('corridorPropertiesDialog')?.open) renderCorridorTargetAssignments();
   subassemblyHistorySnapshots.set(definition.id, after);
   setSubassemblyStatus(message);
 }
@@ -21744,6 +22435,9 @@ function restoreSubassemblyDefinition(definitionId, snapshot) {
   Array.from(corridorMaterialColorOverrides.keys())
     .filter(key => key.startsWith(materialPrefix))
     .forEach(key => corridorMaterialColorOverrides.delete(key));
+  Array.from(corridorComponentScaleSettings.keys())
+    .filter(key => key.startsWith(materialPrefix))
+    .forEach(key => corridorComponentScaleSettings.delete(key));
   definition.shapes.forEach(shape => {
     if (shape.material) {
       corridorMaterialAssignments.set(
@@ -21755,6 +22449,8 @@ function restoreSubassemblyDefinition(definitionId, snapshot) {
   selectedSubassemblyId = definition.id;
   if (wasApplied || definition.applied) rebuildAppliedSubassemblyComponents();
   renderSubassemblyComposer();
+  if ($('corridorPropertiesDialog')?.open) renderCorridorTargetAssignments();
+  refreshCorridorTargetSummaries();
   subassemblyHistorySnapshots.set(definition.id, JSON.parse(JSON.stringify(definition)));
 }
 
@@ -21781,6 +22477,7 @@ function removeSubassemblyElement(definition, type, elementId) {
       corridorMaterialAssignments.delete(key);
       corridorMaterialColorOverrides.delete(key);
       corridorComponentVisibility.delete(key);
+      corridorComponentScaleSettings.delete(key);
     }
     definition.shapes = definition.shapes.filter(shape => shape.id !== elementId);
   }
@@ -21794,6 +22491,7 @@ function removeSubassemblyElement(definition, type, elementId) {
         corridorMaterialAssignments.delete(key);
         corridorMaterialColorOverrides.delete(key);
         corridorComponentVisibility.delete(key);
+        corridorComponentScaleSettings.delete(key);
       });
     definition.shapes = validShapes;
   }
@@ -21807,6 +22505,83 @@ function renderSubassemblyComponentList(definition) {
     list.textContent = 'Crea una definición para agregar componentes.';
     return;
   }
+
+  const targetGroup = document.createElement('section');
+  targetGroup.className = 'subassembly-component-group';
+  const targetHeading = document.createElement('h4');
+  targetHeading.textContent =
+    `Targets / parámetros (${definition.targetParameters?.length || 0})`;
+  targetGroup.append(targetHeading);
+  (definition.targetParameters || []).forEach(parameter => {
+    const linkedPoint = subassemblyTargetLinkedPoint(definition, parameter);
+    const row = document.createElement('div');
+    row.className = 'subassembly-component-row';
+    const card = document.createElement('details');
+    card.className = 'subassembly-component';
+    const summary = document.createElement('summary');
+    summary.textContent =
+      `${parameter.name} · ${parameter.type}${linkedPoint ? ` · Point ${linkedPoint.code}` : ''}`;
+    const fields = document.createElement('div');
+    fields.className = 'subassembly-fields';
+    fields.append(
+      createComposerField('Nombre del target', 'text', parameter.name, value => {
+        parameter.name = value || parameter.name;
+        finishSubassemblyEdit(definition, 'Nombre de target actualizado.');
+      }),
+      createComposerSelect('Tipo', [
+        { value: 'elevation', label: 'Elevation / Elevación' },
+        { value: 'width-right', label: 'Right Width / Ancho derecho' },
+        { value: 'width-left', label: 'Left Width / Ancho izquierdo' },
+        { value: 'width', label: 'Width / Ancho' },
+        { value: 'offset', label: 'Offset / Desfase' }
+      ], parameter.type, value => {
+        parameter.type = value;
+        parameter.side = value === 'width-right'
+          ? 'right'
+          : value === 'width-left'
+            ? 'left'
+            : value === 'elevation' ? 'both' : parameter.side;
+        finishSubassemblyEdit(definition, 'Tipo de target actualizado.');
+      }),
+      createComposerSelect('Lado', [
+        { value: 'left', label: 'Left / Izquierdo' },
+        { value: 'right', label: 'Right / Derecho' },
+        { value: 'both', label: 'Ambos lados' },
+        { value: 'center', label: 'Centro' }
+      ], parameter.side || 'both', value => {
+        parameter.side = value;
+        finishSubassemblyEdit(definition, 'Lado del target actualizado.');
+      }),
+      createComposerSelect(
+        'Point vinculado',
+        [
+          { value: '', label: 'Ninguno' },
+          ...definition.points.map(point => ({
+            value: point.id,
+            label: point.code
+          }))
+        ],
+        parameter.pointId || '',
+        value => {
+          parameter.pointId = value;
+          finishSubassemblyEdit(definition, 'Point vinculado al target actualizado.');
+        }
+      )
+    );
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'subassembly-delete-component';
+    remove.textContent = 'Eliminar target';
+    remove.addEventListener('click', () => {
+      definition.targetParameters =
+        (definition.targetParameters || []).filter(item => item.id !== parameter.id);
+      finishSubassemblyEdit(definition, `Target ${parameter.name} eliminado.`);
+    });
+    card.append(summary, fields);
+    row.append(card, remove);
+    targetGroup.append(row);
+  });
+  if (targetGroup.childElementCount > 1) list.append(targetGroup);
 
   const pointOptions = definition.points.map(point => ({
     value: point.id,
@@ -22012,6 +22787,8 @@ function renderSubassemblyComposer() {
   ['addSubassemblyPoint', 'addSubassemblyLink', 'addSubassemblyShape'].forEach(id => {
     $(id).disabled = !current;
   });
+  $('addSubassemblyTarget').disabled = !current;
+  $('importSubassemblyPkt').disabled = !current;
   $('applySubassemblyToCorridor').disabled = !current || !current.points.length;
   $('applySubassemblyToCorridor').textContent = current?.applied
     ? 'Quitar del corredor'
@@ -22032,6 +22809,7 @@ function createSubassemblyDefinition() {
     id: makeSubassemblyId('subassembly'),
     name: `Subensamblaje ${nextNumber}`,
     applied: false,
+    targetParameters: [],
     points: [],
     links: [],
     shapes: []
@@ -22069,6 +22847,159 @@ function ensureSubassemblyDefinition() {
   return currentSubassemblyDefinition() || createSubassemblyDefinition();
 }
 
+function inferSubassemblyTargetParameterType(name) {
+  const normalized = String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase();
+  if (/(elevation|grade|cota|desnivel|vertical)/.test(normalized)) return 'elevation';
+  if (/(right.*width|width.*right|ancho.*derech|derech.*ancho)/.test(normalized)) return 'width-right';
+  if (/(left.*width|width.*left|ancho.*izquier|izquier.*ancho)/.test(normalized)) return 'width-left';
+  if (/(width|ancho)/.test(normalized)) return 'width';
+  return 'offset';
+}
+
+function inferSubassemblyTargetParameterSide(name, type) {
+  if (type === 'width-right') return 'right';
+  if (type === 'width-left') return 'left';
+  const normalized = String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase();
+  if (/right|derech/.test(normalized)) return 'right';
+  if (/left|izquier/.test(normalized)) return 'left';
+  return 'both';
+}
+
+function subassemblyTargetLinkedPoint(definition, parameter) {
+  return (definition?.points || []).find(point =>
+    point.id === parameter?.pointId
+  ) || null;
+}
+
+function subassemblyTargetParameterSide(definition, parameter) {
+  const point = subassemblyTargetLinkedPoint(definition, parameter);
+  if (point) {
+    return targetSideForPoint(parameter?.type || 'offset', point.x);
+  }
+  return ['left', 'right', 'center', 'both'].includes(parameter?.side)
+    ? parameter.side
+    : 'both';
+}
+
+function parsePktTargetParameters(text) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  const names = new Map();
+  let xmlNames = [];
+  try {
+    const document = new DOMParser().parseFromString(text, 'application/xml');
+    if (!document.querySelector('parsererror')) {
+      const elements = Array.from(document.querySelectorAll('*'));
+      elements.forEach(element => {
+        const tagName = element.localName || element.tagName || '';
+        if (!/parameter|param|input|target/i.test(tagName)) return;
+        const name = element.getAttribute('name') ||
+          element.getAttribute('displayName') ||
+          element.getAttribute('DisplayName') ||
+          element.getAttribute('caption') ||
+          element.getAttribute('id');
+        if (name) xmlNames.push(name);
+        Array.from(element.attributes || []).forEach(attribute => {
+          const key = attribute.name.toLocaleLowerCase();
+          if (!/^(name|displayname|caption|label)$/i.test(key)) return;
+          if (attribute.value) xmlNames.push(attribute.value);
+        });
+        const directText = Array.from(element.childNodes)
+          .filter(node => node.nodeType === Node.TEXT_NODE)
+          .map(node => node.textContent.trim())
+          .filter(Boolean)
+          .join(' ');
+        if (directText && directText.length <= 64) xmlNames.push(directText);
+      });
+    }
+  } catch {
+    // El fallback textual admite PKT exportados con formatos no XML.
+  }
+
+  const fallback = text
+    .split(/\r?\n/)
+    .flatMap(line => {
+      const matches = line.match(
+        /(?:Parameter|Param|Target|Input|Nombre|Name)[^:=]*[:=]\s*["']?([^"',;<>\r\n]+)/gi
+      ) || [];
+      return matches.map(match =>
+        match.replace(
+          /^(?:Parameter|Param|Target|Input|Nombre|Name)[^:=]*[:=]\s*/i,
+          ''
+        ).replace(/["']+$/g, '').trim()
+      );
+    });
+
+  [...xmlNames, ...fallback].forEach(rawName => {
+    const name = String(rawName || '').trim().replace(/\s+/g, ' ').slice(0, 64);
+    if (!name) return;
+    if (!/(elevation|grade|cota|desnivel|vertical|width|ancho|offset|desface|desfase|target)/i.test(name)) return;
+    names.set(name.toLocaleLowerCase(), name);
+  });
+
+  return Array.from(names.values()).map(name => {
+    const type = inferSubassemblyTargetParameterType(name);
+    return {
+      id: makeSubassemblyId('target'),
+      name,
+      type,
+      side: inferSubassemblyTargetParameterSide(name, type),
+      pointId: '',
+      targets: {}
+    };
+  });
+}
+
+function addSubassemblyTargetParameter() {
+  const definition = ensureSubassemblyDefinition();
+  definition.targetParameters ||= [];
+  const index = definition.targetParameters.length + 1;
+  definition.targetParameters.push({
+    id: makeSubassemblyId('target'),
+    name: `Target ${index}`,
+    type: 'offset',
+    side: 'both',
+    pointId: '',
+    targets: {}
+  });
+  finishSubassemblyEdit(definition, `Target / parámetro ${index} agregado.`);
+}
+
+async function importSubassemblyPktFile(file) {
+  if (!file) return;
+  const definition = ensureSubassemblyDefinition();
+  try {
+    const text = await file.text();
+    const imported = parsePktTargetParameters(text);
+    if (!imported.length) {
+      setSubassemblyStatus(
+        'El PKT no aportó parámetros de target reconocibles. Puedes agregarlos manualmente.'
+      );
+      return;
+    }
+    const existing = new Set((definition.targetParameters || []).map(item =>
+      item.name.toLocaleLowerCase()
+    ));
+    imported.forEach(parameter => {
+      if (existing.has(parameter.name.toLocaleLowerCase())) return;
+      definition.targetParameters ||= [];
+      definition.targetParameters.push(parameter);
+      existing.add(parameter.name.toLocaleLowerCase());
+    });
+    finishSubassemblyEdit(
+      definition,
+      `${imported.length} parámetro(s) de target procesado(s) desde "${file.name}".`
+    );
+  } catch (error) {
+    setSubassemblyStatus(`No se pudo importar el PKT: ${error.message}`);
+  }
+}
+
 function addSubassemblyPoint() {
   const definition = ensureSubassemblyDefinition();
   const index = definition.points.length + 1;
@@ -22076,7 +23007,9 @@ function addSubassemblyPoint() {
     id: makeSubassemblyId('point'),
     code: `P${index}`,
     x: (index - 1) * 1.5,
-    y: 0
+    y: 0,
+    side: (index - 1) > 0 ? 'right' : 'center',
+    parameter: 'offset'
   });
   finishSubassemblyEdit(definition, `Point P${index} agregado.`);
 }
@@ -22202,9 +23135,65 @@ function validateSubassemblyDefinitions(value) {
         Math.abs(point.x) > 100 || Math.abs(point.y) > 100) {
         throw new Error(`Point inválido en "${definition.name}".`);
       }
-      return { id: point.id, code: point.code.slice(0, 48), x: point.x, y: point.y };
+      const targets = {};
+      if (point.targets !== undefined &&
+          (!point.targets || typeof point.targets !== 'object' ||
+            Array.isArray(point.targets) || Object.keys(point.targets).length > 100)) {
+        throw new Error(`Targets inválidos en un Point de "${definition.name}".`);
+      }
+      Object.entries(point.targets || {}).forEach(([baselineKey, assignment]) => {
+        if (!baselineKey || baselineKey.length > 320 || !assignment ||
+            typeof assignment !== 'object' || Array.isArray(assignment) ||
+            (assignment.offsetAlignmentKey !== undefined &&
+              typeof assignment.offsetAlignmentKey !== 'string') ||
+            (assignment.offsetAlignmentKey && assignment.offsetAlignmentKey.length > 320)) {
+          throw new Error(`Asignación de target inválida en "${definition.name}".`);
+        }
+        let elevationTarget = null;
+        if (assignment.elevationTarget !== undefined && assignment.elevationTarget !== null) {
+          const target = assignment.elevationTarget;
+          if (!target || typeof target !== 'object' || Array.isArray(target)) {
+            throw new Error(`Target de elevación inválido en "${definition.name}".`);
+          }
+          if (target.type === 'profile' &&
+              typeof target.baselineKey === 'string' && target.baselineKey.length > 0 &&
+              target.baselineKey.length <= 320 &&
+              typeof target.profileName === 'string' && target.profileName.length > 0 &&
+              target.profileName.length <= 320) {
+            elevationTarget = {
+              type: 'profile',
+              baselineKey: target.baselineKey,
+              profileName: target.profileName
+            };
+          } else if (target.type === 'surface' &&
+              typeof target.surfaceKey === 'string' && target.surfaceKey.length > 0 &&
+              target.surfaceKey.length <= 320) {
+            elevationTarget = { type: 'surface', surfaceKey: target.surfaceKey };
+          } else {
+            throw new Error(`Target de elevación inválido en "${definition.name}".`);
+          }
+        }
+        targets[baselineKey] = {
+          offsetAlignmentKey: assignment.offsetAlignmentKey || '',
+          elevationTarget
+        };
+      });
+      return {
+        id: point.id,
+        code: point.code.slice(0, 48),
+        x: point.x,
+        y: point.y,
+        side: ['left', 'right', 'center'].includes(point.side)
+          ? point.side
+          : point.x < -1e-6 ? 'left' : point.x > 1e-6 ? 'right' : 'center',
+        parameter: point.parameter === 'elevation' ? 'elevation' : 'offset',
+        targets
+      };
     });
     const pointIds = new Set(points.map(point => point.id));
+    if (pointIds.size !== points.length) {
+      throw new Error(`Hay Points con identificadores repetidos en "${definition.name}".`);
+    }
     const links = definition.links.map(link => {
       if (!link || typeof link.id !== 'string' || typeof link.code !== 'string' ||
         !pointIds.has(link.fromPointId) || !pointIds.has(link.toPointId) ||
@@ -22232,18 +23221,141 @@ function validateSubassemblyDefinitions(value) {
         material: shape.material
       };
     });
+    const targetParameters = Array.isArray(definition.targetParameters)
+      ? definition.targetParameters.slice(0, 500).map(parameter => {
+        if (!parameter || typeof parameter !== 'object' ||
+            typeof parameter.id !== 'string' ||
+            typeof parameter.name !== 'string') {
+          throw new Error(`Target inválido en "${definition.name}".`);
+        }
+        const type = ['elevation', 'width-left', 'width-right', 'width', 'offset']
+          .includes(parameter.type) ? parameter.type : 'offset';
+        const side = ['left', 'right', 'center', 'both'].includes(parameter.side)
+          ? parameter.side
+          : type === 'width-left' ? 'left'
+            : type === 'width-right' ? 'right' : 'both';
+        const linkedPointId = typeof parameter.pointId === 'string'
+          ? parameter.pointId
+          : '';
+        if (linkedPointId && !points.some(point => point.id === linkedPointId)) {
+          throw new Error(
+            `El target "${parameter.name}" de "${definition.name}" apunta a un Point no existente.`
+          );
+        }
+        const targets = {};
+        if (parameter.targets && typeof parameter.targets === 'object' &&
+            !Array.isArray(parameter.targets)) {
+          Object.entries(parameter.targets).forEach(([baselineKey, target]) => {
+            if (baselineKey.length > 320 || !target ||
+                typeof target !== 'object' || Array.isArray(target)) return;
+            targets[baselineKey] = {
+              offsetAlignmentKey:
+                typeof target.offsetAlignmentKey === 'string'
+                  ? target.offsetAlignmentKey
+                  : '',
+              elevationTarget: target.elevationTarget &&
+                typeof target.elevationTarget === 'object' &&
+                !Array.isArray(target.elevationTarget)
+                  ? { ...target.elevationTarget }
+                  : null
+            };
+          });
+        }
+        return {
+          id: parameter.id,
+          name: parameter.name.trim().slice(0, 64) || 'Target',
+          type,
+          side,
+          pointId: linkedPointId,
+          targets
+        };
+      })
+      : [];
     return {
       id: definition.id,
       name: definition.name.trim().slice(0, 64) || 'Subensamblaje',
       applied: definition.applied === true,
       points,
       links,
-      shapes
+      shapes,
+      targetParameters
     };
   });
 }
 
-function subassemblyWorldPoint(path, index, componentPoint) {
+function subassemblyTargetProfiles(alignment) {
+  const candidates = [
+    ...(alignment.profiles || []),
+    alignment.externalProfile,
+    alignment.corridorReferenceProfile
+  ].filter(profile =>
+    typeof profile?.name === 'string' &&
+    profile.name &&
+    Array.isArray(profile.points) &&
+    profile.points.length >= 2
+  );
+  const names = new Set();
+  return candidates.filter(profile => {
+    if (names.has(profile.name)) return false;
+    names.add(profile.name);
+    return true;
+  });
+}
+
+function subassemblyTargetContext(definition = null) {
+  const baseline = corridorBaselines.find(record =>
+    record.key === activeElementBaselineKey
+  ) || null;
+  return {
+    definition,
+    baseline,
+    baselineKey: baseline?.key || null,
+    origin: modelOrigin || baseline?.origin ||
+      (baseline ? alignmentModelOrigin(baseline.alignment) : null),
+    alignmentPaths: new Map()
+  };
+}
+
+function subassemblyTargetProfile(target) {
+  if (target?.type !== 'profile') return null;
+  const baseline = corridorBaselines.find(record =>
+    record.key === target.baselineKey
+  );
+  const profile = baseline &&
+    subassemblyTargetProfiles(baseline.alignment).find(candidate =>
+      candidate.name === target.profileName
+    );
+  if (!profile) {
+    throw new Error(`No se encontró el perfil target "${target.profileName || ''}".`);
+  }
+  return profile;
+}
+
+function profileTargetElevationAtStation(profile, station) {
+  if (!profile?.points?.length || !Number.isFinite(station)) return null;
+  const elevation = profileElevationAt({ externalProfile: profile }, station);
+  const stationPoints = profile.points
+    .map(point => point.station)
+    .filter(Number.isFinite);
+  if (!stationPoints.length) return null;
+  const start = stationPoints.reduce((minimum, value) => Math.min(minimum, value), Infinity);
+  const end = stationPoints.reduce((maximum, value) => Math.max(maximum, value), -Infinity);
+  if (station < start - 1e-6 || station > end + 1e-6) return null;
+  return elevation;
+}
+
+function subassemblyTargetSurface(target) {
+  if (target?.type !== 'surface') return null;
+  const mesh = [terrainMesh, ...retainedTerrainMeshes].find(candidate =>
+    candidate?.geometry && getSurfaceToolspaceKey(candidate) === target.surfaceKey
+  );
+  if (!mesh || !terrainSamplers.has(mesh)) {
+    throw new Error('No se encontró la superficie target guardada en la asignación.');
+  }
+  return mesh;
+}
+
+function subassemblyWorldPoint(path, index, componentPoint, targetContext = null) {
   const previous = path[Math.max(0, index - 1)];
   const next = path[Math.min(path.length - 1, index + 1)];
   const tangentX = next.x - previous.x;
@@ -22252,10 +23364,96 @@ function subassemblyWorldPoint(path, index, componentPoint) {
   const handedness = 1;
   const rightX = tangentZ / length * handedness;
   const rightZ = -tangentX / length * handedness;
+  let baselineTarget = targetContext?.baselineKey
+    ? componentPoint.targets?.[targetContext.baselineKey]
+    : null;
+  const linkedParameter = (targetContext?.definition?.targetParameters || [])
+    .find(parameter =>
+      parameter.pointId === componentPoint.id &&
+      parameter.targets?.[targetContext.baselineKey]
+    );
+  if (linkedParameter) {
+    baselineTarget = linkedParameter.targets[targetContext.baselineKey];
+  }
+  let offset = componentPoint.x;
+  if (baselineTarget?.offsetAlignmentKey) {
+    const targetBaseline = corridorBaselines.find(record =>
+      record.key === baselineTarget.offsetAlignmentKey
+    );
+    if (!targetBaseline || targetBaseline.key === targetContext.baselineKey) {
+      throw new Error('El alineamiento target del desfase no está disponible o coincide con el baseline.');
+    }
+    let targetPath = targetContext.alignmentPaths.get(targetBaseline.key);
+    if (!targetPath) {
+      targetPath = alignmentToPoints(
+        targetBaseline.alignment,
+        CONFIG.vertExag,
+        modelOrigin || targetBaseline.origin || alignmentModelOrigin(targetBaseline.alignment)
+      );
+      targetContext.alignmentPaths.set(targetBaseline.key, targetPath);
+    }
+    const station = path[index].station;
+    let targetPosition;
+    try {
+      targetPosition = samplePathAtStation(targetPath, station);
+    } catch (error) {
+      throw new Error(
+        `El alineamiento target "${targetBaseline.alignment.name}" no cubre ` +
+        `la progresiva ${formatStationValue(station)}.`
+      );
+    }
+    offset = signedLateralOffset(
+      path[index],
+      { x: rightX, z: rightZ },
+      targetPosition
+    );
+  }
+  const sceneX = path[index].x + rightX * offset;
+  const sceneZ = path[index].z + rightZ * offset;
+  let sceneY = path[index].y + componentPoint.y * CONFIG.vertExag;
+  const elevationTarget = baselineTarget?.elevationTarget;
+  if (elevationTarget?.type === 'profile') {
+    const profile = subassemblyTargetProfile(elevationTarget);
+    const profileStations = profile.points
+      .map(point => point.station)
+      .filter(Number.isFinite);
+    const station = path[index].station;
+    const startStation = profileStations.reduce(
+      (minimum, value) => Math.min(minimum, value),
+      Infinity
+    );
+    const endStation = profileStations.reduce(
+      (maximum, value) => Math.max(maximum, value),
+      -Infinity
+    );
+    if (!profileStations.length || station < startStation - 1e-6 ||
+        station > endStation + 1e-6) {
+      throw new Error(
+        `El perfil target "${profile.name}" no cubre la progresiva ` +
+        `${formatStationValue(station)}.`
+      );
+    }
+    const elevation = profileElevationAt({ externalProfile: profile }, station);
+    if (!Number.isFinite(elevation) || !Number.isFinite(targetContext.origin?.elevation)) {
+      throw new Error(`No se pudo calcular la elevación del perfil target "${profile.name}".`);
+    }
+    sceneY = (elevation - targetContext.origin.elevation) * CONFIG.vertExag;
+  } else if (elevationTarget?.type === 'surface') {
+    const mesh = subassemblyTargetSurface(elevationTarget);
+    const sampler = terrainSamplers.get(mesh);
+    const elevation = sampler?.sampleNullable?.(sceneX, sceneZ);
+    if (!Number.isFinite(elevation)) {
+      throw new Error(
+        `El punto de subensamblaje queda fuera de la cobertura de la superficie ` +
+        `"${mesh.name}" en la progresiva ${formatStationValue(path[index].station)}.`
+      );
+    }
+    sceneY = elevation;
+  }
   return new THREE.Vector3(
-    path[index].x + rightX * componentPoint.x,
-    path[index].y + componentPoint.y * CONFIG.vertExag,
-    path[index].z + rightZ * componentPoint.x
+    sceneX,
+    sceneY,
+    sceneZ
   );
 }
 
@@ -22275,13 +23473,28 @@ function makeSubassemblyComponent(definition, type, code, mesh, sectionCount, ma
 
 function buildSubassemblyComponents(definition, path) {
   if (!path || path.length < 2) return [];
+  const targetContext = subassemblyTargetContext(definition);
   const pointsById = new Map(definition.points.map(point => [point.id, point]));
+  const targetedWorldPoints = new Map();
+  definition.points.forEach(point => {
+    if (targetContext.baselineKey && point.targets?.[targetContext.baselineKey]) {
+      targetedWorldPoints.set(
+        point.id,
+        path.map((_, pathIndex) =>
+          subassemblyWorldPoint(path, pathIndex, point, targetContext)
+        )
+      );
+    }
+  });
+  const worldPointAt = (point, index) => {
+    return targetedWorldPoints.get(point.id)?.[index] ||
+      subassemblyWorldPoint(path, index, point, targetContext);
+  };
   const result = [];
   definition.points.forEach(point => {
     const positions = path.flatMap((_, index) => {
-      const world = subassemblyWorldPoint(path, index, point);
-      world.y += 0.05;
-      return [world.x, world.y, world.z];
+      const world = worldPointAt(point, index);
+      return [world.x, world.y + 0.05, world.z];
     });
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -22301,11 +23514,12 @@ function buildSubassemblyComponents(definition, path) {
     const positions = [];
     const indices = [];
     path.forEach((_, index) => {
-      const start = subassemblyWorldPoint(path, index, from);
-      const end = subassemblyWorldPoint(path, index, to);
-      start.y += 0.035;
-      end.y += 0.035;
-      positions.push(start.x, start.y, start.z, end.x, end.y, end.z);
+      const start = worldPointAt(from, index);
+      const end = worldPointAt(to, index);
+      positions.push(
+        start.x, start.y + 0.035, start.z,
+        end.x, end.y + 0.035, end.z
+      );
       if (index > 0) {
         const previous = (index - 1) * 2;
         const current = index * 2;
@@ -22332,9 +23546,8 @@ function buildSubassemblyComponents(definition, path) {
     const positions = [];
     path.forEach((_, index) => {
       crossSectionPoints.forEach(point => {
-        const world = subassemblyWorldPoint(path, index, point);
-        world.y += 0.025;
-        positions.push(world.x, world.y, world.z);
+        const world = worldPointAt(point, index);
+        positions.push(world.x, world.y + 0.025, world.z);
       });
     });
     const indices = [];
@@ -22367,6 +23580,19 @@ function buildSubassemblyComponents(definition, path) {
 }
 
 function rebuildAppliedSubassemblyComponents() {
+  const generated = [];
+  try {
+    if (activePath?.length > 1) {
+      subassemblyDefinitions
+        .filter(definition => definition.applied)
+        .forEach(definition => {
+          generated.push(...buildSubassemblyComponents(definition, activePath));
+        });
+    }
+  } catch (error) {
+    generated.forEach(disposeCorridorComponent);
+    throw error;
+  }
   const removed = corridorComponents.filter(component => component.mesh.userData.subassemblyId);
   removed.forEach(component => {
     scene.remove(component.mesh);
@@ -22379,15 +23605,8 @@ function rebuildAppliedSubassemblyComponents() {
     }
   });
   corridorComponents = corridorComponents.filter(component => !component.mesh.userData.subassemblyId);
-  if (activePath?.length > 1) {
-    subassemblyDefinitions
-      .filter(definition => definition.applied)
-      .forEach(definition => {
-        const generated = buildSubassemblyComponents(definition, activePath);
-        corridorComponents.push(...generated);
-        generated.forEach(component => scene.add(component.mesh));
-      });
-  }
+  corridorComponents.push(...generated);
+  generated.forEach(component => scene.add(component.mesh));
   renderCorridorComponentControls();
   updateCorridorVisibility();
 }
@@ -22482,8 +23701,7 @@ function isFrequencySurfaceComponent(component) {
   const mesh = component.mesh;
   if (mesh?.userData?.source !== 'LandXML Corridor Shape') return false;
   const description = `${component.label || ''} ${mesh.name || ''}`;
-  const materialKey = corridorMaterialAssignments.get(component.key)
-    ?? inferCorridorMaterialPreset(description);
+  const materialKey = resolvedCorridorMaterialKey(component);
   return /asfalto|asphalt|rodadura|pavement|carpeta/i.test(description) ||
     materialKey.startsWith('asphalt');
 }
@@ -23625,8 +24843,8 @@ function readManualRoadMarkingEditor(prefix) {
     return { error: 'La progresiva debe coincidir con un tramo disponible de la marca seleccionada.' };
   }
   if (isRoadStud &&
-      (!Number.isInteger(count) || count < 1 || count > 500)) {
-    return { error: 'La cantidad de ojos de gato debe estar entre 1 y 500.' };
+      (!Number.isInteger(count) || count < 1 || count > 5000)) {
+    return { error: 'La cantidad de ojos de gato debe estar entre 1 y 5.000 por serie.' };
   }
   if (isRoadStud &&
       (!Number.isFinite(spacing) || spacing < 0.5 || spacing > 100)) {
@@ -24093,7 +25311,7 @@ function rebuildAlignmentCorridorComponents(alignment, origin) {
     CONFIG.vertExag,
     origin,
     asphaltTex,
-    $('chkInterpolateSlopeGaps').checked,
+    false,
     terrainMesh,
     sourceSectionCount <= 500
       ? null
@@ -24112,8 +25330,7 @@ function rebuildAlignmentCorridorComponents(alignment, origin) {
     return !deleted;
   });
   corridorComponents.forEach(component => {
-    const materialKey = corridorMaterialAssignments.get(component.key)
-      ?? inferCorridorMaterialPreset(component.label);
+    const materialKey = resolvedCorridorMaterialKey(component);
     applyCorridorComponentMaterial(component, materialKey);
   });
   subassemblyDefinitions
@@ -24134,6 +25351,63 @@ function rebuildAlignmentCorridorComponents(alignment, origin) {
       corridorComponentVisibility.set(component.key, false);
     }
   });
+  window.kaminoCorridorDiagnostics = corridorComponents.map(component => {
+    const mesh = component.mesh;
+    const position = mesh?.geometry?.getAttribute?.('position');
+    const index = mesh?.geometry?.getIndex?.();
+    let maxEdge = 0;
+    let maxVerticalJump = 0;
+    let extremeEdge = null;
+    if (position) {
+      const triangleCount = index ? index.count : position.count;
+      for (let cursor = 0; cursor < triangleCount; cursor += 3) {
+        const indices = index
+          ? [index.getX(cursor), index.getX(cursor + 1), index.getX(cursor + 2)]
+          : [cursor, cursor + 1, cursor + 2];
+        for (let pair = 0; pair < indices.length; pair++) {
+          const a = indices[pair];
+          const b = indices[(pair + 1) % indices.length];
+          if (!Number.isInteger(a) || !Number.isInteger(b)) continue;
+          const dx = position.getX(a) - position.getX(b);
+          const dy = position.getY(a) - position.getY(b);
+          const dz = position.getZ(a) - position.getZ(b);
+          const length = Math.hypot(dx, dy, dz);
+          if (length > maxEdge) {
+            maxEdge = length;
+            extremeEdge = { a, b, dx, dy, dz };
+          }
+          if (Math.abs(dy) > maxVerticalJump) maxVerticalJump = Math.abs(dy);
+        }
+      }
+    }
+    let bounds = null;
+    if (mesh?.geometry) {
+      mesh.geometry.computeBoundingBox();
+      bounds = mesh.geometry.boundingBox
+        ? {
+          min: mesh.geometry.boundingBox.min.toArray(),
+          max: mesh.geometry.boundingBox.max.toArray()
+        }
+        : null;
+    }
+    return {
+      label: component.label,
+      key: component.key,
+      visible: component.mesh.visible,
+      source: component.mesh.userData.source,
+      codeType: component.mesh.userData.codeType,
+      sectionCount: component.sectionCount,
+      vertexCount: position?.count || 0,
+      maxEdge,
+      maxVerticalJump,
+      extremeEdge,
+      bounds
+    };
+  }).filter(item =>
+    /relleno|grader|talud|sardinel|cuneta|vereda|pavimento/i.test(
+      `${item.label} ${item.source || ''}`
+    )
+  );
   trimCorridorSlopesToRoad(alignment, origin);
   corridorComponents.forEach(component => scene.add(component.mesh));
   renderCorridorComponentControls();
@@ -24188,7 +25462,7 @@ async function rebuildAdditionalBaselineComponents(baselinesToBuild = null) {
       CONFIG.vertExag,
       baselineOrigin,
       asphaltTex,
-      $('chkInterpolateSlopeGaps').checked,
+      false,
       terrainMesh,
       sourceSectionCount <= 500
         ? null
@@ -24204,8 +25478,7 @@ async function rebuildAdditionalBaselineComponents(baselinesToBuild = null) {
       component.baselineKey = baselineKey;
       component.mesh.userData.toolspaceOwnerKey = baselineKey;
       component.mesh.userData.baselineName = alignment.name;
-      const materialKey = corridorMaterialAssignments.get(component.key)
-        ?? inferCorridorMaterialPreset(component.label);
+      const materialKey = resolvedCorridorMaterialKey(component);
       applyCorridorComponentMaterial(component, materialKey);
     });
     trimCorridorSlopesToRoad(displayAlignment, baselineOrigin, components);
@@ -24234,7 +25507,11 @@ function buildAlignmentVisualization(alignment) {
     if (!preserveLoadedCorridorPresentation) {
       corridorMaterialAssignments.clear();
       corridorMaterialColorOverrides.clear();
+      corridorMaterialScaleSettings.clear();
+      corridorComponentScaleSettings.clear();
       corridorComponentVisibility.clear();
+      corridorStyleClipboard = null;
+      corridorStylePasteMode = false;
     }
 
     preserveLoadedCorridorPresentation = false;
@@ -24519,16 +25796,27 @@ async function applyCorridorBaselineProfileSelection(baseline, profileName) {
     CONFIG.vertExag,
     modelOrigin || baseline.origin || alignmentModelOrigin(alignment)
   );
+  let targetRebuildError = null;
+  if (alignment === activeAlignment) {
+    activePath = baseline.path.map(point => point.clone());
+    drive.setPoints(activePath);
+    try {
+      rebuildAppliedSubassemblyComponents();
+    } catch (error) {
+      console.error('No se pudo regenerar el subensamblaje con el perfil seleccionado.', error);
+      targetRebuildError = error;
+    }
+  }
   if (profileName) corridorReferenceProfileOverrides.set(key, profileName);
   else corridorReferenceProfileOverrides.delete(key);
 
   if (alignment === activeAlignment) buildAlignmentVisualization(alignment);
   if (corridorBaselines.length > 1) await rebuildAdditionalBaselineComponents();
   renderToolspace();
-  setStatus(
-    `Perfil vertical ${profileName ? `"${profileName}"` : 'automático'} aplicado a ` +
-    `${alignment.name}. Guarda el proyecto para conservar el ajuste.`
-  );
+  setStatus(targetRebuildError
+    ? `Perfil aplicado, pero no se pudo regenerar el subensamblaje: ${targetRebuildError.message}`
+    : `Perfil vertical ${profileName ? `"${profileName}"` : 'automático'} aplicado a ` +
+      `${alignment.name}. Guarda el proyecto para conservar el ajuste.`);
 }
 
 // ---------- Controles manuales ----------
@@ -24648,11 +25936,25 @@ const materialsPanel = $('materialsPanel');
 const materialsSummary = $('materialsSummary');
 const crossSectionPanel = $('crossSectionPanel');
 const crossSectionInfo = $('crossSectionInfo');
+const PROJECT_LOADING_MIN_DURATION_MS = 5000;
+let projectLoadingFileCount = 0;
+let projectLoadingFilesStarted = 0;
+let projectLoadingStartedAt = 0;
+let projectLoadingMinimumDurationMs = 0;
+
+function updateProjectLoadingStatus(message) {
+  const overlay = $('projectLoadingOverlay');
+  if (!overlay || overlay.hidden) return;
+  const name = $('projectLoadingName');
+  if (name) name.textContent = String(message);
+}
+
 function setStatus(msg) {
   if (/se detuvo para no salir del pavimento/i.test(msg)) {
     statusEl.dataset.trafficSafetyDiagnostic = msg;
   }
   statusEl.textContent = msg;
+  updateProjectLoadingStatus(msg);
 }
 
 let pendingCameraHistory = null;
@@ -25266,7 +26568,9 @@ function renderSelectedObjectProperties(object) {
         if (component) break;
       }
     }
-    const assignedKey = component ? corridorMaterialAssignments.get(component.key) : null;
+    const assignedKey = component
+      ? corridorMaterialAssignments.get(component.key) ?? component.materialKey
+      : null;
     const currentPreset = object.userData?.materialPreset || assignedKey || 'original';
     materialSelect.value = corridorMaterialPresets.some(preset => preset.key === currentPreset)
       ? currentPreset
@@ -25278,12 +26582,14 @@ function renderSelectedObjectProperties(object) {
       materialMeshes,
       materialSelect.value
     );
+    materialColorInput.dataset.renderedValue = materialColorInput.value;
     materialSelect.onchange = () => {
       materialColorInput.value = selectedObjectMaterialColorInputValue(
         component,
         materialMeshes,
         materialSelect.value
       );
+      materialColorInput.dataset.renderedValue = materialColorInput.value;
     };
   } else if (materialSelect) {
     materialField.hidden = true;
@@ -27583,6 +28889,29 @@ function selectedObjectActionDefinitions(object = selectedObject, options = {}) 
       )
     });
   }
+  const corridorItem = corridorComponentItemForSelection(object);
+  if (corridorItem) {
+    actions.push({
+      id: 'copy-style',
+      label: 'Copiar estilo',
+      section: 'modify',
+      action: () => copyCorridorStyleFromItem(corridorItem)
+    });
+    if (corridorStyleClipboard) {
+      actions.push({
+        id: 'paste-style',
+        label: `Pegar estilo (${corridorStyleClipboard.label})`,
+        section: 'modify',
+        action: () => {
+          pasteCorridorStyleToKeys(
+            corridorStyleGroupKeysForItem(corridorItem),
+            corridorStyleLabelForItem(corridorItem)
+          );
+          setCorridorStylePasteMode(false);
+        }
+      });
+    }
+  }
   if (selectedObjectClipboardPayload()) {
     actions.push({
       id: 'copy',
@@ -28009,7 +29338,8 @@ function applySelectedObjectProperties() {
   }
   const object = selectedObject;
   const materialKey = $('selectedObjectMaterial')?.value || 'original';
-  const materialColor = $('selectedObjectMaterialColor')?.value?.toLowerCase();
+  const materialColorInput = $('selectedObjectMaterialColor');
+  const materialColor = materialColorInput?.value?.toLowerCase();
   const componentKey = $('selectedObjectMaterial')?.dataset.componentKey || '';
   const meshes = componentKey ? [] : objectMeshesForMaterial(object);
   const beforeMaterials = componentKey
@@ -28048,16 +29378,22 @@ function applySelectedObjectProperties() {
     THREE.MathUtils.degToRad(rz)
   );
   selectedObject.scale.set(sx, sy, sz);
+  const userColorChanged = !materialColorInput?.dataset.renderedValue ||
+    materialColor !== materialColorInput.dataset.renderedValue;
   if (componentKey) {
     corridorMaterialAssignments.set(componentKey, materialKey);
-    corridorMaterialColorOverrides.set(componentKey, materialColor);
+    if (userColorChanged) corridorMaterialColorOverrides.set(componentKey, materialColor);
     corridorComponents
       .filter(item => item.key === componentKey)
       .forEach(item => applyCorridorComponentMaterial(item, materialKey));
   } else {
     meshes.forEach(mesh => {
-      mesh.userData.materialColorOverride = materialColor;
-      applyObjectMaterialPresetAndColor(mesh, materialKey, materialColor);
+      if (userColorChanged) mesh.userData.materialColorOverride = materialColor;
+      applyObjectMaterialPresetAndColor(
+        mesh,
+        materialKey,
+        userColorChanged ? materialColor : mesh.userData.materialColorOverride
+      );
     });
   }
   selectedObject.updateMatrixWorld(true);
@@ -28360,6 +29696,22 @@ function updateCameraPath(delta) {
 }
 
 function handleSceneSelection(event) {
+  if (corridorStylePasteMode && corridorStyleClipboard) {
+    if (suppressSceneClick) {
+      suppressSceneClick = false;
+      return;
+    }
+    const item = pickCorridorComponentForStylePaste(event);
+    if (item) {
+      pasteCorridorStyleToKeys(
+        corridorStyleGroupKeysForItem(item),
+        corridorStyleLabelForItem(item)
+      );
+    } else {
+      setStatus(`Estilo de "${corridorStyleClipboard.label}" listo: haz clic sobre un componente del corredor.`);
+    }
+    return;
+  }
   if (!orbitControls.enabled) return;
   if (suppressSceneClick) {
     suppressSceneClick = false;
@@ -28557,6 +29909,11 @@ renderer.domElement.addEventListener('pointercancel', () => {
   suppressSceneClick = false;
 });
 renderer.domElement.addEventListener('click', handleSceneSelection);
+renderer.domElement.addEventListener('contextmenu', event => {
+  if (!corridorStylePasteMode) return;
+  event.preventDefault();
+  setCorridorStylePasteMode(false, 'Selección de destino de estilo terminada.');
+});
 
 renderer.domElement.addEventListener('wheel', event => {
   if (orbitControls.enabled) return;
@@ -28727,7 +30084,19 @@ async function categoryForUploadFile(file) {
   const extension = name.split('.').pop();
   if (['dwg', 'dxf', 'json'].includes(extension)) return 'fileLandXML';
   if (['glb', 'gltf'].includes(extension)) return 'fileModel';
-  if (extension === 'xml' || extension === 'landxml') return 'fileLandXML';
+  if (extension === 'landxml') return 'fileLandXML';
+  if (extension === 'xml') {
+    try {
+      const prefix = (await file.slice(0, 8192).text()).toLowerCase();
+      if (/corridor|corredor|crosssect|assembl/i.test(prefix)) return 'fileCorridor';
+      if (/alignment|alineamiento|station/.test(prefix)) return 'fileAlign';
+      if (/profile|perfil|rasante|pvi/.test(prefix)) return 'fileProfile';
+      if (/tin|surface|superficie|terrain/.test(prefix)) return 'fileTerrain';
+    } catch {
+      // Si no se puede inspeccionar, se carga como XML general.
+    }
+    return 'fileLandXML';
+  }
   if (/perfil|rasante|profile|vertical/i.test(name)) return 'fileProfile';
   if (/alineamiento|alignment|eje|axis/i.test(name)) return 'fileAlign';
   if (/puntos?|points?|survey|levantamiento|topograf|pnezd|penzd/i.test(name)) return 'filePoints';
@@ -28953,9 +30322,14 @@ async function handleLoad(options = null) {
     corridorBaselines = [];
     corridorFrequencyProposals.clear();
     corridorReferenceProfileOverrides.clear();
+    corridorImportedTargetAssignments.clear();
     corridorMaterialAssignments.clear();
     corridorMaterialColorOverrides.clear();
+    corridorMaterialScaleSettings.clear();
+    corridorComponentScaleSettings.clear();
     corridorComponentVisibility.clear();
+    corridorStyleClipboard = null;
+    corridorStylePasteMode = false;
     preserveLoadedCorridorPresentation = false;
     currentRoadwayName = '';
     importedCorridorProfiles = [];
@@ -28991,6 +30365,7 @@ async function handleLoad(options = null) {
 
   // 1. Superficie
   for (const terrainFile of terrainFiles) {
+    markProjectLoadingFile(terrainFile);
     try {
       setStatus(`Cargando superficie XML: ${terrainFile.name}...`);
       const data = await parseLandXMLAsync(terrainFile);
@@ -29013,6 +30388,7 @@ async function handleLoad(options = null) {
 
   // 2. Alineamiento
   for (const alignFile of alignFiles) {
+    markProjectLoadingFile(alignFile);
     try {
       const name = alignFile.name.toLowerCase();
       if (name.endsWith('.xml') || name.endsWith('.landxml')) {
@@ -29049,6 +30425,7 @@ async function handleLoad(options = null) {
 
   // 3. Perfil / Rasante
   for (const profileFile of profileFiles) {
+    markProjectLoadingFile(profileFile);
     try {
       const name = profileFile.name.toLowerCase();
       if (name.endsWith('.xml') || name.endsWith('.landxml')) {
@@ -29093,6 +30470,7 @@ async function handleLoad(options = null) {
 
   // 4. Corredor (XML opcional)
   for (const corridorFile of corridorFiles) {
+    markProjectLoadingFile(corridorFile);
     try {
       setStatus(`Leyendo e interpretando corredor XML (${(corridorFile.size / 1e6).toFixed(1)} MB)...`);
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -29135,6 +30513,7 @@ async function handleLoad(options = null) {
 
   // Todo en uno (DWG/DXF/LandXML)
   for (const landFile of landFiles) {
+    markProjectLoadingFile(landFile);
     const name = landFile.name.toLowerCase();
     if (name.endsWith('.dwg')) {
       setStatus('Archivo .dwg detectado. Conviértelo a DXF con ODA File Converter (gratis: https://www.opendesign.com/guestfiles/oda_file_converter) y selecciona el .dxf resultante.');
@@ -29296,16 +30675,6 @@ async function handleLoad(options = null) {
       }
     }
   }
-  let importedCorridorComponentsVisible = null;
-  const hasImportedCorridorSections = corridorBaselines.some(record =>
-    !existingCorridorBaselines.has(record) &&
-    record.alignment?.crossSections?.some(section => section?.surfaces?.length)
-  );
-  if (alignmentNeedsRefresh && hasImportedCorridorSections &&
-      !hasExistingProjectContent) {
-    importedCorridorComponentsVisible = await askCorridorComponentsVisibility();
-    $('chkComponents').checked = importedCorridorComponentsVisible;
-  }
   let alignmentVisualizationFailed = false;
   if (alignmentNeedsRefresh && corridorBaselines.length) {
     if (hasExistingProjectContent) {
@@ -29368,6 +30737,7 @@ async function handleLoad(options = null) {
 
   let loadedModelCount = 0;
   for (const modelFile of modelFiles) {
+    markProjectLoadingFile(modelFile);
     try {
       setStatus(`Cargando modelo: ${modelFile.name}...`);
       const model = await loadGLTFFile(modelFile);
@@ -29411,6 +30781,7 @@ async function handleLoad(options = null) {
   }
 
   for (const pointFile of pointFiles) {
+    markProjectLoadingFile(pointFile);
     try {
       setStatus(`Importando puntos topográficos: ${pointFile.name}...`);
       const parsed = await parseSurveyPointFileAsync(
@@ -29460,10 +30831,6 @@ async function handleLoad(options = null) {
   savedActiveElementBaselineKey = null;
 
   if (options?.projectSettings) applyProjectDisplaySettings(options.projectSettings);
-  if (importedCorridorComponentsVisible !== null) {
-    $('chkComponents').checked = importedCorridorComponentsVisible;
-    $('chkComponents').dispatchEvent(new Event('change', { bubbles: true }));
-  }
   if (loadErrors.length) {
     setStatus(`${$('status').textContent} Errores: ${loadErrors.join(' · ')}`);
   }
@@ -29484,9 +30851,11 @@ async function handleLoad(options = null) {
     const count = retainedTerrainMeshes.size;
     setStatus(`${$('status').textContent} Se conserva${count === 1 ? '' : 'n'} ${count} superficie${count === 1 ? '' : 's'} previamente cargada${count === 1 ? '' : 's'}.`);
   }
-  if (hasSelectedFiles && !hasExistingProjectContent) {
+  if (hasSelectedFiles) {
     const importedBounds = visibleSceneBounds(renderablesBeforeImport);
-    applyNamedCameraView(standardCameraViews.top, 'Top', false, false);
+    if (!hasExistingProjectContent) {
+      applyNamedCameraView(standardCameraViews.top, 'Top', false, false);
+    }
     if (!importedBounds.isEmpty()) fitCameraToBox(importedBounds, 20, true);
   }
   if (!overrides) {
@@ -29586,7 +30955,7 @@ function getProjectSettings() {
     showCorridor: $('chkCorridor').checked,
     showRoadMarkings: $('chkRoadMarkings').checked,
     showComponents: $('chkComponents').checked,
-    interpolateSlopeGaps: $('chkInterpolateSlopeGaps').checked,
+    interpolateSlopeGaps: false,
     showFarAreas: $('chkFarAreas').checked,
     wireframe: $('chkWireframe').checked,
     nightMode,
@@ -29596,6 +30965,23 @@ function getProjectSettings() {
     surfaceContourIntervals: Object.fromEntries(surfaceContourIntervals),
     corridorFrequencyProposals: Object.fromEntries(corridorFrequencyProposals),
     corridorReferenceProfileOverrides: Object.fromEntries(corridorReferenceProfileOverrides),
+    corridorImportedTargetAssignments: Object.fromEntries(
+      Array.from(corridorImportedTargetAssignments, ([baselineKey, regions]) => [
+        baselineKey,
+        Object.fromEntries(Object.entries(regions).map(([regionKey, assignments]) => [
+          regionKey,
+          Object.fromEntries(Object.entries(assignments).map(([pointKey, assignment]) => [
+            pointKey,
+            {
+              offsetAlignmentKey: assignment.offsetAlignmentKey || '',
+              elevationTarget: assignment.elevationTarget
+                ? { ...assignment.elevationTarget }
+                : null
+            }
+          ]))
+        ]))
+      ])
+    ),
     activeElementBaselineKey,
     corridorElementConfigurations: Object.fromEntries(
       Array.from(corridorElementConfigurations, ([key, configuration]) => [key, {
@@ -29611,6 +30997,9 @@ function getProjectSettings() {
     ),
     corridorMaterialAssignments: Object.fromEntries(corridorMaterialAssignments),
     corridorMaterialColorOverrides: Object.fromEntries(corridorMaterialColorOverrides),
+    corridorMaterialScaleSettings: Object.fromEntries(corridorMaterialScaleSettings),
+    corridorComponentScaleSettings: Object.fromEntries(corridorComponentScaleSettings),
+    corridorScaleScope,
     corridorComponentVisibility: Object.fromEntries(corridorComponentVisibility),
     toolspaceStyles: Object.fromEntries(toolspaceStyleOverrides),
     toolspaceLockedEntries: Array.from(toolspaceLockedEntries.keys()),
@@ -29643,7 +31032,34 @@ function getProjectSettings() {
     },
     subassemblies: subassemblyDefinitions.map(definition => ({
       ...definition,
-      points: definition.points.map(point => ({ ...point })),
+      points: definition.points.map(point => ({
+        ...point,
+        targets: point.targets
+          ? Object.fromEntries(Object.entries(point.targets).map(([key, target]) => [
+            key,
+            {
+              ...target,
+              elevationTarget: target.elevationTarget
+                ? { ...target.elevationTarget }
+                : null
+            }
+          ]))
+          : {}
+      })),
+      targetParameters: (definition.targetParameters || []).map(parameter => ({
+        ...parameter,
+        targets: parameter.targets
+          ? Object.fromEntries(Object.entries(parameter.targets).map(([key, target]) => [
+            key,
+            {
+              offsetAlignmentKey: target.offsetAlignmentKey || '',
+              elevationTarget: target.elevationTarget
+                ? { ...target.elevationTarget }
+                : null
+            }
+          ]))
+          : {}
+      })),
       links: definition.links.map(link => ({ ...link })),
       shapes: definition.shapes.map(shape => ({ ...shape, linkIds: [...shape.linkIds] }))
     }))
@@ -29704,12 +31120,12 @@ if (vehicleMonitorMode) {
     if (message?.type === 'scene-init') {
       monitorStatus.textContent = `Cargando ${message.projectName || 'proyecto'}…`;
       try {
-        await handleLoad({
+        await loadProjectData({
           files: message.files || {},
           replaceProjectFiles: true,
           projectName: message.projectName,
           projectSettings: message.settings
-        });
+        }, message.projectName);
         if (['kinematic', 'assisted', 'dynamic', 'steered', 'manual-maneuver', 'follow-axis'].includes(message.simulationMode)) {
           trafficSimulationMode = message.simulationMode;
           $('trafficDrivingMode').value = trafficSimulationMode;
@@ -29880,9 +31296,14 @@ function applyProjectInputSettings(settings) {
   }
   corridorFrequencyProposals.clear();
   corridorReferenceProfileOverrides.clear();
+  corridorImportedTargetAssignments.clear();
   corridorMaterialAssignments.clear();
   corridorMaterialColorOverrides.clear();
+  corridorMaterialScaleSettings.clear();
+  corridorComponentScaleSettings.clear();
   corridorComponentVisibility.clear();
+  corridorStyleClipboard = null;
+  corridorStylePasteMode = false;
   let hasSavedCorridorPresentation = false;
   if (settings.corridorFrequencyProposals &&
       typeof settings.corridorFrequencyProposals === 'object' &&
@@ -29901,6 +31322,37 @@ function applyProjectInputSettings(settings) {
           profileName.length > 0 && profileName.length <= 320) {
         corridorReferenceProfileOverrides.set(key, profileName);
       }
+    });
+  }
+  if (settings.corridorImportedTargetAssignments &&
+      typeof settings.corridorImportedTargetAssignments === 'object' &&
+      !Array.isArray(settings.corridorImportedTargetAssignments)) {
+    Object.entries(settings.corridorImportedTargetAssignments).forEach(([baselineKey, regions]) => {
+      if (baselineKey.length > 320 || !regions ||
+          typeof regions !== 'object' || Array.isArray(regions)) return;
+      const restoredRegions = {};
+      Object.entries(regions).forEach(([regionKey, assignments]) => {
+        if (regionKey.length > 320 || !assignments ||
+            typeof assignments !== 'object' || Array.isArray(assignments)) return;
+        const restoredAssignments = {};
+        Object.entries(assignments).forEach(([pointKey, assignment]) => {
+          if (pointKey.length > 320 || !assignment ||
+              typeof assignment !== 'object' || Array.isArray(assignment)) return;
+          restoredAssignments[pointKey] = {
+            offsetAlignmentKey:
+              typeof assignment.offsetAlignmentKey === 'string'
+                ? assignment.offsetAlignmentKey
+                : '',
+            elevationTarget: assignment.elevationTarget &&
+              typeof assignment.elevationTarget === 'object' &&
+              !Array.isArray(assignment.elevationTarget)
+                ? { ...assignment.elevationTarget }
+                : null
+          };
+        });
+        restoredRegions[regionKey] = restoredAssignments;
+      });
+      corridorImportedTargetAssignments.set(baselineKey, restoredRegions);
     });
   }
   if (settings.corridorMaterialAssignments &&
@@ -29925,6 +31377,32 @@ function applyProjectInputSettings(settings) {
     });
     hasSavedCorridorPresentation = true;
   }
+  if (settings.corridorMaterialScaleSettings &&
+      typeof settings.corridorMaterialScaleSettings === 'object' &&
+      !Array.isArray(settings.corridorMaterialScaleSettings)) {
+    Object.entries(settings.corridorMaterialScaleSettings).forEach(([key, value]) => {
+      if (key.length <= 320 && value && typeof value === 'object' &&
+          !Array.isArray(value)) {
+        corridorMaterialScaleSettings.set(key, normalizedCorridorScaleSettings(value));
+      }
+    });
+    hasSavedCorridorPresentation = true;
+  }
+  if (settings.corridorComponentScaleSettings &&
+      typeof settings.corridorComponentScaleSettings === 'object' &&
+      !Array.isArray(settings.corridorComponentScaleSettings)) {
+    Object.entries(settings.corridorComponentScaleSettings).forEach(([key, value]) => {
+      if (key.length > 0 && key.length <= 320 && value && typeof value === 'object' &&
+          !Array.isArray(value)) {
+        corridorComponentScaleSettings.set(key, normalizedCorridorScaleSettings(value));
+      }
+    });
+    hasSavedCorridorPresentation = true;
+  }
+  corridorScaleScope = settings.corridorScaleScope === 'material'
+    ? 'material'
+    : 'component';
+  $('corridorScaleScope').value = corridorScaleScope;
   if (settings.corridorComponentVisibility &&
       typeof settings.corridorComponentVisibility === 'object' &&
       !Array.isArray(settings.corridorComponentVisibility)) {
@@ -30072,7 +31550,7 @@ function applyProjectInputSettings(settings) {
        config.markingWidth >= 0.1 && config.markingWidth <= 40)
     );
     const validRoadStudSeries = definition?.layout !== 'road-stud' || (
-      Number.isInteger(config?.count) && config.count >= 1 && config.count <= 500 &&
+      Number.isInteger(config?.count) && config.count >= 1 && config.count <= 5000 &&
       Number.isFinite(config.spacing) && config.spacing >= 0.5 && config.spacing <= 100
     );
     const isConfiguredPointCodeLine = roadMarkingPointConfigurations.some(line =>
@@ -30184,7 +31662,6 @@ function applyProjectDisplaySettings(settings) {
     ['chkCorridor', settings.showCorridor],
     ['chkRoadMarkings', settings.showRoadMarkings],
     ['chkComponents', settings.showComponents],
-    ['chkInterpolateSlopeGaps', settings.interpolateSlopeGaps],
     ['chkFarAreas', settings.showFarAreas],
     ['chkWireframe', settings.wireframe],
     ['chkShowAlign', settings.showAlignment],
@@ -30255,11 +31732,88 @@ async function refreshRecentProjects() {
   }
 }
 
+function setProjectLoadingFiles(files) {
+  projectLoadingFileCount = files.length;
+  projectLoadingFilesStarted = 0;
+  $('projectLoadingFileCount').textContent = projectLoadingFileCount
+    ? `0 de ${projectLoadingFileCount} archivos`
+    : 'Preparando la escena…';
+}
+
+function markProjectLoadingFile(file) {
+  const overlay = $('projectLoadingOverlay');
+  if (!overlay || overlay.hidden) return;
+  projectLoadingFilesStarted = Math.min(
+    projectLoadingFilesStarted + 1,
+    projectLoadingFileCount
+  );
+  $('projectLoadingFileCount').textContent = projectLoadingFileCount
+    ? `Archivo ${projectLoadingFilesStarted} de ${projectLoadingFileCount}`
+    : 'Preparando la escena…';
+  $('projectLoadingName').textContent = file.name;
+}
+
+function filesForProjectLoad(options) {
+  const overrides = options?.files && typeof options.files === 'object'
+    ? options.files
+    : null;
+  return ribbonLoadFileIds.flatMap(id =>
+    projectFiles(overrides ? overrides[id] : $(id).files)
+  );
+}
+
+async function showProjectLoading(
+  projectName,
+  files = [],
+  minimumDurationMs = files.length ? PROJECT_LOADING_MIN_DURATION_MS : 0
+) {
+  setProjectLoadingFiles(files);
+  const overlay = $('projectLoadingOverlay');
+  $('projectLoadingName').textContent = projectName || 'Cargando archivos y geometría…';
+  overlay.setAttribute('aria-busy', 'true');
+  overlay.hidden = false;
+  projectLoadingStartedAt = performance.now();
+  projectLoadingMinimumDurationMs = Math.max(0, minimumDurationMs);
+  await new Promise(resolve => requestAnimationFrame(() =>
+    requestAnimationFrame(resolve)
+  ));
+}
+
+async function hideProjectLoading() {
+  const remainingDuration = Math.max(
+    0,
+    projectLoadingMinimumDurationMs - (performance.now() - projectLoadingStartedAt)
+  );
+  if (remainingDuration > 0) {
+    await new Promise(resolve => window.setTimeout(resolve, remainingDuration));
+  }
+  const overlay = $('projectLoadingOverlay');
+  overlay.hidden = true;
+  overlay.setAttribute('aria-busy', 'false');
+  projectLoadingFileCount = 0;
+  projectLoadingFilesStarted = 0;
+  projectLoadingStartedAt = 0;
+  projectLoadingMinimumDurationMs = 0;
+}
+
+async function loadProjectData(options = null, projectName = 'Cargando datos a la escena…') {
+  await showProjectLoading(projectName, filesForProjectLoad(options));
+  try {
+    await handleLoad(options);
+  } finally {
+    await hideProjectLoading();
+  }
+}
+
 async function openRecentProject(id) {
+  await showProjectLoading('Proyecto reciente', [], PROJECT_LOADING_MIN_DURATION_MS);
   try {
     const project = await getRecentProject(id);
+    const files = projectFilesToMap(project.files);
+    setProjectLoadingFiles(Object.values(files).flat());
+    $('projectLoadingName').textContent = project.name;
     await handleLoad({
-      files: projectFilesToMap(project.files),
+      files,
       replaceProjectFiles: true,
       projectId: project.id,
       projectName: project.name,
@@ -30274,6 +31828,8 @@ async function openRecentProject(id) {
     setFileMenuStatus(message);
   } catch (error) {
     setFileMenuStatus(`No se pudo abrir el proyecto: ${error.message}`);
+  } finally {
+    await hideProjectLoading();
   }
 }
 
@@ -30357,10 +31913,14 @@ async function saveProject() {
 }
 
 async function openProjectFile(file) {
+  await showProjectLoading(file.name, [file]);
   try {
     const project = await importProjectDocument(file);
+    const files = projectFilesToMap(project.files);
+    setProjectLoadingFiles(Object.values(files).flat());
+    $('projectLoadingName').textContent = project.name;
     await handleLoad({
-      files: projectFilesToMap(project.files),
+      files,
       replaceProjectFiles: true,
       projectName: project.name,
       projectSettings: project.settings
@@ -30374,6 +31934,8 @@ async function openProjectFile(file) {
     setFileMenuStatus(message);
   } catch (error) {
     setFileMenuStatus(`No se pudo abrir el proyecto: ${error.message}`);
+  } finally {
+    await hideProjectLoading();
   }
 }
 
@@ -30492,7 +32054,10 @@ $('filePoints').addEventListener('change', async () => {
   $('filePoints').value = '';
   if (!files.length) return;
   try {
-    await handleLoad({ files: { filePoints: files } });
+    await loadProjectData(
+      { files: { filePoints: files } },
+      'Importando puntos topográficos…'
+    );
   } catch (error) {
     setStatus(`No se pudieron importar los puntos: ${error.message}`);
   }
@@ -30574,6 +32139,15 @@ $('corridorPropertiesClose').addEventListener('click', closeCorridorProperties);
 $('corridorPropertiesDone').addEventListener('click', closeCorridorProperties);
 $('corridorPropertiesEdit3d').addEventListener('click', openCorridorPresentationControls);
 $('corridorPropertiesSave').addEventListener('click', saveProject);
+$('importCorridorTargetMapping')?.addEventListener('click', () => {
+  const input = $('corridorTargetMappingInput');
+  input.value = '';
+  input.click();
+});
+$('corridorTargetMappingInput')?.addEventListener('change', event => {
+  const file = event.currentTarget.files?.[0];
+  if (file) void importCorridorTargetMappingFile(file);
+});
 $('corridorPropertiesDialog').addEventListener('click', event => {
   if (event.target === $('corridorPropertiesDialog')) closeCorridorProperties();
 });
@@ -30676,19 +32250,6 @@ function showConfirmToast({
   });
 }
 
-function askCorridorComponentsVisibility() {
-  return new Promise(resolve => {
-    showConfirmToast({
-      title: 'Capas del corredor detectadas',
-      message: '¿Deseas activar las capas y componentes del corredor en la vista 3D? Podrás cambiarlos después desde “Ver componentes”.',
-      confirmLabel: 'Activar capas',
-      cancelLabel: 'Dejarlas ocultas',
-      onConfirm: () => resolve(true),
-      onCancel: () => resolve(false)
-    });
-  });
-}
-
 let noticeToastTimer = 0;
 function showNoticeToast(title, message) {
   const region = $('toastRegion');
@@ -30756,7 +32317,10 @@ $('fileMenuImportInput').addEventListener('change', async event => {
     setFileMenuStatus('No se encontraron archivos con formatos compatibles.');
     return;
   }
-  await handleLoad({ files: groupedFiles });
+  await loadProjectData(
+    { files: groupedFiles },
+    'Importando archivos a la escena…'
+  );
   showNoticeToast('Importación', $('status').textContent || 'Datos importados.');
 });
 document.addEventListener('pointerdown', event => {
@@ -30794,7 +32358,7 @@ $('btnLoad').addEventListener('click', async () => {
     showNoticeToast('Revisa los archivos', validation.message);
     return;
   }
-  await handleLoad();
+  await loadProjectData();
   showNoticeToast('Carga de datos', $('status').textContent || 'Proceso de carga finalizado.');
 });
 $('activeBaselineSelect').addEventListener('change', event => {
@@ -31473,7 +33037,8 @@ const observeSelectsIn = root => {
 observeSelectsIn($('panel'));
 observeSelectsIn($('ribbonToolsFlyout'));
 observeSelectsIn($('max-toolbar'));
-$('vehiclePlacement').addEventListener('change', event => {
+$('vehiclePlacement').addEventListener('change', () => {
+  delete $('vehicleStation').dataset.userSet;
   updateVehiclePlacementControls();
 });
 $('trafficRouteSelect').addEventListener('change', event => {
@@ -32778,6 +34343,565 @@ function openCorridorPresentationControls() {
   search?.scrollIntoView({ block: 'nearest' });
 }
 
+function corridorTargetProfileChoices(baselines) {
+  return baselines.flatMap(baseline =>
+    subassemblyTargetProfiles(baseline.alignment).map(profile => ({
+      baselineKey: baseline.key,
+      profileName: profile.name,
+      label: `${profile.name} · ${baseline.alignment.name || 'Baseline'}`
+    }))
+  );
+}
+
+function corridorTargetSurfaceChoices() {
+  const corridorSurface = getImportedCorridorSurface();
+  const meshes = [terrainMesh, ...retainedTerrainMeshes]
+    .filter(mesh =>
+      mesh?.geometry &&
+      mesh !== corridorSurface &&
+      mesh !== corridorMesh &&
+      mesh.userData.source !== 'LandXML Corridor Gap Underlay' &&
+      terrainSamplers.has(mesh)
+    );
+  const nameCounts = new Map();
+  meshes.forEach(mesh => {
+    const name = mesh.name || 'Superficie';
+    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+  });
+  return meshes.map(mesh => {
+    const key = getSurfaceToolspaceKey(mesh);
+    const name = mesh.name || 'Superficie';
+    return {
+      key,
+      mesh,
+      label: nameCounts.get(name) > 1 ? `${name} · ${key.slice(-6)}` : name
+    };
+  });
+}
+
+function corridorElevationTargetValue(target) {
+  if (!target) return '';
+  if (target.type === 'profile') {
+    return `profile:${JSON.stringify([target.baselineKey, target.profileName])}`;
+  }
+  if (target.type === 'surface') return `surface:${target.surfaceKey}`;
+  return '';
+}
+
+function corridorPointTargetCount(baselineKey) {
+  const subassemblyCount = subassemblyDefinitions.reduce((count, definition) =>
+    count + (definition.targetParameters || []).filter(parameter =>
+      parameter.targets?.[baselineKey] &&
+      (parameter.targets[baselineKey].offsetAlignmentKey ||
+        parameter.targets[baselineKey].elevationTarget)
+    ).length,
+  0);
+  const regions = corridorImportedTargetAssignments.get(baselineKey) || {};
+  const importedCount = Object.values(regions).reduce((count, assignments) =>
+    count + Object.values(assignments || {}).filter(assignment =>
+      assignment && (assignment.offsetAlignmentKey || assignment.elevationTarget)
+    ).length,
+  0);
+  return subassemblyCount + importedCount;
+}
+
+function corridorTargetSummary(baselineKey, alignment) {
+  if (Array.isArray(alignment.targets) && alignment.targets.length) {
+    return alignment.targets.map(target => String(target)).join(', ');
+  }
+  const count = corridorPointTargetCount(baselineKey);
+  return count ? `${count} asignaciones Kamino` : 'No exportados en LandXML';
+}
+
+function refreshCorridorTargetSummaries() {
+  const records = activeCorridorPropertiesEntry?.baselines || [];
+  records.forEach(baseline => {
+    const key = baseline.key;
+    const row = Array.from($('corridorPropertiesRows')?.rows || [])
+      .find(candidate => candidate.dataset.baselineKey === key);
+    if (row?.lastElementChild) {
+      row.lastElementChild.textContent = corridorTargetSummary(key, baseline.alignment);
+    }
+  });
+}
+
+function normalizeCorridorTargetMappingDocument(document) {
+  if (!document || typeof document !== 'object' || Array.isArray(document)) {
+    throw new Error('El mapping Civil 3D debe ser un objeto JSON.');
+  }
+  const mappings = Array.isArray(document.mappings)
+    ? document.mappings
+    : Array.isArray(document.targets)
+      ? document.targets
+      : null;
+  if (!mappings) {
+    throw new Error(
+      'El JSON no contiene "mappings" ni "targets". Espera subassembly, parameter, pointCode y target.'
+    );
+  }
+  if (mappings.length > 10000) {
+    throw new Error('El mapping contiene demasiadas asignaciones.');
+  }
+  return mappings;
+}
+
+function findCorridorMappingBaseline(recordName, records) {
+  if (!recordName) return null;
+  const normalized = String(recordName).trim().toLocaleLowerCase();
+  return records.find(record =>
+    String(record.alignment.name || '').trim().toLocaleLowerCase() === normalized
+  ) || records.find(record =>
+    record.key === recordName
+  ) || null;
+}
+
+function corridorMappingElevationTarget(mappingTarget, records) {
+  if (!mappingTarget) return null;
+  if (typeof mappingTarget === 'string') {
+    const profileMatch = records.flatMap(record =>
+      subassemblyTargetProfiles(record.alignment).map(profile => ({
+        record,
+        profile
+      }))
+    ).find(candidate =>
+      candidate.profile.name === mappingTarget
+    );
+    if (profileMatch) {
+      return {
+        type: 'profile',
+        baselineKey: profileMatch.record.key,
+        profileName: profileMatch.profile.name
+      };
+    }
+    const surfaceMatch = corridorTargetSurfaceChoices().find(surface =>
+      surface.mesh.name === mappingTarget || surface.key === mappingTarget
+    );
+    if (surfaceMatch) {
+      return { type: 'surface', surfaceKey: surfaceMatch.key };
+    }
+    return null;
+  }
+  if (mappingTarget.type === 'profile') {
+    const profileName = mappingTarget.profileName || mappingTarget.profile || mappingTarget.name;
+    const profileBaseline = findCorridorMappingBaseline(
+      mappingTarget.baselineName || mappingTarget.baseline,
+      records
+    );
+    const profile = profileBaseline &&
+      subassemblyTargetProfiles(profileBaseline.alignment).find(candidate =>
+        candidate.name === profileName
+      );
+    if (!profile) return null;
+    return {
+      type: 'profile',
+      baselineKey: profileBaseline.key,
+      profileName: profile.name
+    };
+  }
+  if (mappingTarget.type === 'surface') {
+    const surfaceName = mappingTarget.surfaceName || mappingTarget.surface || mappingTarget.name;
+    const surface = corridorTargetSurfaceChoices().find(candidate =>
+      candidate.mesh.name === surfaceName || candidate.key === surfaceName
+    );
+    if (!surface) return null;
+    return { type: 'surface', surfaceKey: surface.key };
+  }
+  return null;
+}
+
+async function importCorridorTargetMappingFile(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const document = JSON.parse(text);
+    const mappings = normalizeCorridorTargetMappingDocument(document);
+    const records = (activeCorridorPropertiesEntry?.baselines || [])
+      .filter(record => record.alignment);
+    let imported = 0;
+    mappings.forEach(mapping => {
+      if (!mapping || typeof mapping !== 'object') return;
+      const baseline = findCorridorMappingBaseline(
+        mapping.baselineName || mapping.baseline || document.baselineName ||
+          document.baseline,
+        records
+      );
+      if (!baseline) return;
+      const region = (baseline.regions || []).find(candidate =>
+        mapping.regionStartStation == null ||
+        (
+          Number(mapping.regionStartStation) >= candidate.startStation - 1e-6 &&
+          Number(mapping.regionStartStation) <= candidate.endStation + 1e-6
+        )
+      ) || (baseline.regions || [])[0];
+      if (!region) return;
+
+      const pointCode = String(
+        mapping.pointCode || mapping.point || mapping.code || ''
+      ).trim();
+      if (!pointCode) return;
+      const side = ['left', 'right', 'center', 'both'].includes(mapping.side)
+        ? mapping.side
+        : 'both';
+      const pointSide = side === 'left'
+        ? 'left'
+        : side === 'right'
+          ? 'right'
+          : side === 'center' ? 'center' : 'center';
+      const regionKey = corridorRegionTargetKey(baseline, region);
+      const baselineRegions =
+        corridorImportedTargetAssignments.get(baseline.key) || {};
+      const assignments = baselineRegions[regionKey] || {};
+      const parameterType = String(
+        mapping.parameter || mapping.parameterType || mapping.targetType || ''
+      ).toLocaleLowerCase();
+
+      let assignment = null;
+      const target = mapping.target;
+      if (/elevation|grade|cota|desnivel/.test(parameterType) ||
+          target?.type === 'profile' || target?.type === 'surface') {
+        const elevationTarget = corridorMappingElevationTarget(target, records);
+        if (elevationTarget) {
+          assignment = { offsetAlignmentKey: '', elevationTarget };
+        }
+      } else {
+        const offsetBaseline = findCorridorMappingBaseline(
+          mapping.targetBaselineName ||
+            mapping.targetBaseline ||
+            target?.baselineName ||
+            target?.baseline ||
+            target,
+          records
+        );
+        if (offsetBaseline && offsetBaseline.key !== baseline.key) {
+          assignment = {
+            offsetAlignmentKey: offsetBaseline.key,
+            elevationTarget: null
+          };
+        }
+      }
+      if (!assignment) return;
+      const pointSides = side === 'both'
+        ? ['left', 'right', 'center']
+        : [pointSide];
+      pointSides.forEach(applicableSide => {
+        assignments[corridorPointTargetKey(pointCode, applicableSide)] =
+          JSON.parse(JSON.stringify(assignment));
+      });
+      baselineRegions[regionKey] = assignments;
+      corridorImportedTargetAssignments.set(baseline.key, baselineRegions);
+      corridorFrequencyRenderCache.delete(baseline.alignment);
+      imported++;
+    });
+    if (!imported) {
+      throw new Error(
+        'No se pudo aplicar ninguna asignación: revisa baseline, región, pointCode y target.'
+      );
+    }
+    if (activeCorridorPropertiesEntry) {
+      renderCorridorTargetAssignments(
+        activeCorridorPropertiesEntry.baselines || []
+      );
+    }
+    refreshCorridorTargetSummaries();
+    setStatus(
+      `Mapping Civil 3D aplicado: ${imported} asignación(es) importada(s).`
+    );
+  } catch (error) {
+    setStatus(`No se pudo importar el mapping Civil 3D: ${error.message}`);
+  }
+}
+
+async function updateImportedCorridorTarget(
+  baseline,
+  region,
+  code,
+  side,
+  field,
+  value,
+  select
+) {
+  const regionKey = corridorRegionTargetKey(baseline, region);
+  const pointKey = corridorPointTargetKey(code, side);
+  const baselineRegions = corridorImportedTargetAssignments.get(baseline.key) || {};
+  const beforeRegion = JSON.parse(JSON.stringify(baselineRegions[regionKey] || {}));
+  const oldAssignment = beforeRegion[pointKey] || {};
+  const nextAssignment = {
+    offsetAlignmentKey: oldAssignment.offsetAlignmentKey || '',
+    elevationTarget: oldAssignment.elevationTarget
+      ? { ...oldAssignment.elevationTarget }
+      : null
+  };
+  if (field === 'offsetAlignmentKey') nextAssignment.offsetAlignmentKey = value;
+  else nextAssignment.elevationTarget = value || null;
+
+  if (!nextAssignment.offsetAlignmentKey && !nextAssignment.elevationTarget) {
+    delete beforeRegion[pointKey];
+  } else {
+    beforeRegion[pointKey] = nextAssignment;
+  }
+  if (Object.keys(beforeRegion).length) baselineRegions[regionKey] = beforeRegion;
+  else delete baselineRegions[regionKey];
+  if (Object.keys(baselineRegions).length) {
+    corridorImportedTargetAssignments.set(baseline.key, baselineRegions);
+  } else {
+    corridorImportedTargetAssignments.delete(baseline.key);
+  }
+  corridorFrequencyRenderCache.delete(baseline.alignment);
+
+  try {
+    if (baseline.alignment === activeAlignment) {
+      buildAlignmentVisualization(baseline.alignment);
+    } else if (corridorBaselines.length > 1) {
+      await rebuildAdditionalBaselineComponents();
+    }
+  } catch (error) {
+    const restoreRegion = JSON.parse(JSON.stringify(
+      corridorImportedTargetAssignments.get(baseline.key)?.[regionKey] || {}
+    ));
+    if (Object.keys(restoreRegion).length) {
+      restoreRegion[pointKey] = oldAssignment;
+      const regions = corridorImportedTargetAssignments.get(baseline.key) || {};
+      regions[regionKey] = restoreRegion;
+      corridorImportedTargetAssignments.set(baseline.key, regions);
+    } else {
+      const regions = corridorImportedTargetAssignments.get(baseline.key) || {};
+      delete regions[regionKey];
+      if (Object.keys(regions).length) corridorImportedTargetAssignments.set(baseline.key, regions);
+      else corridorImportedTargetAssignments.delete(baseline.key);
+    }
+    corridorFrequencyRenderCache.delete(baseline.alignment);
+    select.value = field === 'offsetAlignmentKey'
+      ? oldAssignment.offsetAlignmentKey || ''
+      : corridorElevationTargetValue(oldAssignment.elevationTarget);
+    setStatus(`No se aplicó el target: ${error.message}`);
+    return;
+  }
+
+  renderCorridorTargetAssignments();
+  refreshCorridorTargetSummaries();
+  setStatus(
+    `Target actualizado para ${baseline.alignment.name} · código ${code} · ` +
+    `${side === 'left' ? 'izquierdo' : side === 'right' ? 'derecho' : 'centro'}. ` +
+    'Guarda el proyecto para conservar la asignación.'
+  );
+}
+
+function renderCorridorTargetAssignments(baselines = null) {
+  const container = $('corridorTargetAssignments');
+  if (!container) return;
+  container.replaceChildren();
+  const records = baselines ||
+    (activeCorridorPropertiesEntry?.baselines || []).filter(record => record.alignment);
+  if (!records.length) {
+    const message = document.createElement('p');
+    message.className = 'corridor-target-empty';
+    message.textContent = 'No hay baselines para configurar targets.';
+    container.append(message);
+    return;
+  }
+
+  const profiles = corridorTargetProfileChoices(records);
+  const surfaces = corridorTargetSurfaceChoices();
+
+  if (subassemblyDefinitions.length) {
+    const assemblyGroup = document.createElement('section');
+    assemblyGroup.className = 'corridor-target-baseline';
+    const assemblyTitle = document.createElement('h3');
+    assemblyTitle.textContent = 'Ensamblajes y targets del Subassembly Composer';
+    assemblyGroup.append(assemblyTitle);
+    const assemblyMessage = document.createElement('p');
+    assemblyMessage.textContent =
+      'Targets definidos por el subensamblaje. Cada target se vincula a su Point mediante “Point vinculado”.';
+    assemblyGroup.append(assemblyMessage);
+
+    subassemblyDefinitions.forEach(definition => {
+      const details = document.createElement('details');
+      details.className = 'corridor-target-definition';
+      details.open = definition.applied;
+      const summary = document.createElement('summary');
+      summary.textContent =
+        `${currentRoadwayName || 'Assembly'} · ${definition.name} · ` +
+        `${definition.applied ? 'Aplicado' : 'No aplicado'}`;
+      details.append(summary);
+
+      const table = document.createElement('table');
+      table.className = 'corridor-target-grid';
+      const thead = document.createElement('thead');
+      const headerRow = document.createElement('tr');
+      ['Subassembly', 'Parameter', 'Baseline', 'Start', 'End', 'Side', 'Target'].forEach(label => {
+        const th = document.createElement('th');
+        th.scope = 'col';
+        th.textContent = label;
+        headerRow.append(th);
+      });
+      thead.append(headerRow);
+      table.append(thead);
+      const tbody = document.createElement('tbody');
+
+      const targetParameters = definition.targetParameters || [];
+      targetParameters.forEach(parameter => {
+        const linkedPoint = subassemblyTargetLinkedPoint(definition, parameter);
+        const side = subassemblyTargetParameterSide(definition, parameter);
+        const parameterLabel = parameter.type === 'elevation'
+          ? 'Elevation'
+          : parameter.type === 'width-right'
+            ? 'RightWidth'
+            : parameter.type === 'width-left'
+              ? 'LeftWidth'
+              : parameter.type === 'width'
+                ? 'Width'
+                : 'Offset';
+        records.forEach(baseline => {
+          const assignment = parameter.targets?.[baseline.key] || {};
+          const targetLabel = assignment.offsetAlignmentKey
+            ? (records.find(record =>
+              record.key === assignment.offsetAlignmentKey
+            )?.alignment.name || 'Target no disponible')
+            : assignment.elevationTarget
+              ? assignment.elevationTarget.type === 'profile'
+                ? assignment.elevationTarget.profileName
+                : (surfaces.find(surface =>
+                  surface.key === assignment.elevationTarget.surfaceKey
+                )?.label || 'Superficie no disponible')
+              : '<None>';
+          const region = (baseline.regions || []).find(candidate =>
+            candidate.startStation !== undefined && candidate.endStation !== undefined
+          );
+          const start = region ? formatStationValue(region.startStation) : '0+000.00';
+          const end = region ? formatStationValue(region.endStation) : '0+000.00';
+          const row = document.createElement('tr');
+          const values = [
+            definition.name,
+            `${parameterLabel} · ${parameter.name}${linkedPoint ? ` · ${linkedPoint.code}` : ''}`,
+            baseline.alignment.name || 'Baseline',
+            start,
+            end,
+            side === 'left'
+              ? 'Left'
+              : side === 'right'
+                ? 'Right'
+                : side === 'center' ? 'Center' : 'Both',
+            targetLabel
+          ];
+          values.forEach((value, index) => {
+            const td = document.createElement('td');
+            if (index === 6) {
+              const select = document.createElement('select');
+              select.className = 'corridor-target-grid-select';
+              const none = document.createElement('option');
+              none.value = '';
+              none.textContent = '<None>';
+              select.append(none);
+
+              const targetValues = new Map();
+              if (parameter.type === 'elevation') {
+                profiles.forEach(profile => {
+                  const target = {
+                    type: 'profile',
+                    baselineKey: profile.baselineKey,
+                    profileName: profile.profileName
+                  };
+                  const targetValue = corridorElevationTargetValue(target);
+                  targetValues.set(targetValue, target);
+                  const option = document.createElement('option');
+                  option.value = targetValue;
+                  option.textContent = `Perfil: ${profile.label}`;
+                  select.append(option);
+                });
+                surfaces.forEach(surface => {
+                  const target = { type: 'surface', surfaceKey: surface.key };
+                  const targetValue = corridorElevationTargetValue(target);
+                  targetValues.set(targetValue, target);
+                  const option = document.createElement('option');
+                  option.value = targetValue;
+                  option.textContent = `Superficie: ${surface.label}`;
+                  select.append(option);
+                });
+              } else {
+                records.filter(record => record.key !== baseline.key)
+                  .forEach(record => {
+                    const option = document.createElement('option');
+                    option.value = `offset:${record.key}`;
+                    option.textContent = record.alignment.name || 'Baseline';
+                    select.append(option);
+                    targetValues.set(`offset:${record.key}`, {
+                      offsetAlignmentKey: record.key,
+                      elevationTarget: null
+                    });
+                  });
+              }
+              const currentTargetValue = assignment.elevationTarget
+                ? corridorElevationTargetValue(assignment.elevationTarget)
+                : assignment.offsetAlignmentKey
+                  ? `offset:${assignment.offsetAlignmentKey}`
+                  : '';
+              if (currentTargetValue && !Array.from(select.options).some(option =>
+                option.value === currentTargetValue
+              )) {
+                const unavailable = document.createElement('option');
+                unavailable.value = currentTargetValue;
+                unavailable.textContent = 'Target no disponible';
+                select.append(unavailable);
+              }
+              select.value = currentTargetValue;
+              select.addEventListener('change', () => {
+                parameter.targets ||= {};
+                const selected = targetValues.get(select.value);
+                if (!selected) delete parameter.targets[baseline.key];
+                else parameter.targets[baseline.key] = selected;
+                const after = JSON.parse(JSON.stringify(definition));
+                if (definition.applied) {
+                  try {
+                    rebuildAppliedSubassemblyComponents();
+                  } catch (error) {
+                    setStatus(`No se pudo regenerar el subensamblaje: ${error.message}`);
+                  }
+                }
+                subassemblyHistorySnapshots.set(definition.id, after);
+                refreshCorridorTargetSummaries();
+                renderCorridorTargetAssignments();
+              });
+              td.append(select);
+              row.append(td);
+              return;
+            }
+            td.textContent = value;
+            row.append(td);
+          });
+          tbody.append(row);
+        });
+      });
+
+      if (!tbody.childElementCount) {
+        const row = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 7;
+        td.textContent =
+          'Este subensamblaje no declara targets. Agrega uno manualmente o importa su PKT.';
+        row.append(td);
+        tbody.append(row);
+      }
+      table.append(tbody);
+      details.append(table);
+      assemblyGroup.append(details);
+    });
+    container.append(assemblyGroup);
+  } else {
+    const empty = document.createElement('section');
+    empty.className = 'corridor-target-baseline';
+    const title = document.createElement('h3');
+    title.textContent = 'Sin targets configurados';
+    empty.append(title);
+    const message = document.createElement('p');
+    message.textContent =
+      'Crea un subensamblaje en el Subassembly Composer y agrega targets Elevation, Width u Offset. ' +
+      'Luego vincula cada target a su Point.';
+    empty.append(message);
+    container.append(empty);
+  }
+
+}
+
 function openCorridorProperties(entry) {
   if (entry.kind !== 'corridor') return;
   activeCorridorPropertiesEntry = entry;
@@ -32790,6 +34914,7 @@ function openCorridorProperties(entry) {
   profileControls.replaceChildren();
 
   const baselineRecords = (entry.baselines || []).filter(record => record.alignment);
+  renderCorridorTargetAssignments(baselineRecords);
   const allRegions = baselineRecords.flatMap(record => record.regions || []);
   const surfaceNames = new Set(allRegions.flatMap(region => region.surfaceNames || []));
   const pointCodes = new Set(allRegions.flatMap(region => region.pointCodes || []));
@@ -32870,6 +34995,7 @@ function openCorridorProperties(entry) {
 
     (regions || []).forEach(region => {
       const row = document.createElement('tr');
+      row.dataset.baselineKey = baselineKey;
       const componentCell = document.createElement('td');
       const componentDetails = document.createElement('details');
       componentDetails.className = 'corridor-properties-components';
@@ -32901,9 +35027,7 @@ function openCorridorProperties(entry) {
       });
       componentCell.append(componentDetails);
 
-      const targetNames = Array.isArray(alignment.targets) && alignment.targets.length
-        ? alignment.targets.map(target => String(target)).join(', ')
-        : 'No exportados en LandXML';
+      const targetNames = corridorTargetSummary(baselineKey, alignment);
       const values = [
         alignment.name || 'Baseline',
         region.label,
@@ -33902,6 +36026,7 @@ function activateRibbonTab(activeTab, focus = false) {
     tab.tabIndex = active ? 0 : -1;
     $(tab.getAttribute('aria-controls')).hidden = !active;
   });
+  $('trafficCounterDashboard').hidden = activeTab.id !== 'ribbonTabTrafficCounter';
   if (activeTab.id !== 'ribbonTabCreate') {
     activeCreateToolButtonId = null;
     Object.keys(createToolDetailsByButton).forEach(id => {
@@ -33965,6 +36090,15 @@ $('subassemblyName').addEventListener('change', () => {
 $('addSubassemblyPoint').addEventListener('click', addSubassemblyPoint);
 $('addSubassemblyLink').addEventListener('click', addSubassemblyLink);
 $('addSubassemblyShape').addEventListener('click', addSubassemblyShape);
+$('addSubassemblyTarget').addEventListener('click', addSubassemblyTargetParameter);
+$('importSubassemblyPkt').addEventListener('click', () => {
+  $('subassemblyPktInput').value = '';
+  $('subassemblyPktInput').click();
+});
+$('subassemblyPktInput').addEventListener('change', event => {
+  const file = event.currentTarget.files?.[0];
+  if (file) void importSubassemblyPktFile(file);
+});
 $('applySubassemblyToCorridor').addEventListener('click', toggleSubassemblyApplication);
 renderSubassemblyComposer();
 Object.entries(createToolDetailsByButton).forEach(([buttonId, detailId]) => {
@@ -34005,6 +36139,9 @@ bindToolbarButton('ribbonPlayViews', () => $('btnPlayKeys').click());
 bindToolbarButton('ribbonClearViews', () => $('btnClearKeys').click());
 bindToolbarButton('ribbonExportProject', () => saveProjectAs());
 bindToolbarButton('ribbonExportImage', exportViewportImage);
+bindToolbarButton('ribbonExportTrafficCounter', exportTrafficCounterCsv);
+bindToolbarButton('trafficCounterExport', exportTrafficCounterCsv);
+bindToolbarButton('trafficCounterClose', () => activateRibbonTab($('ribbonTabManage')));
 const modelFileInput = $('fileModel');
 const addModelButton = $('toolAddModelButton');
 const modelStatus = $('toolModelStatus');
@@ -34060,7 +36197,10 @@ addModelButton.addEventListener('click', async () => {
   addModelButton.disabled = true;
   modelStatus.textContent = `Cargando ${files.length} modelo${files.length === 1 ? '' : 's'}...`;
   try {
-    await handleLoad({ files: { fileModel: files } });
+    await loadProjectData(
+      { files: { fileModel: files } },
+      'Agregando modelos 3D…'
+    );
     const result = $('status').textContent;
     modelStatus.textContent = result;
     if ((result.startsWith('Modelo añadido a la escena.') ||
@@ -34249,23 +36389,6 @@ $('eyeElevation').addEventListener('input', e => {
   $('eyeElevationVal').textContent = `${drive.eyeElevationOffset.toFixed(1)} m`;
   refreshDriveCamera();
 });
-$('btnPanoramicRouteView')?.addEventListener('click', () => {
-  $('eyeH').value = '8';
-  $('eyeLookAhead').value = '200';
-  $('eyeHorizontal').value = '0';
-  $('eyeElevation').value = '12';
-  ['eyeH', 'eyeLookAhead', 'eyeHorizontal', 'eyeElevation'].forEach(id => {
-    $(id).dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  drive.eyeOffsetX = 0;
-  drive.panoramaMode = true;
-  camera.fov = 65;
-  camera.updateProjectionMatrix();
-  drive.follow = true;
-  $('chkFollow').checked = true;
-  refreshDriveCamera();
-  setStatus('Vista panorámica profesional activada: cámara elevada, gran encuadre y mirada hacia adelante.');
-});
 $('chkFollow').addEventListener('change', e => { drive.follow = e.target.checked; });
 $('chkShowAlign').addEventListener('change', e => {
   importedAlignmentLines.forEach(line => {
@@ -34377,15 +36500,6 @@ renderRoadMarkingPointConfigurations();
 $('markingHeightAboveProfile')?.addEventListener('input', () => scheduleRoadMarkingRebuild(180));
 syncRoadMarkingControlState();
 $('chkComponents').addEventListener('change', updateCorridorVisibility);
-$('chkInterpolateSlopeGaps')?.addEventListener('change', () => {
-  if (!activeAlignment) return;
-  const alignment = activeAlignment;
-  const origin = modelOrigin || useModelOrigin(alignmentModelOrigin(alignment));
-  clearSelection();
-  clearCorridorComponents();
-  rebuildAlignmentCorridorComponents(alignment, origin);
-  updateCorridorVisibility();
-});
 $('chkFarAreas')?.addEventListener('change', e => {
   applyFarAreaVisibility(e.target.checked);
   if ($('chkSatelliteImagery')?.checked) refreshSatelliteOverlay();
@@ -35089,6 +37203,7 @@ function animate() {
   }
   const delta = Math.min((time - prevTime) / 1000, 0.1);
   prevTime = time;
+  updateFlowingWater(delta);
   // Manual movement when not following drive
   if (!drive.follow && !drive.playing && manualControls.isLocked) {
     velocity.x -= velocity.x * CONFIG.damping * delta;
@@ -35113,6 +37228,7 @@ function animate() {
       if (driveWasPlaying && !drive.playing) finishCameraHistoryAction();
     }
     updateTraffic(delta);
+    updateTrafficDirectionCounter();
     publishVehicleMonitorState(time);
     syncDriveProgressToFollowedVehicle();
     updateCameraPath(delta);

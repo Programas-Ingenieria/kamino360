@@ -179,6 +179,20 @@ test('road marking paths follow generated line samples and reject series across 
   assert.equal(manualRoadStudMaxCountAtStation({ station: 10, spacing: 10 }, path), 2);
 });
 
+test('road-stud series support up to 5,000 instances while respecting the path limit', () => {
+  const points = [
+    { point: new Vector3(0, 0, 0), station: 0 },
+    { point: new Vector3(0, 0, 3000), station: 3000 }
+  ];
+
+  assert.equal(
+    manualRoadStudStations({ station: 0, count: 5000, spacing: 0.5 }, points).length,
+    5000
+  );
+  assert.equal(manualRoadStudStations({ station: 0, count: 5001, spacing: 0.5 }, points), null);
+  assert.equal(manualRoadStudMaxCountAtStation({ station: 0, spacing: 0.5 }, points), 5000);
+});
+
 test('central road-stud target uses the midpoint of the generated central lines', () => {
   const leftPath = [
     { station: 0, point: new Vector3(-0.1, 1, 0) },
@@ -496,7 +510,10 @@ test('speed-limit value is editable and faces the approach without mirroring', (
 
   assert.ok((five.minX + five.maxX) / 2 > 0);
   assert.ok((zero.minX + zero.maxX) / 2 < 0);
-  assert.notDeepEqual(speed30[32], speed50[32]);
+  assert.notDeepEqual(
+    speed30.slice(SPEED_LIMIT_RING_SEGMENTS),
+    speed50.slice(SPEED_LIMIT_RING_SEGMENTS)
+  );
 });
 
 test('speed-limit values beginning with 1 use a flagged, readable digit', () => {

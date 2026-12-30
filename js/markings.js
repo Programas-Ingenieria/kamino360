@@ -1132,10 +1132,25 @@ function roadMarkingFrameInPath(points, station) {
   const t = span > 0 ? THREE.MathUtils.clamp((station - start.station) / span, 0, 1) : 0;
   const position = start.point.clone().lerp(end.point, t);
   const forward = new THREE.Vector3(end.point.x - start.point.x, 0, end.point.z - start.point.z).normalize();
+  const normalizeAxisZero = value => Object.is(value, -0) ? 0 : value;
+  position.set(
+    normalizeAxisZero(position.x),
+    normalizeAxisZero(position.y),
+    normalizeAxisZero(position.z)
+  );
+  forward.set(
+    normalizeAxisZero(forward.x),
+    normalizeAxisZero(forward.y),
+    normalizeAxisZero(forward.z)
+  );
   return {
     position,
     forward,
-    right: new THREE.Vector3(forward.z, 0, -forward.x)
+    right: new THREE.Vector3(
+      normalizeAxisZero(forward.z),
+      0,
+      normalizeAxisZero(-forward.x)
+    )
   };
 }
 
@@ -1208,7 +1223,7 @@ export function manualRoadStudStations(config, points) {
   const spacing = Number(config?.spacing);
   if (!Array.isArray(points) || points.length < 2 ||
       !Number.isFinite(station) ||
-      !Number.isInteger(count) || count < 1 || count > 500 ||
+      !Number.isInteger(count) || count < 1 || count > 5000 ||
       !Number.isFinite(spacing) || spacing < 0.5 || spacing > 100) return null;
 
   const endStation = station + (count - 1) * spacing;
@@ -1229,7 +1244,7 @@ export function manualRoadStudMaxCountAtStation(config, points) {
   const run = roadMarkingRunAtStation(points, station);
   if (!run) return 0;
   const maximumByLength = Math.min(
-    500,
+    5000,
     Math.max(0, Math.floor((run[run.length - 1].station - station + 1e-6) / spacing) + 1)
   );
   let maximumCount = 0;

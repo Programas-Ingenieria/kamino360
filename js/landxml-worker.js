@@ -1,4 +1,4 @@
-import { decodeLandXML, parseLandXML } from './landxml-parser.js?v=20261221-14';
+import { decodeLandXML, parseLandXML } from './landxml-parser.js?v=20261228-corridor-target-codes-2';
 
 self.onmessage = async event => {
   try {

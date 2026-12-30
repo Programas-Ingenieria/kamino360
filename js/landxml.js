@@ -2,7 +2,7 @@ import {
   parseLandXML,
   resampleCrossSectionsAtInterval,
   sampleProfileAtStation
-} from './landxml-parser.js?v=20261221-14';
+} from './landxml-parser.js?v=20261228-corridor-shape-detection-1';
 export { parseLandXML, corridorComponentStyles };
 export { resampleCrossSectionsAtInterval };
 
@@ -389,9 +389,19 @@ const WALL_PANEL_LENGTH_METERS = 2;
 const WALL_PANEL_HEIGHT_METERS = 1;
 let wallTexture = null;
 const componentTextures = new Map();
+let corridorAsphaltTexture = null;
+
+export function setCorridorAsphaltTexture(texture) {
+  corridorAsphaltTexture = texture || null;
+  componentTextures.delete('asphalt');
+}
 
 function wallSurfaceTexture() {
   if (wallTexture) return wallTexture;
+  if (typeof document === 'undefined') {
+    wallTexture = headlessTexture();
+    return wallTexture;
+  }
 
   const canvas = document.createElement('canvas');
   canvas.width = 512;
@@ -465,6 +475,8 @@ const componentTextureSeeds = {
   'asphalt-new': 115,
   'asphalt-floor': 116,
   'asphalt-snow': 117,
+  'sidewalk-concrete': 118,
+  'flowing-water': 119,
   base: 23,
   subbase: 31,
   subgrade: 37,
@@ -502,6 +514,9 @@ const componentTextureSeeds = {
   'natural-ground': 53,
   grass: 71,
   rock: 89,
+  'gabion-cage': 223,
+  'gabion-rock': 225,
+  riprap: 227,
   earth: 67,
   'borrow-earth': 79,
   afirmado: 127,
@@ -571,7 +586,7 @@ const polyHavenTextureFiles = {
 const suppliedSurfaceTextureFiles = {
   'natural-ground': 'miu_grass_diff_1k.jpg',
   asphalt: 'miu_asphalt_new_diff_1k.jpg',
-  'asphalt-weathered': 'miu_asphalt_worn_diff_1k.jpg',
+  'asphalt-weathered': 'miu_asphalt_02_diff_4k.jpg',
   'asphalt-floor': 'miu_asphalt_floor_diff_4k.jpg',
   'asphalt-snow': 'miu_asphalt_snow_diff_4k.jpg',
   base: 'miu_gravel_floor_04_diff_4k.jpg',
@@ -631,7 +646,9 @@ const suppliedSurfaceTextureFiles = {
   'gravel-floor-4': 'miu_gravel_floor_04_diff_4k.jpg',
   'gravelly-sand': 'miu_gravelly_sand_diff_4k.jpg',
   'gray-rocks': 'miu_gray_rocks_diff_4k.jpg',
+  riprap: 'miu_gray_rocks_diff_4k.jpg',
   'green-rust-metal': 'miu_green_metal_rust_diff_4k.jpg',
+  'gabion-cage': 'miu_gray_rocks_diff_4k.jpg',
   'camphor-bark': 'miu_japanese_camphor_bark_diff_4k.jpg',
   'leaf-gravel': 'miu_leaf_scattered_gravel_diff_4k.jpg',
   'leafy-grass': 'miu_leafy_grass_diff_4k.jpg',
@@ -661,7 +678,6 @@ const suppliedSurfaceTextureFiles = {
   'withered-grass': 'miu_withered_grass_diff_4k.jpg',
   'worn-mossy-plaster': 'miu_worn_mossy_plasterwall_diff_4k.jpg'
 };
-
 function textureRandom(seed) {
   let state = seed >>> 0;
   return () => {
@@ -670,12 +686,130 @@ function textureRandom(seed) {
   };
 }
 
+function drawGabionMesh(context, width, height) {
+  const radius = width / 45;
+  const columnStep = radius * 1.5;
+  const rowStep = radius * Math.sqrt(3);
+  const columns = Math.round(width / columnStep);
+  const rows = Math.round(height / rowStep);
+  const drawWire = (color, lineWidth, offset) => {
+    context.save();
+    context.translate(offset, offset);
+    context.strokeStyle = color;
+    context.lineWidth = lineWidth;
+    for (let column = -1; column <= columns; column++) {
+      for (let row = -1; row <= rows; row++) {
+        const centerX = (column + 0.5) * columnStep;
+        const centerY = (row + 0.5) * rowStep +
+          (Math.abs(column) % 2) * rowStep / 2;
+        context.beginPath();
+        for (let point = 0; point < 6; point++) {
+          const angle = point * Math.PI / 3;
+          const x = centerX + radius * Math.cos(angle);
+          const y = centerY + radius * Math.sin(angle);
+          if (point === 0) context.moveTo(x, y);
+          else context.lineTo(x, y);
+        }
+        context.closePath();
+        context.stroke();
+      }
+    }
+    context.restore();
+  };
+  drawWire('rgba(24,28,29,0.86)', 2.8, 0);
+  drawWire('rgba(165,179,183,0.94)', 1.15, -0.65);
+  drawWire('rgba(240,245,243,0.76)', 0.45, -1.15);
+}
+
+const headlessTexture = (() => {
+  let texture = null;
+  return () => {
+    if (!texture) {
+      texture = new THREE.Texture();
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.wrapT = THREE.RepeatWrapping;
+    }
+    return texture;
+  };
+})();
+
 function componentSurfaceTexture(family) {
   if (componentTextures.has(family)) return componentTextures.get(family);
+  if (family === 'asphalt' && corridorAsphaltTexture) {
+    componentTextures.set(family, corridorAsphaltTexture);
+    return corridorAsphaltTexture;
+  }
+  if (typeof document === 'undefined') {
+    componentTextures.set(family, headlessTexture());
+    return componentTextures.get(family);
+  }
 
   const suppliedAsset = suppliedSurfaceTextureFiles[family];
   if (suppliedAsset) {
     const url = `assets/textures/${suppliedAsset}`;
+    if (family === 'sidewalk-concrete') {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 1024;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('No se pudo crear la textura de vereda.');
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.wrapT = THREE.RepeatWrapping;
+      texture.anisotropy = 8;
+      texture.colorSpace = THREE.SRGBColorSpace;
+      new THREE.TextureLoader().load(url, source => {
+        context.drawImage(source.image, 0, 0, canvas.width, canvas.height);
+        context.lineCap = 'butt';
+        [0, canvas.width / 2, canvas.width].forEach(position => {
+          context.strokeStyle = 'rgba(55,58,56,0.24)';
+          context.lineWidth = 2.5;
+          context.beginPath();
+          context.moveTo(position, 0);
+          context.lineTo(position, canvas.height);
+          context.stroke();
+        });
+        [0, canvas.height / 2, canvas.height].forEach(position => {
+          context.strokeStyle = 'rgba(55,58,56,0.24)';
+          context.lineWidth = 2.5;
+          context.beginPath();
+          context.moveTo(0, position);
+          context.lineTo(canvas.width, position);
+          context.stroke();
+        });
+        source.dispose();
+        texture.needsUpdate = true;
+      }, undefined, error => {
+        console.error(`No se pudo cargar la textura de material "${family}" (${url}).`, error);
+      });
+      componentTextures.set(family, texture);
+      return texture;
+    }
+    if (family === 'gabion-cage') {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 512;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('No se pudo crear la textura de gavión.');
+      context.fillStyle = '#70716c';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.imageSmoothingQuality = 'high';
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.wrapT = THREE.RepeatWrapping;
+      texture.anisotropy = 8;
+      texture.colorSpace = THREE.SRGBColorSpace;
+      new THREE.TextureLoader().load(url, source => {
+        context.drawImage(source.image, 0, 0, canvas.width, canvas.height);
+        drawGabionMesh(context, canvas.width, canvas.height);
+        source.dispose();
+        texture.needsUpdate = true;
+      }, undefined, error => {
+        console.error(`No se pudo cargar la textura de material "${family}" (${url}).`, error);
+      });
+      componentTextures.set(family, texture);
+      return texture;
+    }
     const texture = new THREE.TextureLoader().load(url, undefined, undefined, error => {
       console.error(`No se pudo cargar la textura de material "${family}" (${url}).`, error);
     });
@@ -798,6 +932,26 @@ function componentSurfaceTexture(family) {
     context.strokeStyle = 'rgba(224,228,225,0.95)';
     context.lineWidth = 3;
     context.strokeRect(2, 2, size - 4, size - 4);
+  } else if (family === 'flowing-water') {
+    const imageData = context.createImageData(size, size);
+    const data = imageData.data;
+    const tau = Math.PI * 2;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const longWave = Math.sin(tau * (2 * v + 0.18 * Math.sin(tau * 2 * u)));
+        const crossWave = Math.sin(tau * (5 * u + 0.32 * Math.sin(tau * 3 * v)));
+        const crest = Math.pow(0.5 + 0.5 * Math.sin(tau * (3 * v - 2 * u)), 5);
+        const shade = 0.88 + 0.07 * longWave + 0.035 * crossWave + 0.035 * crest;
+        const index = (y * size + x) * 4;
+        data[index] = Math.round(132 * shade);
+        data[index + 1] = Math.round(193 * shade);
+        data[index + 2] = Math.round(204 * shade);
+        data[index + 3] = 255;
+      }
+    }
+    context.putImageData(imageData, 0, 0);
   } else if (family === 'water') {
     const imageData = context.createImageData(size, size);
     const data = imageData.data;
@@ -836,6 +990,44 @@ function componentSurfaceTexture(family) {
       for (let y = 0; y <= size; y += 32) context.lineTo(x + (random() - 0.5) * 6, y);
       context.stroke();
     }
+  } else if (family === 'asphalt-weathered') {
+    context.fillStyle = '#6d7072';
+    context.fillRect(0, 0, size, size);
+    for (let i = 0; i < 26; i++) {
+      const cx = random() * size;
+      const cy = random() * size;
+      const rx = 18 + random() * 60;
+      const ry = rx * (0.35 + random() * 0.5);
+      const tone = 118 + Math.floor(random() * 40);
+      const gradient = context.createRadialGradient(cx, cy, 0, cx, cy, Math.max(rx, ry));
+      gradient.addColorStop(0, `rgba(${tone},${tone + 2},${tone + 4},${0.10 + random() * 0.16})`);
+      gradient.addColorStop(1, 'rgba(109,112,114,0)');
+      context.fillStyle = gradient;
+      context.save();
+      context.translate(cx, cy);
+      context.scale(1, ry / rx);
+      context.translate(-cx, -cy);
+      context.beginPath();
+      context.arc(cx, cy, rx, 0, Math.PI * 2);
+      context.fill();
+      context.restore();
+    }
+    for (let i = 0; i < 12; i++) {
+      context.strokeStyle = `rgba(24,25,26,${0.1 + random() * 0.16})`;
+      context.lineWidth = 0.4 + random() * 0.6;
+      context.beginPath();
+      let x = random() * size;
+      let y = random() * size;
+      context.moveTo(x, y);
+      const steps = 4 + Math.floor(random() * 5);
+      for (let step = 0; step < steps; step++) {
+        x += (random() - 0.5) * 90;
+        y += (random() - 0.5) * 60;
+        context.lineTo(x, y);
+      }
+      context.stroke();
+    }
+    speckles(15000, 0.3, 1.3, ['#9a9d9f', '#565a5c', '#86898b', '#b0b2b3', '#45484a'], 0.14, 0.42);
   } else if (family === 'base') {
     context.fillStyle = '#6f7479';
     context.fillRect(0, 0, size, size);
@@ -857,6 +1049,41 @@ function componentSurfaceTexture(family) {
     context.fillRect(0, 0, size, size);
     speckles(2600, 1.5, 5.5, ['#8f7f66', '#c2b49b', '#7a6c56', '#d8cbb3', '#9c8d74'], 0.35, 0.8);
     speckles(9000, 0.4, 1.2, ['#6f6352', '#e0d6c2'], 0.1, 0.35);
+  } else if (family === 'sidewalk-concrete') {
+    const imageData = context.createImageData(size, size);
+    const data = imageData.data;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const broadVariation =
+          Math.sin(Math.PI * 2 * (u * 1.6 + v * 0.7)) * 2.2 +
+          Math.cos(Math.PI * 2 * (v * 1.2 - u * 0.4)) * 1.6;
+        const grain = (random() - 0.5) * 4.5;
+        const value = Math.max(0, Math.min(255, Math.round(213 + broadVariation + grain)));
+        const index = (y * size + x) * 4;
+        data[index] = value;
+        data[index + 1] = Math.min(255, value + 1);
+        data[index + 2] = Math.min(255, value + 2);
+        data[index + 3] = 255;
+      }
+    }
+    context.putImageData(imageData, 0, 0);
+    context.lineCap = 'butt';
+    [0, size / 2, size].forEach(position => {
+      context.strokeStyle = 'rgba(255,255,255,0.28)';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.moveTo(position - 1, 0);
+      context.lineTo(position - 1, size);
+      context.stroke();
+      context.strokeStyle = 'rgba(75,77,75,0.2)';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.moveTo(position + 1, 0);
+      context.lineTo(position + 1, size);
+      context.stroke();
+    });
   } else if (family === 'concrete') {
     context.fillStyle = '#d8d7d1';
     context.fillRect(0, 0, size, size);
@@ -871,46 +1098,23 @@ function componentSurfaceTexture(family) {
       context.stroke();
     }
   } else if (family === 'rigid-concrete-pavement') {
-    context.fillStyle = '#aeb1b0';
+    context.fillStyle = '#b9bbb5';
     context.fillRect(0, 0, size, size);
-    speckles(900, 4, 18, ['#9da19f', '#c4c6c3', '#a5a9a7'], 0.035, 0.12);
-    speckles(7200, 0.35, 1.2, ['#858a88', '#d2d4d1', '#9ba09d'], 0.06, 0.2);
-    context.lineWidth = 0.55;
-    for (let y = 1; y < size; y += 5) {
+    speckles(650, 1.2, 5.2, ['#d1d0c8', '#aaa89f', '#c0bdb3', '#a29f96'], 0.08, 0.2);
+    speckles(6200, 0.45, 2.2, ['#8f918b', '#d7d6cf', '#aaa9a1', '#777a75'], 0.1, 0.3);
+    speckles(22000, 0.15, 0.75, ['#cfcfc8', '#9c9d96', '#e6e5de'], 0.08, 0.24);
+    context.lineWidth = 0.45;
+    for (let y = 3; y < size; y += 13) {
       context.strokeStyle = random() > 0.5
-        ? 'rgba(77,81,80,0.075)'
-        : 'rgba(236,237,233,0.09)';
+        ? 'rgba(91,94,89,0.035)'
+        : 'rgba(242,241,235,0.045)';
       context.beginPath();
       context.moveTo(0, y);
       for (let x = 0; x < size; x += 64) {
-        context.lineTo(x + 64, y + (random() - 0.5) * 1.2);
+        context.lineTo(x + 64, y + (random() - 0.5) * 2);
       }
       context.stroke();
     }
-    context.strokeStyle = 'rgba(57,61,60,0.42)';
-    context.lineWidth = 1.2;
-    context.beginPath();
-    context.moveTo(0, 0);
-    context.lineTo(0, size);
-    context.moveTo(size, 0);
-    context.lineTo(size, size);
-    context.moveTo(0, 0);
-    context.lineTo(size, 0);
-    context.moveTo(0, size);
-    context.lineTo(size, size);
-    context.stroke();
-    context.strokeStyle = 'rgba(235,236,232,0.24)';
-    context.lineWidth = 0.7;
-    context.beginPath();
-    context.moveTo(2, 0);
-    context.lineTo(2, size);
-    context.moveTo(size - 2, 0);
-    context.lineTo(size - 2, size);
-    context.moveTo(0, 2);
-    context.lineTo(size, 2);
-    context.moveTo(0, size - 2);
-    context.lineTo(size, size - 2);
-    context.stroke();
   } else if (family === 'ceramic') {
     context.fillStyle = '#aaa69c';
     context.fillRect(0, 0, size, size);
@@ -1147,7 +1351,6 @@ function componentSurfaceTexture(family) {
   texture.wrapT = THREE.RepeatWrapping;
   texture.anisotropy = 8;
   texture.colorSpace = THREE.SRGBColorSpace;
-  if (family === 'rigid-concrete-pavement') texture.repeat.set(0.5, 0.5);
   componentTextures.set(family, texture);
   return texture;
 }
@@ -1223,6 +1426,35 @@ function waterNormalTexture(layer = 1) {
   return texture;
 }
 
+function flowingWaterNormalTexture(layer) {
+  const key = `flowing-water-normal-${layer}`;
+  if (componentBumpTextures.has(key)) return componentBumpTextures.get(key);
+  const texture = waterNormalTexture(layer).clone();
+  texture.needsUpdate = true;
+  componentBumpTextures.set(key, texture);
+  return texture;
+}
+
+export function updateFlowingWater(deltaSeconds) {
+  if (!Number.isFinite(deltaSeconds) || deltaSeconds < 0) {
+    throw new RangeError('El tiempo de actualización del agua debe ser un número no negativo.');
+  }
+  if (deltaSeconds === 0) return;
+
+  const surface = componentTextures.get('flowing-water');
+  if (surface) surface.offset.x = (surface.offset.x + deltaSeconds * 0.12) % 1;
+  const firstWave = componentBumpTextures.get('flowing-water-normal-1');
+  if (firstWave) {
+    firstWave.offset.x = (firstWave.offset.x + deltaSeconds * 0.09) % 1;
+    firstWave.offset.y = (firstWave.offset.y + deltaSeconds * 0.025) % 1;
+  }
+  const secondWave = componentBumpTextures.get('flowing-water-normal-2');
+  if (secondWave) {
+    secondWave.offset.x = (secondWave.offset.x - deltaSeconds * 0.065 + 1) % 1;
+    secondWave.offset.y = (secondWave.offset.y + deltaSeconds * 0.04) % 1;
+  }
+}
+
 function waterRoughnessTexture() {
   const key = 'water-roughness';
   if (componentBumpTextures.has(key)) return componentBumpTextures.get(key);
@@ -1260,23 +1492,104 @@ function waterRoughnessTexture() {
   return texture;
 }
 
+const componentRoughnessProfiles = {
+  asphalt: { lo: 0.8, hi: 0.98, polish: 0.55 },
+  'asphalt-new': { lo: 0.86, hi: 0.97, polish: 0.25 },
+  'asphalt-weathered': { lo: 0.82, hi: 1, polish: 0.4 },
+  'asphalt-floor': { lo: 0.85, hi: 0.97, polish: 0.3 },
+  'asphalt-snow': { lo: 0.9, hi: 1, polish: 0.1 },
+  concrete: { lo: 0.76, hi: 0.95, polish: 0.3 },
+  'sidewalk-concrete': { lo: 0.88, hi: 0.95, polish: 0.14 },
+  'rigid-concrete-pavement': { lo: 0.78, hi: 0.96, polish: 0.25 },
+  'concrete-pavement': { lo: 0.78, hi: 0.95, polish: 0.28 },
+  'concrete-pavers': { lo: 0.76, hi: 0.94, polish: 0.24 },
+  cobblestone: { lo: 0.82, hi: 0.98, polish: 0.18 },
+  'brick-pavement': { lo: 0.82, hi: 0.96, polish: 0.12 },
+  ceramic: { lo: 0.68, hi: 0.9, polish: 0.35 },
+  solado: { lo: 0.8, hi: 0.95, polish: 0.25 },
+  stucco: { lo: 0.8, hi: 0.95, polish: 0.15 },
+  plaster: { lo: 0.82, hi: 0.96, polish: 0.12 },
+  grass: { lo: 0.93, hi: 1, polish: 0 },
+  'grass-dense': { lo: 0.93, hi: 1, polish: 0 },
+  'grass-dry': { lo: 0.92, hi: 1, polish: 0 },
+  'grass-short': { lo: 0.94, hi: 1, polish: 0 },
+  'natural-ground': { lo: 0.9, hi: 1, polish: 0.05 },
+  earth: { lo: 0.9, hi: 1, polish: 0.05 },
+  'borrow-earth': { lo: 0.9, hi: 1, polish: 0.05 },
+  'black-earth': { lo: 0.9, hi: 1, polish: 0.05 },
+  'red-earth': { lo: 0.9, hi: 1, polish: 0.05 },
+  'red-soil': { lo: 0.9, hi: 1, polish: 0.05 },
+  'farm-soil': { lo: 0.9, hi: 1, polish: 0.05 },
+  'natural-soil': { lo: 0.9, hi: 1, polish: 0.05 },
+  base: { lo: 0.88, hi: 1, polish: 0.08 },
+  subbase: { lo: 0.88, hi: 1, polish: 0.08 },
+  subgrade: { lo: 0.9, hi: 1, polish: 0.05 },
+  aggregate: { lo: 0.88, hi: 1, polish: 0.08 },
+  'compacted-gravel': { lo: 0.88, hi: 1, polish: 0.08 },
+  'river-gravel': { lo: 0.88, hi: 1, polish: 0.08 },
+  'sandy-gravel': { lo: 0.9, hi: 1, polish: 0.06 },
+  'sandy-gravel-2': { lo: 0.9, hi: 1, polish: 0.06 },
+  sand: { lo: 0.92, hi: 1, polish: 0.03 },
+  'coast-sand': { lo: 0.92, hi: 1, polish: 0.03 },
+  afirmado: { lo: 0.9, hi: 1, polish: 0.05 },
+  rock: { lo: 0.86, hi: 1, polish: 0.1 },
+  riprap: { lo: 0.88, hi: 0.99, polish: 0.04 },
+  'gabion-cage': { lo: 0.94, hi: 1, polish: 0.02 },
+  'rocks-ground': { lo: 0.92, hi: 1, polish: 0.04 },
+  'gray-rocks': { lo: 0.92, hi: 1, polish: 0.03 },
+  wood: { lo: 0.74, hi: 0.95, polish: 0.15 },
+  'bamboo-wood': { lo: 0.74, hi: 0.95, polish: 0.15 },
+  'wooden-floor': { lo: 0.74, hi: 0.95, polish: 0.15 },
+  bark: { lo: 0.85, hi: 1, polish: 0.05 },
+  brick: { lo: 0.82, hi: 0.96, polish: 0.1 },
+  'pool-mosaic': { lo: 0.66, hi: 0.9, polish: 0.35 },
+  'blue-metal': { lo: 0.5, hi: 0.85, polish: 0.3 },
+  'metal-plate': { lo: 0.45, hi: 0.8, polish: 0.3 },
+  'rusty-metal': { lo: 0.6, hi: 0.92, polish: 0.15 },
+  'rusty-metal-grate': { lo: 0.6, hi: 0.92, polish: 0.15 },
+  'green-rust-metal': { lo: 0.6, hi: 0.92, polish: 0.15 },
+  snow: { lo: 0.9, hi: 1, polish: 0.05 },
+  'snow-floor': { lo: 0.9, hi: 1, polish: 0.05 },
+  'moon-dusted': { lo: 0.95, hi: 1, polish: 0.02 },
+  'moon-flat': { lo: 0.95, hi: 1, polish: 0.02 }
+};
+
 function componentRoughnessTexture(family) {
-  if (family === 'water') return waterRoughnessTexture();
+  if (family === 'water' || family === 'flowing-water') return waterRoughnessTexture();
   if (componentRoughnessTextures.has(family)) return componentRoughnessTextures.get(family);
 
   const size = 256;
   const data = new Uint8Array(size * size * 4);
   const random = textureRandom((componentTextureSeeds[family] || 97) + 2000);
+  const profile = componentRoughnessProfiles[family] || { lo: 0.8, hi: 1, polish: 0.15 };
+  const range = profile.hi - profile.lo;
+  const phaseA = random() * Math.PI * 2;
+  const phaseB = random() * Math.PI * 2;
+  const phaseC = random() * Math.PI * 2;
+  const freqA = 2 + Math.floor(random() * 3);
+  const freqB = 3 + Math.floor(random() * 4);
+  const freqC = 5 + Math.floor(random() * 5);
+  const smooth = (edge0, edge1, x) => {
+    const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
   for (let y = 0; y < size; y++) {
+    const v = y / size;
     for (let x = 0; x < size; x++) {
-      const broadVariation = 0.5
-        + 0.25 * Math.sin((x / size) * Math.PI * 8 + (y / size) * Math.PI * 3)
-        + 0.25 * Math.cos((x / size) * Math.PI * 5 - (y / size) * Math.PI * 7);
-      const roughness = THREE.MathUtils.clamp(
-        0.78 + broadVariation * 0.14 + random() * 0.08,
-        0.78,
-        1
-      );
+      const u = x / size;
+      const field =
+        Math.sin(u * Math.PI * 2 * freqA + phaseA) *
+        Math.cos(v * Math.PI * 2 * freqB + phaseB) *
+        Math.sin((u * 0.7 + v * 1.3) * Math.PI * 2 * freqC + phaseC);
+      const blotch = field * 0.5 + 0.5;
+      const grain = random();
+      let t = blotch * 0.7 + grain * 0.3;
+      if (profile.polish > 0) {
+        const mask = smooth(0.55, 0.85, blotch);
+        t *= 1 - profile.polish * mask;
+      }
+      t = THREE.MathUtils.clamp(t + (grain - 0.5) * 0.1, 0, 1);
+      const roughness = profile.lo + t * range;
       const value = Math.round(roughness * 255);
       const index = (y * size + x) * 4;
       data[index] = value;
@@ -1294,7 +1607,6 @@ function componentRoughnessTexture(family) {
   texture.generateMipmaps = true;
   texture.anisotropy = 8;
   texture.colorSpace = THREE.NoColorSpace;
-  if (family === 'rigid-concrete-pavement') texture.repeat.set(0.5, 0.5);
   texture.needsUpdate = true;
   componentRoughnessTextures.set(family, texture);
   return texture;
@@ -1302,21 +1614,31 @@ function componentRoughnessTexture(family) {
 
 function componentBumpTexture(family) {
   if (componentBumpTextures.has(family)) return componentBumpTextures.get(family);
+  if (typeof document === 'undefined') {
+    componentBumpTextures.set(family, headlessTexture());
+    return componentBumpTextures.get(family);
+  }
 
-  const size = 256;
+  const size = family === 'gabion-cage' ? 512 : 256;
+  const height = family === 'gabion-cage' ? 256 : size;
   const canvas = document.createElement('canvas');
   canvas.width = size;
-  canvas.height = size;
+  canvas.height = height;
   const context = canvas.getContext('2d');
   if (!context) throw new Error('No se pudo crear el relieve del componente.');
   const random = textureRandom((componentTextureSeeds[family] || 97) + 1000);
   context.fillStyle = '#808080';
-  context.fillRect(0, 0, size, size);
+  context.fillRect(0, 0, size, height);
 
   const config = {
     asphalt: { count: 12000, min: 0.4, max: 1.6, contrast: 70, alpha: [0.15, 0.5] },
     'asphalt-new': { count: 9000, min: 0.25, max: 1.1, contrast: 55, alpha: [0.08, 0.28] },
-    'asphalt-weathered': { count: 12000, min: 0.4, max: 1.6, contrast: 70, alpha: [0.15, 0.5] },
+    'asphalt-weathered': { count: 7000, min: 0.35, max: 1.1, contrast: 38, alpha: [0.08, 0.24] },
+    'rigid-concrete-pavement': { count: 6500, min: 0.35, max: 1.1, contrast: 48, alpha: [0.1, 0.32] },
+    'concrete-pavement': { count: 6200, min: 0.4, max: 1.2, contrast: 52, alpha: [0.1, 0.34] },
+    'concrete-pavers': { count: 4800, min: 0.5, max: 1.5, contrast: 68, alpha: [0.12, 0.38] },
+    cobblestone: { count: 5200, min: 0.6, max: 2.2, contrast: 82, alpha: [0.16, 0.48] },
+    'brick-pavement': { count: 5000, min: 0.5, max: 2, contrast: 78, alpha: [0.14, 0.44] },
     base: { count: 3600, min: 1.0, max: 3.6, contrast: 95, alpha: [0.22, 0.65] },
     subbase: { count: 3200, min: 1.2, max: 4.2, contrast: 100, alpha: [0.22, 0.65] },
     subgrade: { count: 4200, min: 0.8, max: 3.2, contrast: 85, alpha: [0.18, 0.52] },
@@ -1327,6 +1649,7 @@ function componentBumpTexture(family) {
     sand: { count: 1800, min: 0.5, max: 2, contrast: 56, alpha: [0.12, 0.38] },
     'natural-soil': { count: 4200, min: 0.8, max: 3.2, contrast: 85, alpha: [0.18, 0.52] },
     concrete: { count: 6000, min: 0.4, max: 1.2, contrast: 50, alpha: [0.12, 0.32] },
+    'sidewalk-concrete': { count: 1800, min: 0.2, max: 0.7, contrast: 12, alpha: [0.03, 0.09] },
     ceramic: { count: 1800, min: 0.4, max: 1.2, contrast: 38, alpha: [0.08, 0.22] },
     solado: { count: 7000, min: 0.5, max: 1.6, contrast: 75, alpha: [0.16, 0.42] },
     earth: { count: 4000, min: 0.8, max: 3.5, contrast: 90, alpha: [0.15, 0.5] },
@@ -1338,6 +1661,10 @@ function componentBumpTexture(family) {
     'pool-mosaic': { count: 1800, min: 0.4, max: 1.1, contrast: 42, alpha: [0.1, 0.28] },
     wood: { count: 5000, min: 0.5, max: 2.8, contrast: 78, alpha: [0.12, 0.34] },
     rock: { count: 2600, min: 1, max: 5, contrast: 120, alpha: [0.2, 0.6] },
+    riprap: { count: 1800, min: 1.6, max: 6, contrast: 48, alpha: [0.08, 0.2] },
+    'gabion-cage': { count: 9000, min: 0.6, max: 3.2, contrast: 88, alpha: [0.16, 0.5] },
+    'gray-rocks': { count: 5200, min: 1.5, max: 7, contrast: 115, alpha: [0.2, 0.58] },
+    'rocks-ground': { count: 6200, min: 1, max: 5.5, contrast: 110, alpha: [0.2, 0.56] },
     grass: { count: 7000, min: 0.6, max: 1.6, contrast: 50, alpha: [0.1, 0.35] },
     'grass-dense': { count: 9800, min: 0.4, max: 1.4, contrast: 58, alpha: [0.12, 0.38] },
     'grass-dry': { count: 6500, min: 0.8, max: 2.5, contrast: 68, alpha: [0.16, 0.46] },
@@ -1350,10 +1677,19 @@ function componentBumpTexture(family) {
     const value = Math.max(0, Math.min(255, 128 + (random() - 0.5) * config.contrast));
     context.fillStyle = `rgba(${value},${value},${value},${config.alpha[0] + random() * (config.alpha[1] - config.alpha[0])})`;
     const radius = config.min + random() * (config.max - config.min);
-    context.beginPath();
-    context.ellipse(random() * size, random() * size, radius, radius * (0.5 + random()), random() * Math.PI, 0, Math.PI * 2);
-    context.fill();
+    if (['gabion-cage', 'gray-rocks', 'rocks-ground', 'riprap'].includes(family)) {
+      const x = random() * size;
+      const y = random() * height;
+      context.beginPath();
+      context.ellipse(x, y, radius, radius * (0.5 + random()), random() * Math.PI, 0, Math.PI * 2);
+      context.fill();
+    } else {
+      context.beginPath();
+      context.ellipse(random() * size, random() * height, radius, radius * (0.5 + random()), random() * Math.PI, 0, Math.PI * 2);
+      context.fill();
+    }
   }
+  if (family === 'gabion-cage') drawGabionMesh(context, size, height);
   if (family === 'rock') {
     for (let y = 0; y < size; y += 16 + random() * 22) {
       const value = random() > 0.5 ? 205 : 60;
@@ -1379,19 +1715,6 @@ function componentBumpTexture(family) {
         context.stroke();
       }
     }
-  } else if (family === 'rigid-concrete-pavement') {
-    context.strokeStyle = '#686868';
-    context.lineWidth = 1.3;
-    context.beginPath();
-    context.moveTo(0, 0);
-    context.lineTo(0, size);
-    context.moveTo(size, 0);
-    context.lineTo(size, size);
-    context.moveTo(0, 0);
-    context.lineTo(size, 0);
-    context.moveTo(0, size);
-    context.lineTo(size, size);
-    context.stroke();
   } else if (family === 'wood') {
     context.strokeStyle = 'rgba(48,35,25,0.28)';
     context.lineWidth = 2;
@@ -1409,12 +1732,95 @@ function componentBumpTexture(family) {
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.anisotropy = 8;
-  if (family === 'rigid-concrete-pavement') texture.repeat.set(0.5, 0.5);
   componentBumpTextures.set(family, texture);
   return texture;
 }
 
+const componentNormalTextures = new Map();
+
+function componentNormalTexture(family) {
+  if (componentNormalTextures.has(family)) return componentNormalTextures.get(family);
+  const fallback = () => {
+    const texture = headlessTexture();
+    componentNormalTextures.set(family, texture);
+    return texture;
+  };
+  if (typeof document === 'undefined') return fallback();
+
+  const bump = componentBumpTexture(family);
+  const source = bump?.image;
+  if (!source || typeof source.width !== 'number' || typeof document.createElement !== 'function') {
+    return fallback();
+  }
+
+  const size = source.width;
+  const height = source.height || size;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context || typeof context.drawImage !== 'function' || typeof context.getImageData !== 'function') {
+    return fallback();
+  }
+  context.drawImage(source, 0, 0);
+  const pixels = context.getImageData(0, 0, size, height).data;
+
+  const data = new Uint8Array(size * height * 4);
+  const strength = 2.2;
+  const heightAt = (x, y) => {
+    const wrappedX = (x + size) % size;
+    const wrappedY = (y + height) % height;
+    const index = (wrappedY * size + wrappedX) * 4;
+    return (pixels[index] + pixels[index + 1] + pixels[index + 2]) / 765;
+  };
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = heightAt(x + 1, y) - heightAt(x - 1, y);
+      const dy = heightAt(x, y + 1) - heightAt(x, y - 1);
+      const nx = -dx * strength;
+      const ny = dy * strength;
+      const nz = 1;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+      const index = (y * size + x) * 4;
+      data[index] = Math.round((nx * invLen * 0.5 + 0.5) * 255);
+      data[index + 1] = Math.round((ny * invLen * 0.5 + 0.5) * 255);
+      data[index + 2] = Math.round((nz * invLen * 0.5 + 0.5) * 255);
+      data[index + 3] = 255;
+    }
+  }
+
+  const texture = new THREE.DataTexture(data, size, height, THREE.RGBAFormat);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = 8;
+  texture.colorSpace = THREE.NoColorSpace;
+  texture.needsUpdate = true;
+  componentNormalTextures.set(family, texture);
+  return texture;
+}
+
+function componentNormalScale(family) {
+  if (family === 'sidewalk-concrete') return 0.12;
+  if (family === 'riprap') return 0.24;
+  if (/gabion/.test(family)) return 0.5;
+  if (/metal|grate/.test(family)) return 0.3;
+  if (/concrete|ceramic|stucco|plaster|solado|mosaic|tile/.test(family)) return 0.38;
+  if (/rock|cliff|stone-wall|boulder/.test(family)) return 0.7;
+  if (/grass|earth|soil|ground|slope|terrain/.test(family)) return 0.55;
+  if (/wood|bark/.test(family)) return 0.5;
+  if (family === 'asphalt-weathered') return 0.22;
+  if (/asphalt/.test(family)) return 0.5;
+  return 0.5;
+}
+
 function componentTextureFamily(style) {
+  if (style.materialKey) {
+    const preset = corridorMaterialPresets.find(item => item.key === style.materialKey);
+    if (preset?.textureFamily) return preset.textureFamily;
+  }
   if (style.key === 'wall') return null;
   if (style.key === 'water') return 'water';
   if (style.key === 'solado') return 'solado';
@@ -1453,11 +1859,21 @@ const waterMaterialProperties = {
   physical: { clearcoat: 1, clearcoatRoughness: 0.025, ior: 1.333, envMapIntensity: 2.35 }
 };
 
+const flowingWaterMaterialProperties = {
+  color: 0xffffff,
+  textureFamily: 'flowing-water',
+  roughness: 0.075,
+  bumpScale: 0.018,
+  transparent: true,
+  opacity: 0.86,
+  physical: { clearcoat: 1, clearcoatRoughness: 0.035, ior: 1.333, envMapIntensity: 1.8 }
+};
+
 export const corridorMaterialPresets = [
   { key: 'original', label: 'Original', color: 0x8b949e },
   { key: 'asphalt', label: 'Asfalto', color: 0x292d30, textureFamily: 'asphalt', roughness: 0.88, bumpScale: 0.015 },
   { key: 'asphalt-new', label: 'Asfalto nuevo', color: 0x1f2224, textureFamily: 'asphalt-new', roughness: 0.72, bumpScale: 0.008 },
-  { key: 'asphalt-weathered', label: 'Asfalto envejecido', color: 0x292d30, textureFamily: 'asphalt-weathered', roughness: 0.94, bumpScale: 0.012 },
+  { key: 'asphalt-weathered', label: 'Asfalto envejecido', color: 0x292d30, textureFamily: 'asphalt-weathered', roughness: 0.94, bumpScale: 0.008 },
   { key: 'asphalt-floor', label: 'Asfalto industrial', color: 0x34383a, textureFamily: 'asphalt-floor', roughness: 0.82, bumpScale: 0.014 },
   { key: 'asphalt-snow', label: 'Asfalto nevado', color: 0x5f6567, textureFamily: 'asphalt-snow', roughness: 0.9, bumpScale: 0.015 },
   { key: 'concrete', label: 'Concreto', color: 0xb8b5aa, textureFamily: 'concrete', roughness: 0.82, bumpScale: 0.012 },
@@ -1472,8 +1888,8 @@ export const corridorMaterialPresets = [
   { key: 'ceramic', label: 'Cerámica', color: 0xd8d4ca, textureFamily: 'ceramic', roughness: 0.3, bumpScale: 0.01, physical: { clearcoat: 0.45, clearcoatRoughness: 0.22 } },
   { key: 'glazing', label: 'Acristalamiento', color: 0x9ecbd8, roughness: 0.08, transparent: true, opacity: 0.3, physical: { transmission: 0.55, ior: 1.52, thickness: 0.08, clearcoat: 0.9 } },
   { key: 'gabion-mesh', label: 'Malla galvanizada de gavión', color: 0x89969d, roughness: 0.46, metalness: 0.76 },
-  { key: 'gabion-cage', label: 'Gavión: piedra y malla visible', color: 0xffffff, textureFamily: 'gabion-cage', roughness: 0.94, bumpScale: 0.035 },
-  { key: 'gabion-rock', label: 'Piedra para gaviones', color: 0x777970, textureFamily: 'rock-01', roughness: 0.98, bumpScale: 0.055 },
+  { key: 'gabion-cage', label: 'Gavión: piedra y malla visible', color: 0xffffff, textureFamily: 'gabion-cage', roughness: 0.96, bumpScale: 0.035 },
+  { key: 'gabion-rock', label: 'Piedra para gaviones', color: 0x777970, textureFamily: 'gray-rocks', roughness: 0.98, bumpScale: 0.055 },
   { key: 'masonry', label: 'Mampostería', color: 0xa34b39, textureFamily: 'brick', roughness: 0.9, bumpScale: 0.03 },
   { key: 'metal', label: 'Metal', color: 0x87939b, roughness: 0.32, metalness: 0.88, physical: { envMapIntensity: 1.2 } },
   { key: 'metallic-paint', label: 'Pintura metálica', color: 0x718493, roughness: 0.24, metalness: 0.62, physical: { clearcoat: 0.85, clearcoatRoughness: 0.16 } },
@@ -1483,6 +1899,7 @@ export const corridorMaterialPresets = [
   { key: 'stone', label: 'Piedra', color: 0x9a8463, textureFamily: 'rock', roughness: 0.92, bumpScale: 0.04 },
   { key: 'cobblestone', label: 'Adoquín / Empedrado', color: 0x77756d, textureFamily: 'cobblestone', roughness: 0.9, bumpScale: 0.045 },
   { key: 'concrete-pavers', label: 'Adoquín de concreto', color: 0xaaa9a2, textureFamily: 'concrete-pavers', roughness: 0.84, bumpScale: 0.032 },
+  { key: 'sidewalk-pavers', label: 'Vereda adoquinada', color: 0xb5b2a8, textureFamily: 'concrete-pavers', roughness: 0.88, bumpScale: 0.026 },
   { key: 'brick-pavement', label: 'Adoquín / Emboquillado', color: 0x9f5a43, textureFamily: 'brick-pavement', roughness: 0.88, bumpScale: 0.035 },
   { key: 'stone-wall', label: 'Piedra de muro', color: 0x918575, textureFamily: 'stone-wall', roughness: 0.92, bumpScale: 0.05 },
   { key: 'concrete-pavement', label: 'Pavimento semirrígido', color: 0xa9aaa4, textureFamily: 'concrete-pavement', roughness: 0.86, bumpScale: 0.012 },
@@ -1491,6 +1908,7 @@ export const corridorMaterialPresets = [
   { key: 'wall-paint', label: 'Pintura de muro', color: 0xd5cfbf, roughness: 0.91 },
   { key: 'water', label: 'Agua', ...waterMaterialProperties },
   { key: 'water-style', label: 'Estilo Agua', ...waterMaterialProperties },
+  { key: 'flowing-water', label: 'Agua en movimiento', ...flowingWaterMaterialProperties },
   { key: 'wood', label: 'Madera', color: 0x9b6b42, textureFamily: 'wood', roughness: 0.72, bumpScale: 0.025 },
   { key: 'bamboo-wood', label: 'Bambú laminado', color: 0xc2a875, textureFamily: 'bamboo-wood', roughness: 0.68, bumpScale: 0.018 },
   { key: 'rosewood', label: 'Madera de palo de rosa', color: 0x70412f, textureFamily: 'rosewood', roughness: 0.68, bumpScale: 0.022 },
@@ -1549,7 +1967,7 @@ export const corridorMaterialPresets = [
   { key: 'shell-gravel', label: 'Piso con conchas marinas', color: 0xb8ad9a, textureFamily: 'shell-gravel', roughness: 0.94, bumpScale: 0.026 },
   { key: 'snow-floor', label: 'Nieve compactada', color: 0xe2e6e6, textureFamily: 'snow-floor', roughness: 0.92, bumpScale: 0.018 },
   { key: 'cliff-rock', label: 'Roca de acantilado', color: 0x817768, textureFamily: 'cliff-rock', roughness: 0.96, bumpScale: 0.05 },
-  { key: 'riprap', label: 'Enrocado de protección', color: 0x777970, textureFamily: 'rocks-ground', roughness: 0.98, bumpScale: 0.06 },
+  { key: 'riprap', label: 'Enrocado de protección', color: 0x777970, textureFamily: 'riprap', roughness: 0.96, bumpScale: 0.025 },
   { key: 'gray-rocks', label: 'Rocas grises', color: 0x777970, textureFamily: 'gray-rocks', roughness: 0.96, bumpScale: 0.05 },
   { key: 'rock-01', label: 'Roca tipo 1', color: 0x7b7971, textureFamily: 'rock-01', roughness: 0.96, bumpScale: 0.05 },
   { key: 'rocks-ground', label: 'Terreno rocoso', color: 0x817b70, textureFamily: 'rocks-ground', roughness: 0.97, bumpScale: 0.052 },
@@ -1570,7 +1988,14 @@ export const corridorMaterialPresets = [
   { key: 'moon-flat', label: 'Terreno lunar plano', color: 0x85857e, textureFamily: 'moon-flat', roughness: 0.98, bumpScale: 0.018 },
   { key: 'defense-wall', label: 'Muro defensivo', color: 0x77776f, textureFamily: 'defense-wall', roughness: 0.94, bumpScale: 0.04 },
   { key: 'farm-soil', label: 'Suelo agrícola', color: 0x775840, textureFamily: 'farm-soil', roughness: 0.96, bumpScale: 0.034 },
-  { key: 'rock', label: 'Roca', color: 0x9a8463, textureFamily: 'rock', roughness: 0.92, bumpScale: 0.04 }
+  { key: 'rock', label: 'Roca', color: 0x9a8463, textureFamily: 'rock', roughness: 0.92, bumpScale: 0.04 },
+  { key: 'cyclopean-concrete', label: 'Concreto ciclópeo', color: 0x9a958c, textureFamily: 'concrete-rock', roughness: 0.96, bumpScale: 0.03 },
+  { key: 'sidewalk-concrete', label: 'Vereda de concreto', color: 0xb5b2a8, textureFamily: 'sidewalk-concrete', roughness: 0.9, bumpScale: 0.01 },
+  { key: 'embankment', label: 'Terraplén', color: 0x96704e, textureFamily: 'earth', roughness: 0.97, bumpScale: 0.035 },
+  { key: 'cut-material', label: 'Material de corte', color: 0x8a5a3c, textureFamily: 'red-earth', roughness: 0.97, bumpScale: 0.035 },
+  { key: 'soil-cement', label: 'Suelo-cemento', color: 0xa89f8d, textureFamily: 'concrete-stone', roughness: 0.9, bumpScale: 0.026 },
+  { key: 'stabilized-soil', label: 'Suelo estabilizado', color: 0x8f7d5f, textureFamily: 'afirmado', roughness: 0.95, bumpScale: 0.028 },
+  { key: 'crushed-stone', label: 'Piedra chancada', color: 0x9a8f78, textureFamily: 'aggregate', roughness: 0.95, bumpScale: 0.03 }
 ].sort((a, b) => a.label.localeCompare(b.label, 'es', { sensitivity: 'base' }));
 
 const corridorOriginalMaterials = new WeakMap();
@@ -1583,7 +2008,8 @@ function disposeComponentMaterial(material) {
 export function applyCorridorMaterialPreset(mesh, presetKey) {
   const preset = corridorMaterialPresets.find(item => item.key === presetKey);
   if (!preset) throw new Error(`Material de corredor desconocido: ${presetKey}`);
-  const isWaterPreset = presetKey === 'water' || presetKey === 'water-style';
+  const isFlowingWaterPreset = presetKey === 'flowing-water';
+  const isWaterPreset = presetKey === 'water' || presetKey === 'water-style' || isFlowingWaterPreset;
   const isWater2 = mesh.isWater === true || mesh.userData.water2 === true;
   if (!corridorOriginalMaterials.has(mesh)) corridorOriginalMaterials.set(mesh, mesh.material);
   const original = corridorOriginalMaterials.get(mesh);
@@ -1600,7 +2026,7 @@ export function applyCorridorMaterialPreset(mesh, presetKey) {
     return;
   }
 
-  if (isWater2) {
+  if (isWater2 && (!isFlowingWaterPreset || mesh.isWater === true)) {
     if (mesh.material !== original) disposeComponentMaterial(mesh.material);
     mesh.material = original;
     const waterColor = original.uniforms?.color?.value ||
@@ -1635,20 +2061,31 @@ export function applyCorridorMaterialPreset(mesh, presetKey) {
     const isWater = isWaterPreset;
     const texture = preset.textureFamily ? componentSurfaceTexture(preset.textureFamily) : null;
     const bumpMap = preset.textureFamily && !isWater ? componentBumpTexture(preset.textureFamily) : null;
+    const useNormalMap = Boolean(preset.textureFamily) && preset.textureFamily !== 'water' && !isWater;
+    const normalScale = useNormalMap ? componentNormalScale(preset.textureFamily) : 0;
     const options = {
       ...materialOptions,
       color: texture ? 0xffffff : preset.color,
       map: texture,
       bumpMap,
       bumpScale: preset.bumpScale || 0,
+      normalMap: useNormalMap ? componentNormalTexture(preset.textureFamily) : null,
+      normalScale: useNormalMap ? new THREE.Vector2(normalScale, normalScale) : new THREE.Vector2(1, 1),
       roughness: preset.roughness,
       roughnessMap: preset.textureFamily ? componentRoughnessTexture(preset.textureFamily) : null,
       metalness: preset.metalness || 0,
+      vertexColors: isFlowingWaterPreset && isWater2
+        ? Boolean(mesh.geometry.getAttribute('color'))
+        : sourceMaterial.vertexColors,
       side: THREE.DoubleSide,
       ...(isWater ? {
-        normalMap: waterNormalTexture(1),
+        normalMap: isFlowingWaterPreset
+          ? flowingWaterNormalTexture(1)
+          : waterNormalTexture(1),
         normalScale: new THREE.Vector2(0.95, 0.95),
-        clearcoatNormalMap: waterNormalTexture(2),
+        clearcoatNormalMap: isFlowingWaterPreset
+          ? flowingWaterNormalTexture(2)
+          : waterNormalTexture(2),
         clearcoatNormalScale: new THREE.Vector2(0.75, 0.75)
       } : {})
     };
@@ -1662,6 +2099,53 @@ export function applyCorridorMaterialPreset(mesh, presetKey) {
   mesh.userData.materialPreset = presetKey;
 }
 
+export function applyCorridorComponentScales(mesh, textureScale, geometryScale) {
+  if (!mesh?.geometry) {
+    throw new TypeError('El componente del corredor no tiene geometría escalable.');
+  }
+  if (![textureScale, geometryScale].every(value =>
+    Number.isFinite(value) && value > 0
+  )) {
+    throw new RangeError('Las escalas del componente deben ser números positivos.');
+  }
+
+  const geometry = mesh.geometry;
+  const previousTextureScale = mesh.userData.corridorTextureScale || 1;
+  const previousGeometryScale = mesh.userData.corridorGeometryScale || 1;
+  if (Math.abs(textureScale - previousTextureScale) > 1e-8) {
+    const uv = geometry.getAttribute('uv');
+    if (uv) {
+      const ratio = textureScale / previousTextureScale;
+      for (let index = 0; index < uv.count; index++) {
+        uv.setXY(index, uv.getX(index) * ratio, uv.getY(index) * ratio);
+      }
+      uv.needsUpdate = true;
+    }
+    mesh.userData.corridorTextureScale = textureScale;
+  }
+
+  if (Math.abs(geometryScale - previousGeometryScale) > 1e-8) {
+    const position = geometry.getAttribute('position');
+    if (position) {
+      geometry.computeBoundingBox();
+      const center = geometry.boundingBox.getCenter(new THREE.Vector3());
+      const ratio = geometryScale / previousGeometryScale;
+      for (let index = 0; index < position.count; index++) {
+        position.setXYZ(
+          index,
+          center.x + (position.getX(index) - center.x) * ratio,
+          center.y + (position.getY(index) - center.y) * ratio,
+          center.z + (position.getZ(index) - center.z) * ratio
+        );
+      }
+      position.needsUpdate = true;
+      geometry.computeBoundingBox();
+      geometry.computeBoundingSphere();
+    }
+    mesh.userData.corridorGeometryScale = geometryScale;
+  }
+}
+
 export function resetCorridorComponentMaterial(mesh) {
   if (!corridorOriginalMaterials.has(mesh)) return;
   const original = corridorOriginalMaterials.get(mesh);
@@ -1673,6 +2157,12 @@ export function resetCorridorComponentMaterial(mesh) {
 
 function componentTileSize(textureFamily, style) {
   if (style.key === 'wall') return WALL_PANEL_LENGTH_METERS;
+  if (['gabion-cage', 'gabion-rock'].includes(style.key) ||
+      ['gabion-cage', 'gabion-rock'].includes(style.materialKey)) return 2.5;
+  if (textureFamily === 'riprap' || style.key === 'riprap' ||
+      style.materialKey === 'riprap') return 9;
+  if (textureFamily === 'flowing-water') return 2.4;
+  if (textureFamily === 'sidewalk-concrete') return 3.0;
   if (textureFamily === 'water') return 7;
   if (['base', 'subbase', 'subgrade', 'aggregate', 'compacted-gravel', 'river-gravel', 'sandy-gravel'].includes(textureFamily)) return 1.2;
   if (textureFamily === 'concrete-pavement') return 18.0;
@@ -1681,6 +2171,24 @@ function componentTileSize(textureFamily, style) {
   if (['asphalt', 'asphalt-weathered', 'asphalt-new', 'asphalt-floor', 'asphalt-snow'].includes(textureFamily)) return 2.5;
   if (textureFamily === 'sand') return 4.0;
   return 3.0;
+}
+
+export function rigidPavementJointStations(startStation, endStation, contractionSpacing = 4.5, expansionSpacing = 27) {
+  if (![startStation, endStation, contractionSpacing, expansionSpacing].every(Number.isFinite) ||
+      endStation <= startStation || contractionSpacing < 2 || contractionSpacing > 15 ||
+      expansionSpacing < contractionSpacing || expansionSpacing > 100) {
+    throw new RangeError('Las progresivas y separaciones de juntas del pavimento son inválidas.');
+  }
+  const stations = [];
+  for (let station = startStation + contractionSpacing; station < endStation - 1e-6; station += contractionSpacing) {
+    stations.push({
+      station,
+      type: Math.abs(((station - startStation) / expansionSpacing) - Math.round((station - startStation) / expansionSpacing)) < 1e-6
+        ? 'expansion'
+        : 'contraction'
+    });
+  }
+  return stations;
 }
 
 const waterSurfacePattern = /(?:^|[^a-záéíóúüñ])(?:agua|aguas|water|flow|flowing|flujo|r[ií]o|river|arroyo|quebrada|stream)(?:$|[^a-záéíóúüñ])/i;
@@ -1718,6 +2226,7 @@ const corridorComponentStyles = [
   { key: 'concrete-gravel', label: 'Concreto con grava', pattern: /concreto\s*(?:con\s*)?grava|gravel\s*embedded\s*concrete/i, color: 0x9d9a8e, roughness: 0.94, infraworksColor: '#9d9a8e' },
   { key: 'concrete-rock', label: 'Concreto con roca', pattern: /concreto\s*(?:con\s*)?roca|rock\s*embedded\s*concrete/i, color: 0x85877f, roughness: 0.96, infraworksColor: '#85877f' },
   { key: 'concrete-floor', label: 'Concreto pulido', pattern: /concreto\s*(?:pulido|industrial|de\s*piso)|concrete\s*(?:floor|polished)/i, color: 0xb0aea5, roughness: 0.68, infraworksColor: '#b0aea5' },
+  { key: 'rigid-pavement', label: 'Pavimento rígido de concreto', pattern: /(?:pavimento\s+(?:de\s+)?concreto\s+r[ií]gid[oa]|pavimento\s+r[ií]gid[oa]|rigid\s+(?:plain\s+)?concrete\s+pavement|pcc\s+pavement)/i, color: 0xb9bbb8, roughness: 0.92, infraworksColor: '#b9bbb8' },
   { key: 'concrete-terrazzo', label: 'Terrazzo', pattern: /terrazzo/i, color: 0xbdb8ab, roughness: 0.72, infraworksColor: '#bdb8ab' },
   { key: 'concrete-stone', label: 'Concreto / Piedra natural', pattern: /losas?\s*de\s*concreto|concrete\s*stone|piedra\s*(?:natural|de\s*concreto)/i, color: 0xaaa89f, roughness: 0.84, infraworksColor: '#aaa89f' },
   { key: 'concrete', label: 'Concreto', pattern: /(?:CAPA:\s*)?concreto|concrete/i, color: 0xb5b7b2, roughness: 0.92, infraworksColor: '#a0522d' },
@@ -1729,7 +2238,7 @@ const corridorComponentStyles = [
 // Conjuntos de estilos por tipo de trabajo/escenario
 const workTypeStyles = {
   highway: { // Autopista/Highway estándar
-    include: ['asphalt', 'water', 'base', 'subbase', 'concrete', 'gutter', 'shoulder-edge', 'cut-slope', 'fill-slope', 'ground-removed', 'ground-fill', 'bench', 'subgrade', 'own-material', 'borrow-material', 'wall', 'wall-fill', 'wall-footing', 'wall-coping', 'wall-toe', 'solado'],
+    include: ['asphalt', 'water', 'base', 'subbase', 'concrete', 'rigid-pavement', 'gutter', 'shoulder-edge', 'cut-slope', 'fill-slope', 'ground-removed', 'ground-fill', 'bench', 'subgrade', 'own-material', 'borrow-material', 'wall', 'wall-fill', 'wall-footing', 'wall-coping', 'wall-toe', 'solado'],
     exclude: ['water', 'cut-slope', 'fill-slope']
   },
   rural: { // Carretera Rural
@@ -1737,7 +2246,7 @@ const workTypeStyles = {
     exclude: ['water', 'concrete']
   },
   urban: { // Carretera Urbana
-    include: ['asphalt', 'water', 'concrete', 'base', 'subbase', 'gutter', 'shoulder-edge', 'cut-slope', 'fill-slope', 'bench', 'wall', 'own-material'],
+    include: ['asphalt', 'water', 'concrete', 'rigid-pavement', 'base', 'subbase', 'gutter', 'shoulder-edge', 'cut-slope', 'fill-slope', 'bench', 'wall', 'own-material'],
     exclude: ['cut-slope', 'fill-slope', 'ground-removed']
   },
   construction: { // Zona de Trabajo
@@ -1745,19 +2254,19 @@ const workTypeStyles = {
     exclude: ['asphalt', 'concrete', 'water']
   },
   maintenance: { // Mantenimiento
-    include: ['asphalt', 'concrete', 'ground-fill', 'own-material'],
+    include: ['asphalt', 'concrete', 'rigid-pavement', 'ground-fill', 'own-material'],
     exclude: ['cut-slope', 'fill-slope', 'ground-removed']
   },
   residential: { // Residencial
-    include: ['asphalt', 'concrete', 'ground-fill', 'own-material', 'bench', 'solado'],
+    include: ['asphalt', 'concrete', 'rigid-pavement', 'ground-fill', 'own-material', 'bench', 'solado'],
     exclude: ['cut-slope', 'fill-slope', 'ground-removed', 'borrow-material']
   },
   industrial: { // Industrial
-    include: ['asphalt', 'concrete', 'ground-fill', 'own-material', 'borrow-material', 'wall'],
+    include: ['asphalt', 'concrete', 'rigid-pavement', 'ground-fill', 'own-material', 'borrow-material', 'wall'],
     exclude: ['cut-slope', 'fill-slope', 'ground-removed', 'bench', 'shoulder-edge']
   },
   bridge: { // Puente
-    include: ['concrete', 'own-material', 'borrow-material'],
+    include: ['concrete', 'rigid-pavement', 'own-material', 'borrow-material'],
     exclude: ['asphalt', 'ground-removed', 'cut-slope', 'fill-slope', 'shoulder-edge']
   },
   tunnel: { // Túnel
@@ -1818,7 +2327,13 @@ function closedProfile(surface) {
   );
   if (!isClosed) return null;
 
-  const ring = points.map(point => ({ offset: point.offset, elevation: point.elevation }));
+  const ring = points.map(point => ({
+    offset: point.offset,
+    elevation: point.elevation,
+    codes: (point.codes || (point.code ? [point.code] : []))
+      .map(code => String(code || '').trim())
+      .filter(Boolean)
+  }));
   if (ring.length > 1 &&
     Math.hypot(ring[0].offset - ring[ring.length - 1].offset, ring[0].elevation - ring[ring.length - 1].elevation) <= 1e-5) {
     ring.pop();
@@ -1906,7 +2421,11 @@ function resampleClosedProfile(ring, count) {
         const t = segment.length > 0 ? remaining / segment.length : 0;
         return {
           offset: THREE.MathUtils.lerp(segment.start.offset, segment.end.offset, t),
-          elevation: THREE.MathUtils.lerp(segment.start.elevation, segment.end.elevation, t)
+          elevation: THREE.MathUtils.lerp(segment.start.elevation, segment.end.elevation, t),
+          codes: Array.from(new Set([
+            ...(segment.start.codes || []),
+            ...(segment.end.codes || [])
+          ]))
         };
       }
       remaining -= segment.length;
@@ -1925,8 +2444,6 @@ function componentTrackName(surface) {
   return String(surface.trackName || surface.name || '')
     .replace(/^.*?\s+-\s+[^-]+\s+-\s+material list\s+-\s+\(\d+\)\s+-\s*/i, '')
     .replace(/^\s*lm[-_\s]+carretera\s+-\s+[^\s-]+\s+-\s*/i, '')
-    .replace(/[\s_-]*\(.*?\)\s*$/i, '')
-    .replace(/[\s_-]+\(\d+\)\s*$/i, '')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
@@ -2106,6 +2623,10 @@ function waterProfilesFromGutter(surface) {
 function matchesComponentStyle(style, surface) {
   const isWater = waterSurfacePattern.test(surface.name);
   if (isWater) return style.key === 'water';
+  if (style.key === 'gutter' &&
+    /(?:^|[\s_-])(?:sub[\s_-]*base|base|relleno|fill|material|pavimento|asfalto|concreto|subrasante|subgrade)(?:$|[\s_-])/i.test(surface.name)) {
+    return false;
+  }
   if (style.key === 'cut-slope' || style.key === 'fill-slope') {
     return corridorSlopeStyleKey(surface.name) === style.key;
   }
@@ -2196,20 +2717,24 @@ function componentMaterial(style, asphaltMap, surfaceMap, hasWallTexture) {
   const textureFamily = componentTextureFamily(style);
   const hasSuppliedTexture = Boolean(suppliedSurfaceTextureFiles[textureFamily]) && Boolean(surfaceMap);
   const bumpFamily = hasWallTexture ? null : hasAsphaltMap ? 'asphalt' : textureFamily;
+  const isSlopeEarth = ['cut-slope', 'fill-slope'].includes(style.key);
   const bumpScale = hasWallTexture ? 0.05
     : hasAsphaltMap ? 0.015
       : ['cut-slope', 'ground-removed'].includes(style.key) ? 0.075
         : ['base', 'subbase', 'subgrade', 'aggregate'].includes(textureFamily) ? 0.022
           : ['concrete', 'concrete-pavement', 'rigid-concrete-pavement'].includes(textureFamily) ? 0.01
             : bumpFamily ? 0.035 : 0;
+  const useNormalMap = Boolean(bumpFamily) && bumpFamily !== 'water';
+  const normalScale = useNormalMap ? componentNormalScale(bumpFamily) : 0;
   const material = new THREE.MeshStandardMaterial({
-    color: hasWallTexture || hasAsphaltMap || hasSuppliedTexture ||
-      (surfaceMap && !['cut-slope', 'fill-slope'].includes(style.key))
+    color: hasWallTexture || hasAsphaltMap || hasSuppliedTexture || surfaceMap
       ? 0xffffff
-      : style.color,
+      : isSlopeEarth ? 0x8f8066 : style.color,
     map: hasWallTexture ? wallSurfaceTexture() : hasAsphaltMap ? asphaltMap : surfaceMap,
     bumpMap: hasWallTexture ? wallSurfaceTexture() : bumpFamily ? componentBumpTexture(bumpFamily) : null,
     bumpScale: hasWallTexture ? 0.035 : bumpScale,
+    normalMap: useNormalMap ? componentNormalTexture(bumpFamily) : null,
+    normalScale: useNormalMap ? new THREE.Vector2(normalScale, normalScale) : new THREE.Vector2(1, 1),
     roughness: hasAsphaltMap ? 0.72 : style.roughness,
     roughnessMap: textureFamily ? componentRoughnessTexture(textureFamily) : null,
     metalness: 0,
@@ -2320,22 +2845,40 @@ function alignClosedRings(rings) {
     const c = centroid(ring);
     const centered = ring.map(p => ({ offset: p.offset - c.offset, elevation: p.elevation - c.elevation }));
     let bestShift = 0;
+    let bestReverse = false;
     let bestCost = Infinity;
-    for (let shift = 0; shift < count; shift++) {
-      let cost = 0;
-      for (let i = 0; i < count; i++) {
-        const p = centered[(i + shift) % count];
-        const q = prevCentered[i];
-        const doff = p.offset - q.offset;
-        const delev = p.elevation - q.elevation;
-        cost += doff * doff + delev * delev;
-      }
-      if (cost < bestCost) {
-        bestCost = cost;
-        bestShift = shift;
+    for (const reverse of [false, true]) {
+      for (let shift = 0; shift < count; shift++) {
+        let cost = 0;
+        for (let i = 0; i < count; i++) {
+          const sourceIndex = reverse
+            ? (shift - i + count) % count
+            : (i + shift) % count;
+          const p = centered[sourceIndex];
+          const q = prevCentered[i];
+          const doff = p.offset - q.offset;
+          const delev = p.elevation - q.elevation;
+          cost += doff * doff + delev * delev;
+          const pCodes = new Set(ring[sourceIndex].codes || []);
+          const qCodes = new Set(aligned[row - 1][i].codes || []);
+          const exactCodeMatch = pCodes.size && qCodes.size &&
+            Array.from(pCodes).some(code => qCodes.has(code));
+          const noCodeMatch = pCodes.size && qCodes.size &&
+            !Array.from(pCodes).some(code => qCodes.has(code));
+          if (noCodeMatch) cost += 1000000;
+          else if (exactCodeMatch) cost -= 100;
+        }
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestShift = shift;
+          bestReverse = reverse;
+        }
       }
     }
-    const rotated = bestShift === 0 ? ring : ring.slice(bestShift).concat(ring.slice(0, bestShift));
+    const ordered = bestReverse ? ring.slice().reverse() : ring;
+    const rotated = bestShift === 0
+      ? ordered
+      : ordered.slice(bestShift).concat(ordered.slice(0, bestShift));
     aligned.push(rotated);
     prevCentered = rotated.map(p => ({ offset: p.offset - c.offset, elevation: p.elevation - c.elevation }));
   }
@@ -2396,7 +2939,10 @@ function appendOrientedQuad(positions, indices, a, b, c, d, expectedNormal) {
   }
 }
 
-function appendPlanarPolygonCap(positions, uvs, indices, ring2D, worldPoints, forwardDir, capSign, tileSize) {
+function appendPlanarPolygonCap(
+  positions, uvs, indices, ring2D, worldPoints, forwardDir, capSign,
+  tileSize, vertExag, hasWallTexture
+) {
   if (ring2D.length < 3) return;
   const triangles = THREE.ShapeUtils.triangulateShape(
     ring2D.map(point => new THREE.Vector2(point.offset, point.elevation)),
@@ -2412,10 +2958,15 @@ function appendPlanarPolygonCap(positions, uvs, indices, ring2D, worldPoints, fo
   });
 
   const base = positions.length / 3;
+  const uTileSize = hasWallTexture ? WALL_PANEL_LENGTH_METERS : tileSize;
+  const vTileSize = hasWallTexture ? WALL_PANEL_HEIGHT_METERS : tileSize;
   ring2D.forEach((point, idx) => {
     const wp = worldPoints[idx];
     positions.push(wp.x, wp.y, wp.z);
-    uvs.push((point.offset - minOffset) / tileSize, (point.elevation - minElev) / tileSize);
+    uvs.push(
+      (point.offset - minOffset) / uTileSize,
+      (point.elevation - minElev) * vertExag / vTileSize
+    );
   });
 
   triangles.forEach(([t0, t1, t2]) => {
@@ -2432,6 +2983,18 @@ function appendPlanarPolygonCap(positions, uvs, indices, ring2D, worldPoints, fo
   });
 }
 
+function longitudinalUvDistances(worldRows) {
+  const distances = [];
+  worldRows.forEach((row, rowIndex) => {
+    const previousRow = worldRows[rowIndex - 1];
+    distances.push(row.map((point, columnIndex) => {
+      if (!previousRow) return 0;
+      return distances[rowIndex - 1][columnIndex] + point.distanceTo(previousRow[columnIndex]);
+    }));
+  });
+  return distances;
+}
+
 function loftClosedComponentRun(alignment, sections, style, trackLabel, vertExag, origin, asphaltMap, surfaceMap, columnCount) {
   const path = alignment.points || [];
   const rawRings = sections.map(section => closedProfile(section.surface));
@@ -2446,7 +3009,6 @@ function loftClosedComponentRun(alignment, sections, style, trackLabel, vertExag
   const positions = [];
   const uvs = [];
   const indices = [];
-  const firstStation = sections[0].station;
   const hasWallTexture = style.key === 'wall';
   const textureFamily = componentTextureFamily(style);
   const tileSize = componentTileSize(textureFamily, style);
@@ -2464,6 +3026,7 @@ function loftClosedComponentRun(alignment, sections, style, trackLabel, vertExag
       position.y + right.y * point.offset
     ));
   });
+  const longitudinalDistances = longitudinalUvDistances(worldRings);
 
   const chains = splitRingIntoSmoothChains(profiles);
   const rowCount = sections.length;
@@ -2481,15 +3044,18 @@ function loftClosedComponentRun(alignment, sections, style, trackLabel, vertExag
         const pt = profile[ptIdx];
         if (col > 0) {
           const prevPt = profile[chain[col - 1]];
-          arcDist += Math.hypot(pt.offset - prevPt.offset, pt.elevation - prevPt.elevation);
+          arcDist += Math.hypot(
+            pt.offset - prevPt.offset,
+            (pt.elevation - prevPt.elevation) * vertExag
+          );
         }
         const wp = worldRings[row][ptIdx];
         positions.push(wp.x, wp.y, wp.z);
         const u = hasWallTexture
-          ? (section.station - firstStation) / WALL_PANEL_LENGTH_METERS
-          : (section.station - firstStation) / tileSize;
+          ? longitudinalDistances[row][ptIdx] / WALL_PANEL_LENGTH_METERS
+          : longitudinalDistances[row][ptIdx] / tileSize;
         const v = hasWallTexture
-          ? (pt.elevation + baseElev - origin.elevation) / WALL_PANEL_HEIGHT_METERS
+          ? (pt.elevation + baseElev - origin.elevation) * vertExag / WALL_PANEL_HEIGHT_METERS
           : arcDist / tileSize;
         uvs.push(u, v);
       }
@@ -2514,15 +3080,39 @@ function loftClosedComponentRun(alignment, sections, style, trackLabel, vertExag
 
   const startForward = alignmentTangentAt(path, sections[0].station, origin);
   const endForward = alignmentTangentAt(path, sections[rowCount - 1].station, origin);
-  appendPlanarPolygonCap(positions, uvs, indices, profiles[0], worldRings[0], startForward, -1, tileSize);
-  appendPlanarPolygonCap(positions, uvs, indices, profiles[rowCount - 1], worldRings[rowCount - 1], endForward, 1, tileSize);
+  appendPlanarPolygonCap(
+    positions, uvs, indices, profiles[0], worldRings[0], startForward, -1,
+    tileSize, vertExag, hasWallTexture
+  );
+  appendPlanarPolygonCap(
+    positions, uvs, indices, profiles[rowCount - 1], worldRings[rowCount - 1], endForward, 1,
+    tileSize, vertExag, hasWallTexture
+  );
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  return createComponentMesh(geometry, style, trackLabel, alignment, asphaltMap, surfaceMap, hasWallTexture);
+  const mesh = createComponentMesh(geometry, style, trackLabel, alignment, asphaltMap, surfaceMap, hasWallTexture);
+  if (style.key === 'rigid-pavement') {
+    const jointSections = sections.map(section => ({
+      ...section,
+      envelope: profileEnvelope(section.surface.points)
+    })).filter(section => section.envelope.length >= 2);
+    const jointGroup = createRigidPavementJointGroup(
+      alignment,
+      jointSections,
+      jointSections.map(section => section.envelope),
+      jointSections.map(section =>
+        section.surface.relative ? profileElevationAt(alignment, section.station) : 0
+      ),
+      origin,
+      vertExag
+    );
+    if (jointGroup) mesh.add(jointGroup);
+  }
+  return mesh;
 }
 
 function splitRowColumnsIntoSmoothChains(rows, isUpper, creaseDotThreshold = 0.94) {
@@ -2772,6 +3362,183 @@ function loftWaterRun(alignment, sections, style, trackLabel, vertExag, origin) 
   return createComponentMesh(geometry, style, trackLabel, alignment, null, null, false);
 }
 
+function createRigidPavementJointGroup(alignment, preparedSections, sampledRows, profileElevations, origin, vertExag) {
+  if (!preparedSections.length || !sampledRows.length) return null;
+
+  const firstStation = preparedSections[0].station;
+  const lastStation = preparedSections[preparedSections.length - 1].station;
+  if (!Number.isFinite(firstStation) || !Number.isFinite(lastStation) || lastStation <= firstStation) return null;
+
+  const path = alignment.points || [];
+  if (path.length < 2) return null;
+
+  const sectionEnvelopeAt = rowIndex => {
+    const row = sampledRows[rowIndex] || [];
+    if (!row.length) return null;
+    return {
+      minOffset: Math.min(...row.map(point => point.offset)),
+      maxOffset: Math.max(...row.map(point => point.offset)),
+      row
+    };
+  };
+  const envelopeAtStation = station => {
+    let nextIndex = preparedSections.findIndex(section => section.station >= station);
+    if (nextIndex < 0) nextIndex = preparedSections.length - 1;
+    const rowIndex = THREE.MathUtils.clamp(nextIndex, 0, preparedSections.length - 1);
+    const previousIndex = Math.max(0, rowIndex - 1);
+    const nextEnvelope = sectionEnvelopeAt(rowIndex);
+    const previousEnvelope = sectionEnvelopeAt(previousIndex);
+    if (!nextEnvelope || !previousEnvelope) return null;
+    const aStation = preparedSections[previousIndex].station;
+    const bStation = preparedSections[rowIndex].station;
+    const span = bStation - aStation;
+    const t = span > 1e-6
+      ? THREE.MathUtils.clamp((station - aStation) / span, 0, 1)
+      : 0;
+    return {
+      minOffset: THREE.MathUtils.lerp(previousEnvelope.minOffset, nextEnvelope.minOffset, t),
+      maxOffset: THREE.MathUtils.lerp(previousEnvelope.maxOffset, nextEnvelope.maxOffset, t)
+    };
+  };
+  const elevationAtOffset = (rowIndex, offset) => {
+    const row = sampledRows[rowIndex] || [];
+    if (!row.length) return null;
+    if (row.length === 1) return row[0].max;
+    let nextIndex = row.findIndex(point => point.offset >= offset);
+    if (nextIndex < 0) nextIndex = row.length - 1;
+    if (nextIndex === 0) return row[0].max;
+    const previous = row[nextIndex - 1];
+    const next = row[nextIndex];
+    const span = next.offset - previous.offset;
+    const t = span > 1e-6
+      ? THREE.MathUtils.clamp((offset - previous.offset) / span, 0, 1)
+      : 0;
+    return THREE.MathUtils.lerp(previous.max, next.max, t);
+  };
+  const pointAt = (station, offset) => {
+    let nextIndex = preparedSections.findIndex(section => section.station >= station);
+    if (nextIndex < 0) nextIndex = preparedSections.length - 1;
+    const nextIndexSafe = THREE.MathUtils.clamp(nextIndex, 0, preparedSections.length - 1);
+    const previousIndex = Math.max(0, nextIndexSafe - 1);
+    const aStation = preparedSections[previousIndex].station;
+    const bStation = preparedSections[nextIndexSafe].station;
+    const span = bStation - aStation;
+    const t = span > 1e-6
+      ? THREE.MathUtils.clamp((station - aStation) / span, 0, 1)
+      : 0;
+    const elevationA = elevationAtOffset(previousIndex, offset);
+    const elevationB = elevationAtOffset(nextIndexSafe, offset);
+    const elevation = elevationA === null || elevationB === null
+      ? null
+      : THREE.MathUtils.lerp(elevationA, elevationB, t);
+    if (!Number.isFinite(elevation)) return null;
+    const frame = alignmentFrameAt(path, station, origin);
+    if (!frame) return null;
+    const baseElevation = THREE.MathUtils.lerp(
+      profileElevations[previousIndex],
+      profileElevations[nextIndexSafe],
+      t
+    );
+    return new THREE.Vector3(
+      frame.position.x + frame.right.x * offset,
+      (elevation + baseElevation - origin.elevation) * vertExag + 0.006,
+      frame.position.y + frame.right.y * offset
+    );
+  };
+
+  const contractionVertices = [];
+  const expansionVertices = [];
+  rigidPavementJointStations(firstStation, lastStation).forEach(joint => {
+    const envelope = envelopeAtStation(joint.station);
+    if (!envelope) return;
+    const left = pointAt(joint.station, envelope.minOffset);
+    const right = pointAt(joint.station, envelope.maxOffset);
+    if (!left || !right) return;
+    const target = joint.type === 'expansion' ? expansionVertices : contractionVertices;
+    target.push(left.x, left.y, left.z, right.x, right.y, right.z);
+  });
+
+  const longitudinalVertices = [];
+  const globalMinOffset = Math.min(...sampledRows.flatMap(row => row.map(point => point.offset)));
+  const globalMaxOffset = Math.max(...sampledRows.flatMap(row => row.map(point => point.offset)));
+  if (globalMaxOffset - globalMinOffset >= 7) {
+    const longitudinalBoundaries = [0];
+    for (let offset = 3.75; offset < globalMaxOffset; offset += 3.75) longitudinalBoundaries.push(offset);
+    for (let offset = -3.75; offset > globalMinOffset; offset -= 3.75) longitudinalBoundaries.push(offset);
+    longitudinalBoundaries
+      .filter(offset => offset > globalMinOffset + 0.15 && offset < globalMaxOffset - 0.15)
+      .sort((a, b) => a - b)
+      .forEach(offset => {
+        let previousPoint = null;
+        preparedSections.forEach(section => {
+          const point = pointAt(section.station, offset);
+          if (!point) return;
+          if (previousPoint) {
+            longitudinalVertices.push(
+              previousPoint.x, previousPoint.y, previousPoint.z,
+              point.x, point.y, point.z
+            );
+          }
+          previousPoint = point;
+        });
+      });
+  }
+
+  const group = new THREE.Group();
+  group.name = 'Juntas geométricas pavimento rígido';
+  const addJointBands = (vertices, name, color, opacity, width) => {
+    if (!vertices.length) return;
+    const positions = [];
+    const indices = [];
+    for (let index = 0; index < vertices.length; index += 6) {
+      const start = new THREE.Vector3(vertices[index], vertices[index + 1], vertices[index + 2]);
+      const end = new THREE.Vector3(vertices[index + 3], vertices[index + 4], vertices[index + 5]);
+      const directionX = end.x - start.x;
+      const directionZ = end.z - start.z;
+      const length = Math.hypot(directionX, directionZ);
+      if (length <= 1e-6) continue;
+      const halfWidth = width / 2;
+      const normalX = -directionZ / length * halfWidth;
+      const normalZ = directionX / length * halfWidth;
+      const base = positions.length / 3;
+      positions.push(
+        start.x + normalX, start.y, start.z + normalZ,
+        start.x - normalX, start.y, start.z - normalZ,
+        end.x + normalX, end.y, end.z + normalZ,
+        end.x - normalX, end.y, end.z - normalZ
+      );
+      indices.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
+    }
+    if (!indices.length) return;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    const jointMesh = new THREE.Mesh(
+      geometry,
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1
+      })
+    );
+    jointMesh.name = name;
+    jointMesh.renderOrder = 20;
+    jointMesh.raycast = () => {};
+    group.add(jointMesh);
+  };
+  addJointBands(contractionVertices, 'Juntas de contracción', 0x4b4d49, 0.72, 0.012);
+  addJointBands(expansionVertices, 'Juntas de dilatación selladas', 0x45413b, 0.9, 0.035);
+  addJointBands(longitudinalVertices, 'Juntas longitudinales', 0x4b4d49, 0.76, 0.012);
+  group.userData.rigidPavementJoints = true;
+  return group;
+}
+
 function loftComponentRun(alignment, sections, style, trackLabel, vertExag, origin, asphaltMap, columnCount = 48) {
   const sectionCount = Math.max(
     alignment.crossSections?.length || 0,
@@ -2799,7 +3566,6 @@ function loftComponentRun(alignment, sections, style, trackLabel, vertExag, orig
     ? Math.min(preparedSections[0].envelope.length, columnCount)
     : columnCount;
 
-  const firstStation = preparedSections[0].station;
   const isRibbon = preparedSections.every(section =>
     section.envelope.every(point => point.max - point.min <= 1e-4)
   );
@@ -2843,12 +3609,15 @@ function loftComponentRun(alignment, sections, style, trackLabel, vertExag, orig
     const elevKey = isUpper ? 'max' : 'min';
     const expectedNormal = new THREE.Vector3(0, isUpper ? 1 : -1, 0);
     const chains = splitRowColumnsIntoSmoothChains(sampledRows, isUpper);
+    const worldRows = sampledRows.map((rowPts, rowIdx) =>
+      rowPts.map(pt => toWorldPoint(rowIdx, pt.offset, pt[elevKey]))
+    );
+    const longitudinalDistances = longitudinalUvDistances(worldRows);
 
     chains.forEach(chain => {
       const chainLen = chain.length;
       const base = positions.length / 3;
-      preparedSections.forEach((section, rowIdx) => {
-        const rowPts = sampledRows[rowIdx];
+      sampledRows.forEach((rowPts, rowIdx) => {
         const baseElev = profileElevations[rowIdx];
         let arcDist = 0;
         for (let c = 0; c < chainLen; c++) {
@@ -2856,15 +3625,18 @@ function loftComponentRun(alignment, sections, style, trackLabel, vertExag, orig
           const pt = rowPts[colIdx];
           if (c > 0) {
             const prev = rowPts[chain[c - 1]];
-            arcDist += Math.hypot(pt.offset - prev.offset, pt[elevKey] - prev[elevKey]);
+            arcDist += Math.hypot(
+              pt.offset - prev.offset,
+              (pt[elevKey] - prev[elevKey]) * vertExag
+            );
           }
-          const wp = toWorldPoint(rowIdx, pt.offset, pt[elevKey]);
+          const wp = worldRows[rowIdx][colIdx];
           positions.push(wp.x, wp.y, wp.z);
           const u = hasWallTexture
-            ? (section.station - firstStation) / WALL_PANEL_LENGTH_METERS
-            : (section.station - firstStation) / tileSize;
+            ? longitudinalDistances[rowIdx][colIdx] / WALL_PANEL_LENGTH_METERS
+            : longitudinalDistances[rowIdx][colIdx] / tileSize;
           const v = hasWallTexture
-            ? (pt[elevKey] + baseElev - origin.elevation) / WALL_PANEL_HEIGHT_METERS
+            ? (pt[elevKey] + baseElev - origin.elevation) * vertExag / WALL_PANEL_HEIGHT_METERS
             : arcDist / tileSize;
           uvs.push(u, v);
         }
@@ -2892,16 +3664,25 @@ function loftComponentRun(alignment, sections, style, trackLabel, vertExag, orig
       if (!hasThickness) return;
       const sideSign = sideIndex === 0 ? -1 : 1;
       const base = positions.length / 3;
-      preparedSections.forEach((section, rowIdx) => {
-        const pt = sampledRows[rowIdx][colIdx];
-        const wpLow = toWorldPoint(rowIdx, pt.offset, pt.min);
-        const wpHigh = toWorldPoint(rowIdx, pt.offset, pt.max);
+      const sidePoints = sampledRows.map((row, rowIdx) => {
+        const pt = row[colIdx];
+        return {
+          low: toWorldPoint(rowIdx, pt.offset, pt.min),
+          high: toWorldPoint(rowIdx, pt.offset, pt.max)
+        };
+      });
+      const lowDistances = longitudinalUvDistances(sidePoints.map(points => [points.low]));
+      const highDistances = longitudinalUvDistances(sidePoints.map(points => [points.high]));
+      sampledRows.forEach((row, rowIdx) => {
+        const pt = row[colIdx];
+        const { low: wpLow, high: wpHigh } = sidePoints[rowIdx];
         positions.push(wpLow.x, wpLow.y, wpLow.z, wpHigh.x, wpHigh.y, wpHigh.z);
-        const u = hasWallTexture
-          ? (section.station - firstStation) / WALL_PANEL_LENGTH_METERS
-          : (section.station - firstStation) / tileSize;
-        const height = Math.abs(pt.max - pt.min);
-        uvs.push(u, 0, u, height / tileSize);
+        const uTileSize = hasWallTexture ? WALL_PANEL_LENGTH_METERS : tileSize;
+        const lowU = lowDistances[rowIdx][0] / uTileSize;
+        const highU = highDistances[rowIdx][0] / uTileSize;
+        const height = Math.abs(pt.max - pt.min) * vertExag;
+        const vTileSize = hasWallTexture ? WALL_PANEL_HEIGHT_METERS : tileSize;
+        uvs.push(lowU, 0, highU, height / vTileSize);
       });
       for (let row = 0; row < rowCount - 1; row++) {
         const { right } = frames[row];
@@ -2934,7 +3715,10 @@ function loftComponentRun(alignment, sections, style, trackLabel, vertExag, orig
       if (capPolygon.length < 3) return;
       const capWorld = capPolygon.map(pt => toWorldPoint(rowIdx, pt.offset, pt.elevation));
       const forwardDir = alignmentTangentAt(path, preparedSections[rowIdx].station, origin);
-      appendPlanarPolygonCap(positions, uvs, indices, capPolygon, capWorld, forwardDir, endIndex === 0 ? -1 : 1, tileSize);
+      appendPlanarPolygonCap(
+        positions, uvs, indices, capPolygon, capWorld, forwardDir, endIndex === 0 ? -1 : 1,
+        tileSize, vertExag, hasWallTexture
+      );
     });
   }
 
@@ -2943,7 +3727,14 @@ function loftComponentRun(alignment, sections, style, trackLabel, vertExag, orig
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  return createComponentMesh(geometry, style, trackLabel, alignment, asphaltMap, surfaceMap, hasWallTexture);
+  const mesh = createComponentMesh(geometry, style, trackLabel, alignment, asphaltMap, surfaceMap, hasWallTexture);
+  if (style.key === 'rigid-pavement') {
+    const jointGroup = createRigidPavementJointGroup(
+      alignment, preparedSections, sampledRows, profileElevations, origin, vertExag
+    );
+    if (jointGroup) mesh.add(jointGroup);
+  }
+  return mesh;
 }
 
 function projectedPolygonArea(points) {
@@ -3744,6 +4535,56 @@ export function corridorSlopeStyleKey(name) {
   return null;
 }
 
+export function corridorComponentMaterialKey(name) {
+  const normalized = String(name || '')
+    .replace(/^(?:link|point|shape)\s*:\s*/i, '')
+    .replace(/^capa:\s*/i, '')
+    .replace(/[_\-./]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!normalized) return null;
+  const has = pattern => pattern.test(normalized);
+
+  if (has(/\b(?:agua|water|rio|river|arroyo|quebrada|stream|flujo)\b/)) return 'water';
+  if (has(/\b(?:ciclopeo|cyclopean)\b/)) return 'cyclopean-concrete';
+  if (has(/\b(?:estribo|zapata|pilote|abutment|footing|cabeza de puente)\b/)) return 'cyclopean-concrete';
+  if (has(/\b(?:suelo[\s-]*cemento|soil[\s-]*cement)\b/)) return 'soil-cement';
+  if (has(/\b(?:suelo[\s-]*estabilizado|stabilized[\s-]*soil|estabilizado)\b/)) return 'stabilized-soil';
+  if (has(/\b(?:material[\s-]*propio|mat[\s-]*propio|own[\s-]*material)\b/)) return 'own-material';
+  if (has(/\b(?:material[\s-]*(?:de[\s-]*)?prestamo|mat[\s-]*prestamo|borrow[\s-]*material)\b/)) return 'borrow-material';
+  if (has(/\b(?:terraplen|embankment)\b/)) return 'embankment';
+  if (has(/\b(?:material de corte|desmonte|cut[\s-]*material)\b/)) return 'cut-material';
+  if (has(/\b(?:relleno|prestamo|talud|corte|desmonte|fill|hinge|daylight|tc|tr)\b/)) return 'earth';
+  if (has(/\b(?:vereda|acera|anden|sidewalk)\b/) &&
+      !has(/\b(?:base|subbase|berma|banqueta|capa\d*|top\d*|muro|talud)\b/)) return 'sidewalk-concrete';
+  if (has(/\bsardinel\b/)) return 'concrete';
+  if (has(/\bsolado\b/)) return 'solado';
+  if (has(/\bdatum\b/)) return 'subgrade';
+  if (has(/\bsub[\s-]*base\b/)) return 'subbase';
+  if (has(/\b(?:base|road base)\b/)) return 'base';
+  if (has(/\b(?:subrasante|subgrade|sub grade)\b/)) return 'subgrade';
+  if (has(/\b(?:asfalto|asphalt|bitumen|mezcla asfaltica|rodadura|capa\d*|top\d*|hombro)\b/)) return 'asphalt';
+  if (has(/\b(?:pavimento rigido|rigid pavement|pcc)\b/)) return 'rigid-pavement';
+  if (has(/\b(?:pavimento semirrigido|semi[\s-]*rigid|concrete pavement)\b/)) return 'concrete-pavement';
+  if (has(/\b(?:concreto|concrete|hormigon|cemento|cement|loseta|bloque)\b/)) return 'concrete';
+  if (has(/\bafirmado\b/)) return 'afirmado';
+  if (has(/\b(?:jardin|garden|areas verdes)\b/)) return 'grass';
+  if (has(/\b(?:berma|banqueta|banca)\b/)) return 'grass';
+  if (has(/\b(?:gavion|gabion)\b/)) return 'gabion-cage';
+  if (has(/\b(?:mamposteria|muro de piedra|stone wall)\b/)) return 'masonry';
+  if (has(/\b(?:enrocado|riprap|escollera|rockfill|escollin)\b/)) return 'riprap';
+  if (has(/\b(?:muro|wall|contencion|baranda|corona|coping|talon)\b/)) return 'concrete';
+  if (has(/\b(?:alcantarilla|tubo|tuberia|pipe|culvert|cuneta|gutter|ditch)\b/)) return 'concrete';
+  if (has(/\b(?:piedra chancada|crushed[\s-]*stone|ripio)\b/)) return 'crushed-stone';
+  if (has(/\b(?:grava|gravel|aggregate|agregado|granular)\b/)) return 'aggregate';
+  if (has(/\barena|sand\b/)) return 'sand';
+  if (has(/\bpiedra|stone\b/)) return 'stone';
+  return null;
+}
+
 function terrainTieInComponents(alignment, sections, terrainMesh, vertExag, origin, sampleTerrain) {
   if (!terrainMesh || terrainMesh.userData?.placeholder || !sampleTerrain) return [];
 
@@ -3987,12 +4828,20 @@ function codedComponentStyle(kind, name) {
     hash = (hash * 31 + code.charCodeAt(index)) >>> 0;
   }
   const labels = { link: 'Link', shape: 'Shape', point: 'Point' };
+  const materialKey = corridorComponentMaterialKey(name);
+  const preset = materialKey
+    ? corridorMaterialPresets.find(item => item.key === materialKey)
+    : null;
+  const paletteColor = palette[hash % palette.length];
   return {
     key: `${kind}:${code}`,
     label: `${labels[kind]}: ${name}`,
-    color: palette[hash % palette.length],
-    roughness: 0.9,
-    infraworksColor: `#${palette[hash % palette.length].toString(16).padStart(6, '0')}`
+    materialKey: materialKey || null,
+    color: preset ? preset.color : paletteColor,
+    roughness: preset ? (preset.roughness ?? 0.9) : 0.9,
+    infraworksColor: preset
+      ? `#${preset.color.toString(16).padStart(6, '0')}`
+      : `#${paletteColor.toString(16).padStart(6, '0')}`
   };
 }
 
@@ -4010,8 +4859,124 @@ function codedSurfaceGroups(entries) {
   });
   const averageAbsOffset = surface =>
     surface.points.reduce((sum, point) => sum + Math.abs(point.offset), 0) / surface.points.length;
-  groups.forEach(group => group.surfaces.sort((a, b) => averageAbsOffset(a) - averageAbsOffset(b)));
+  const codeSignature = surface => (surface.points || [])
+    .flatMap(point => point.codes || (point.code ? [point.code] : []))
+    .map(code => String(code))
+    .filter((code, index, codes) => codes.indexOf(code) === index)
+    .sort()
+    .join('|');
+  const maxElevation = surface => Math.max(
+    ...surface.points.map(point => point.elevation)
+  );
+  groups.forEach(group => group.surfaces.sort((a, b) => {
+    const elevationDifference = maxElevation(b) - maxElevation(a);
+    if (Math.abs(elevationDifference) > 1e-5) return elevationDifference;
+    const codeDifference = codeSignature(a).localeCompare(codeSignature(b));
+    if (codeDifference) return codeDifference;
+    return averageAbsOffset(a) - averageAbsOffset(b);
+  }));
   return groups;
+}
+
+function alignCodedSurfaceGroupsContinuously(groups) {
+  for (let groupIndex = 1; groupIndex < groups.length; groupIndex++) {
+    const previous = groups[groupIndex - 1];
+    const current = groups[groupIndex];
+    if (!previous.surfaces.length || !current.surfaces.length) continue;
+    const surfaceSignatureDistance = (left, right) => {
+      const leftCodes = new Set((left.points || []).flatMap(point =>
+        point.codes || (point.code ? [point.code] : [])
+      ).map(code => String(code)));
+      const rightCodes = new Set((right.points || []).flatMap(point =>
+        point.codes || (point.code ? [point.code] : [])
+      ).map(code => String(code)));
+      let codeDistance = leftCodes.size && rightCodes.size
+        ? (Array.from(leftCodes).some(code => rightCodes.has(code)) ? 0 : 1000)
+        : 0;
+      const leftOffsets = left.points.map(point => point.offset);
+      const leftElevations = left.points.map(point => point.elevation);
+      const rightOffsets = right.points.map(point => point.offset);
+      const rightElevations = right.points.map(point => point.elevation);
+      const descriptor = offsets => ({
+        min: Math.min(...offsets),
+        max: Math.max(...offsets)
+      });
+      const leftOffsetRange = descriptor(leftOffsets);
+      const rightOffsetRange = descriptor(rightOffsets);
+      const leftElevationRange = descriptor(leftElevations);
+      const rightElevationRange = descriptor(rightElevations);
+      return codeDistance +
+        Math.abs(leftOffsetRange.min - rightOffsetRange.min) +
+        Math.abs(leftOffsetRange.max - rightOffsetRange.max) +
+        Math.abs(leftElevationRange.min - rightElevationRange.min) +
+        Math.abs(leftElevationRange.max - rightElevationRange.max);
+    };
+    const remaining = current.surfaces.slice();
+    const ordered = [];
+    previous.surfaces.forEach(previousSurface => {
+      if (!remaining.length) return;
+      let bestIndex = 0;
+      let bestDistance = Infinity;
+      remaining.forEach((candidate, candidateIndex) => {
+        const distance = surfaceSignatureDistance(previousSurface, candidate);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestIndex = candidateIndex;
+        }
+      });
+      ordered.push(remaining.splice(bestIndex, 1)[0]);
+    });
+    current.surfaces = ordered.concat(remaining.sort((left, right) =>
+      Math.max(...right.points.map(point => point.elevation)) -
+      Math.max(...left.points.map(point => point.elevation))
+    ));
+  }
+  return groups;
+}
+
+function mirroredProfileDistance(left, right) {
+  const descriptor = surface => {
+    const offsets = surface.points.map(point => Math.abs(point.offset));
+    const elevations = surface.points.map(point => point.elevation);
+    return {
+      innerOffset: Math.min(...offsets),
+      outerOffset: Math.max(...offsets),
+      minElevation: Math.min(...elevations),
+      maxElevation: Math.max(...elevations),
+      pointCount: surface.points.length
+    };
+  };
+  const a = descriptor(left);
+  const b = descriptor(right);
+  return Math.abs(a.minElevation - b.minElevation) +
+    Math.abs(a.maxElevation - b.maxElevation) +
+    Math.abs(a.innerOffset - b.innerOffset) +
+    Math.abs(a.outerOffset - b.outerOffset) +
+    Math.abs(a.pointCount - b.pointCount);
+}
+
+function alignLeftProfileGroupsToRight(leftGroups, rightGroups) {
+  const rightGroupsByStation = new Map(rightGroups.map(group => [group.station, group]));
+  leftGroups.forEach(leftGroup => {
+    const rightGroup = rightGroupsByStation.get(leftGroup.station);
+    if (!rightGroup || leftGroup.surfaces.length < 2 || !rightGroup.surfaces.length) return;
+
+    const remaining = leftGroup.surfaces.slice();
+    const ordered = [];
+    rightGroup.surfaces.forEach(rightSurface => {
+      let bestIndex = -1;
+      let bestDistance = Infinity;
+      remaining.forEach((leftSurface, index) => {
+        const distance = mirroredProfileDistance(leftSurface, rightSurface);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestIndex = index;
+        }
+      });
+      if (bestIndex !== -1) ordered.push(remaining.splice(bestIndex, 1)[0]);
+    });
+    leftGroup.surfaces = ordered.concat(remaining);
+  });
 }
 
 function codedTrackRuns(
@@ -4020,9 +4985,17 @@ function codedTrackRuns(
   designStations,
   maxGap,
   interpolateGaps = false,
-  maxInterpolationGap = maxGap
+  maxInterpolationGap = maxGap,
+  allowProfileCountChanges = false
 ) {
-  const present = groups.filter(group => group.surfaces[slot]);
+  let present = groups
+    .filter(group => group.surfaces[slot])
+    .map(group => ({
+      station: group.station,
+      surface: group.surfaces[slot],
+      surfaceCount: group.surfaces.length
+    }));
+
   const hasMissingIntermediateStation = createMissingStationChecker(
     designStations,
     present.map(group => group.station)
@@ -4038,15 +5011,16 @@ function codedTrackRuns(
     if (previous) {
       const gap = group.station - previous.station;
       const hasMissingStation = hasMissingIntermediateStation(previous.station, group.station);
-      if (previous.surfaceCount !== group.surfaces.length ||
-        gap > maxGap || (hasMissingStation && (
-        !interpolateGaps || gap > maxInterpolationGap
-      ))) flush();
+      if (gap > maxGap) {
+        flush();
+      } else if (hasMissingStation) {
+        flush();
+      }
     }
     current.push({
       station: group.station,
-      surface: group.surfaces[slot],
-      surfaceCount: group.surfaces.length
+      surface: group.surface || group.surfaces?.[slot],
+      surfaceCount: group.surfaceCount ?? group.surfaces?.length ?? 1
     });
   });
   flush();
@@ -4141,9 +5115,34 @@ function codedLinkLineMesh(alignment, stationGroups, style, vertExag, origin, de
       const surfaceB = current.surfaces[slot];
       if (surfaceA.points.length !== surfaceB.points.length) continue;
       for (let pointIndex = 0; pointIndex < surfaceA.points.length; pointIndex++) {
+        const pointA = surfaceA.points[pointIndex];
+        const pointACodes = new Set(
+          (pointA.codes || (pointA.code ? [pointA.code] : []))
+            .map(code => String(code).trim())
+            .filter(Boolean)
+        );
+        let matchingPointIndex = pointIndex;
+        let bestMatchScore = Infinity;
+        surfaceB.points.forEach((pointB, candidateIndex) => {
+          const pointBCodes = (pointB.codes || (pointB.code ? [pointB.code] : []))
+            .map(code => String(code).trim())
+            .filter(Boolean);
+          const codeMatches = pointBCodes.filter(code => pointACodes.has(code)).length;
+          const distance = Math.hypot(
+            pointA.offset - pointB.offset,
+            pointA.elevation - pointB.elevation
+          );
+          const score = pointACodes.size && pointBCodes.length
+            ? (codeMatches > 0 ? -codeMatches * 1000 : 1000000) + distance
+            : distance;
+          if (score < bestMatchScore) {
+            bestMatchScore = score;
+            matchingPointIndex = candidateIndex;
+          }
+        });
         addSegment(
-          previous.station, surfaceA.points[pointIndex], surfaceA,
-          current.station, surfaceB.points[pointIndex], surfaceB
+          previous.station, pointA, surfaceA,
+          current.station, surfaceB.points[matchingPointIndex], surfaceB
         );
       }
     }
@@ -4174,6 +5173,7 @@ function codedCorridorComponents(
   interpolateSlopeGaps,
   maxInterpolationGap,
   sampleTerrain,
+  renderedStyleSurfaces,
   options = {}
 ) {
   const path = alignment.points || [];
@@ -4230,18 +5230,37 @@ function codedCorridorComponents(
       const waterShapeProfile = matchingStyle?.key === 'water'
         ? closedProfile(surface)
         : null;
-      if (matchingStyle && !waterShapeProfile) continue;
+      if (matchingStyle && !waterShapeProfile && renderedStyleSurfaces.has(surface)) continue;
       const kind = waterShapeProfile || closedProfile(surface) ? 'shape' : 'link';
       if (kind === 'shape' && options.includeShapes === false) continue;
       if (kind === 'link' && options.includeLinks === false) continue;
       const side = componentSide(surface);
       const key = `${kind}\u0000${name.toLowerCase()}\u0000${side}`;
       if (!surfaceTracks.has(key)) {
-        surfaceTracks.set(key, { kind, name, entries: [] });
+        surfaceTracks.set(key, { kind, name, side, entries: [] });
       }
       surfaceTracks.get(key).entries.push({ station: section.station, surface });
     }
   }
+
+  const codedGroupsByTrack = new Map();
+  const pairedShapeGroups = new Map();
+  surfaceTracks.forEach(track => {
+    track.entries.sort((a, b) => a.station - b.station);
+    const groups = codedSurfaceGroups(track.entries);
+    alignCodedSurfaceGroupsContinuously(groups);
+    codedGroupsByTrack.set(track, groups);
+    if (track.kind !== 'shape') return;
+
+    const pairKey = `${track.kind}\u0000${track.name.toLowerCase()}`;
+    if (!pairedShapeGroups.has(pairKey)) pairedShapeGroups.set(pairKey, {});
+    pairedShapeGroups.get(pairKey)[track.side] = groups;
+  });
+  pairedShapeGroups.forEach(pair => {
+    if (pair.izquierdo && pair.derecho) {
+      alignLeftProfileGroupsToRight(pair.izquierdo, pair.derecho);
+    }
+  });
 
   const components = [];
   pointTracks.forEach(track => {
@@ -4275,16 +5294,55 @@ function codedCorridorComponents(
       key: style.key,
       label: style.label,
       color: style.color,
+      materialKey: style.materialKey || null,
       sectionCount: track.points.size,
       mesh
     });
   });
 
   surfaceTracks.forEach(track => {
-    track.entries.sort((a, b) => a.station - b.station);
-    const groups = codedSurfaceGroups(track.entries);
+    const groups = codedGroupsByTrack.get(track);
     const style = codedComponentStyle(track.kind, track.name);
     if (track.kind === 'link') {
+      const linkSlopeStyles = new Set(activeStyles
+        .filter(componentStyle => ['cut-slope', 'fill-slope'].includes(componentStyle.key))
+        .map(componentStyle => componentStyle.key));
+      const linkFillEntries = track.entries.filter(entry =>
+        options.includeSlopeFills === false ||
+        !linkSlopeStyles.has(codedSlopeKind(
+          entry.surface, entry.station, alignment, sampleTerrain, vertExag, origin
+        ))
+      );
+      const linkGroups = codedSurfaceGroups(linkFillEntries);
+      alignCodedSurfaceGroupsContinuously(linkGroups);
+      const linkSlotCount = linkGroups.length
+        ? Math.max(...linkGroups.map(group => group.surfaces.length))
+        : 0;
+      let hasLinkFill = false;
+      for (let slot = 0; slot < linkSlotCount; slot++) {
+        codedTrackRuns(linkGroups, slot, designStations, maxGap).forEach(run => {
+          if (run.length < 2) return;
+          const mesh = loftComponentRun(
+            alignment, run, style, track.name, vertExag, origin, asphaltMap
+          );
+          if (!mesh) return;
+          mesh.position.y += 0.015 * vertExag;
+          mesh.name = `${style.label} - ${alignment.name || 'Corredor'}`;
+          mesh.userData.source = 'LandXML Corridor Link Fill';
+          mesh.userData.componentKey = style.key;
+          mesh.userData.codeType = 'Link';
+          mesh.userData.generatedFromLink = true;
+          components.push({
+            key: style.key,
+            label: style.label,
+            color: style.color,
+            materialKey: style.materialKey || null,
+            sectionCount: run.length,
+            mesh
+          });
+          hasLinkFill = true;
+        });
+      }
       if (options.includeSlopeFills !== false) {
         const slopeStyles = new Map(activeStyles
           .filter(componentStyle => ['cut-slope', 'fill-slope'].includes(componentStyle.key))
@@ -4329,6 +5387,7 @@ function codedCorridorComponents(
                 key: fillKey,
                 label: fillLabel,
                 color: slopeStyle.color,
+                materialKey: 'earth',
                 sectionCount: run.length,
                 mesh
               });
@@ -4339,19 +5398,31 @@ function codedCorridorComponents(
       const mesh = codedLinkLineMesh(
         alignment, groups, style, vertExag, origin, designStations, maxGap
       );
-      if (mesh) components.push({
-        key: style.key,
-        label: style.label,
-        color: style.color,
-        sectionCount: groups.length,
-        mesh
-      });
+      if (mesh) {
+        mesh.userData.visualCompanion = hasLinkFill;
+        components.push({
+          key: style.key,
+          label: style.label,
+          color: style.color,
+          materialKey: style.materialKey || null,
+          sectionCount: groups.length,
+          mesh
+        });
+      }
       return;
     }
 
     const slotCount = Math.max(...groups.map(group => group.surfaces.length));
     for (let slot = 0; slot < slotCount; slot++) {
-      codedTrackRuns(groups, slot, designStations, maxGap).forEach(run => {
+      codedTrackRuns(
+        groups,
+        slot,
+        designStations,
+        maxGap,
+        interpolateSlopeGaps,
+        maxGap,
+        track.kind === 'shape'
+      ).forEach(run => {
         if (run.length < 2) return;
         const mesh = loftComponentRun(
           alignment, run, style, `${track.name} (${componentSide(run[0].surface)})`,
@@ -4365,6 +5436,7 @@ function codedCorridorComponents(
           key: style.key,
           label: style.label,
           color: style.color,
+          materialKey: style.materialKey || null,
           sectionCount: run.length,
           mesh
         });
@@ -4422,6 +5494,8 @@ export function crossSectionComponentMeshes(
   const designStations = collectDesignStations(allSections);
 
   const components = [];
+  const renderedStyleSurfaces = new WeakSet();
+  const sourceSurfaceBySplitProfile = new WeakMap();
   const matchesStyle = createComponentStyleMatcher();
 
   // Filtrar estilos según el tipo de trabajo activo
@@ -4452,9 +5526,10 @@ export function crossSectionComponentMeshes(
       section.surfaces.forEach(surface => {
         if (surface.points.length < 2 || !matchesStyle(style, surface)) return;
         if (splitProfiles) {
-          forEachSplitClosedSectionProfile(surface, candidate =>
-            addSurface(section, candidate)
-          );
+          forEachSplitClosedSectionProfile(surface, candidate => {
+            if (candidate !== surface) sourceSurfaceBySplitProfile.set(candidate, surface);
+            addSurface(section, candidate);
+          });
         } else {
           addSurface(section, surface);
         }
@@ -4483,16 +5558,84 @@ export function crossSectionComponentMeshes(
         }
       });
 
-      const averageAbsOffset = surface => {
-        let sum = 0;
-        surface.points.forEach(pt => { sum += Math.abs(pt.offset); });
-        return sum / surface.points.length;
-      };
       stationGroups.forEach(group => {
         if (group.surfaces.length > 1) {
-          group.surfaces.sort((a, b) => averageAbsOffset(a) - averageAbsOffset(b));
+          const averageAbsOffset = surface => {
+            let sum = 0;
+            surface.points.forEach(point => { sum += Math.abs(point.offset); });
+            return sum / surface.points.length;
+          };
+          const maxElevation = surface => Math.max(
+            ...surface.points.map(point => point.elevation)
+          );
+          const codeSignature = surface => (surface.points || [])
+            .flatMap(point => point.codes || (point.code ? [point.code] : []))
+            .map(code => String(code))
+            .filter((code, index, codes) => codes.indexOf(code) === index)
+            .sort()
+            .join('|');
+          group.surfaces.sort((a, b) => {
+            const elevationDifference =
+              maxElevation(b) - maxElevation(a);
+            if (Math.abs(elevationDifference) > 1e-5) {
+              return elevationDifference;
+            }
+            const codeDifference =
+              codeSignature(a).localeCompare(codeSignature(b));
+            if (codeDifference) return codeDifference;
+            return averageAbsOffset(a) - averageAbsOffset(b);
+          });
         }
       });
+
+      for (let stationIndex = 1; stationIndex < stationGroups.length; stationIndex++) {
+        const previous = stationGroups[stationIndex - 1];
+        const current = stationGroups[stationIndex];
+        if (!previous.surfaces.length || !current.surfaces.length) continue;
+        const profileDistance = (left, right) => {
+          const leftPoints = left.points || [];
+          const rightPoints = right.points || [];
+          if (!leftPoints.length || !rightPoints.length) return Infinity;
+          const leftMin = Math.min(...leftPoints.map(point => point.offset));
+          const leftMax = Math.max(...leftPoints.map(point => point.offset));
+          const leftMinElevation = Math.min(...leftPoints.map(point => point.elevation));
+          const leftMaxElevation = Math.max(...leftPoints.map(point => point.elevation));
+          const rightMin = Math.min(...rightPoints.map(point => point.offset));
+          const rightMax = Math.max(...rightPoints.map(point => point.offset));
+          const rightMinElevation = Math.min(...rightPoints.map(point => point.elevation));
+          const rightMaxElevation = Math.max(...rightPoints.map(point => point.elevation));
+          return (
+            Math.abs(leftMin - rightMin) +
+            Math.abs(leftMax - rightMax) +
+            Math.abs(leftMinElevation - rightMinElevation) +
+            Math.abs(leftMaxElevation - rightMaxElevation)
+          );
+        };
+        const remaining = current.surfaces.slice();
+        const ordered = [];
+        for (const previousSurface of previous.surfaces) {
+          if (!remaining.length) break;
+          let bestIndex = 0;
+          let bestDistance = Infinity;
+          remaining.forEach((candidate, index) => {
+            const distance = profileDistance(previousSurface, candidate);
+            if (distance < bestDistance) {
+              bestDistance = distance;
+              bestIndex = index;
+            }
+          });
+          ordered.push(remaining.splice(bestIndex, 1)[0]);
+        }
+        current.surfaces = ordered.concat(
+          remaining.sort((a, b) =>
+            Math.max(...b.points.map(point => point.elevation)) -
+            Math.max(...a.points.map(point => point.elevation))
+          )
+        );
+      }
+      const allowsVariableProfileCount = stationGroups.every(group =>
+        group.surfaces.every(surface => closedProfile(surface))
+      );
 
       const hasMissingIntermediateStation = createMissingStationChecker(
         designStations,
@@ -4513,7 +5656,8 @@ export function crossSectionComponentMeshes(
         if (previous) {
           const gap = group.station - previous.station;
           const hasMissingStation = hasMissingIntermediateStation(previous.station, group.station);
-          if (previous.surfaces.length !== group.surfaces.length ||
+          if ((!allowsVariableProfileCount &&
+            previous.surfaces.length !== group.surfaces.length) ||
             gap > maxGap || (hasMissingStation && (
             !interpolateStyleGaps || gap > maxSlopeInterpolationGap
           ))) {
@@ -4527,13 +5671,18 @@ export function crossSectionComponentMeshes(
       contiguousRuns.forEach(runGroups => {
         if (style.key === 'shoulder-edge') {
           const lines = shoulderEdgeLineSegments(alignment, runGroups, style, side, vertExag, origin);
-          if (lines) components.push({
-            key: style.key,
-            label: style.label,
-            color: style.color,
-            sectionCount: runGroups.length,
-            mesh: lines
-          });
+          if (lines) {
+            runGroups.forEach(group => group.surfaces.forEach(surface => {
+              renderedStyleSurfaces.add(sourceSurfaceBySplitProfile.get(surface) || surface);
+            }));
+            components.push({
+              key: style.key,
+              label: style.label,
+              color: style.color,
+              sectionCount: runGroups.length,
+              mesh: lines
+            });
+          }
           return;
         }
 
@@ -4545,13 +5694,20 @@ export function crossSectionComponentMeshes(
               const mesh = style.key === 'water'
                 ? loftWaterRun(alignment, slotRun, style, side, vertExag, origin)
                 : loftComponentRun(alignment, slotRun, style, side, vertExag, origin, asphaltMap);
-              if (mesh) components.push({
-                key: style.key,
-                label: style.label,
-                color: style.color,
-                sectionCount: slotRun.length,
-                mesh
-              });
+              if (mesh) {
+                slotRun.forEach(section => {
+                  renderedStyleSurfaces.add(
+                    sourceSurfaceBySplitProfile.get(section.surface) || section.surface
+                  );
+                });
+                components.push({
+                  key: style.key,
+                  label: style.label,
+                  color: style.color,
+                  sectionCount: slotRun.length,
+                  mesh
+                });
+              }
             }
             slotRun = [];
           };
@@ -4580,6 +5736,7 @@ export function crossSectionComponentMeshes(
       interpolateSlopeGaps,
       maxSlopeInterpolationGap,
       sampleTerrain,
+      renderedStyleSurfaces,
       codedComponentOptions || {}
     ).forEach(component => components.push(component));
   }
